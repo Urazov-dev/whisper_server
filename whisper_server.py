@@ -1193,7 +1193,13 @@ WEB_PAGE = """<!DOCTYPE html>
 <title>Whisper</title>
 <style>
  body{font:15px/1.4 system-ui,sans-serif;max-width:760px;margin:0 auto;padding:16px;color:#222;background:#fafafa}
- h1{font-size:20px;margin:0 0 12px} .card{background:#fff;border:1px solid #ddd;border-radius:10px;padding:14px;margin-bottom:14px}
+ h1{font-size:20px;margin:0 0 12px;display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+ .live{margin-left:auto;display:inline-flex;align-items:center;gap:6px;font-size:13px;font-weight:400;color:#555;font-variant-numeric:tabular-nums}
+ .dot{width:8px;height:8px;border-radius:50%;background:#cbd5e1;flex:none}
+ .live.on .dot{background:#22c55e;animation:pulse 2s ease-out infinite}
+ .live.off .dot{background:#f59e0b}
+ @keyframes pulse{0%{box-shadow:0 0 0 0 rgba(34,197,94,.55)}70%{box-shadow:0 0 0 6px rgba(34,197,94,0)}100%{box-shadow:0 0 0 0 rgba(34,197,94,0)}}
+ @media (prefers-reduced-motion:reduce){.live.on .dot{animation:none}} .card{background:#fff;border:1px solid #ddd;border-radius:10px;padding:14px;margin-bottom:14px}
  label{display:block;margin:8px 0 4px;font-size:13px;color:#555} input[type=text],select{width:100%;padding:8px;box-sizing:border-box;border:1px solid #ccc;border-radius:6px}
  .row{display:flex;gap:10px;flex-wrap:wrap} .row>div{flex:1;min-width:140px}
  button{margin-top:12px;padding:10px 18px;border:0;border-radius:8px;background:#2563eb;color:#fff;font-size:15px}
@@ -1203,7 +1209,7 @@ WEB_PAGE = """<!DOCTYPE html>
  .bar{height:6px;background:#e5e7eb;border-radius:3px;overflow:hidden;margin-top:4px} .bar>i{display:block;height:100%;background:#2563eb}
  .err{color:#b91c1c} .ok{color:#15803d} a{margin-right:8px}
 </style></head><body>
-<h1>Whisper — распознавание речи</h1>
+<h1>Whisper — распознавание речи <span id=live class=live title="Очередь пуста"><i class=dot></i><span id=livetxt></span></span></h1>
 <div class="card">
  <label>Файлы (аудио или видео, можно несколько)</label><input id="files" type="file" multiple accept="audio/*,video/*">
  <label>…или ссылки, по одной в строке: YouTube и другие видеосайты, плейлист, Google Диск, Яндекс Диск (файл или папка)</label>
@@ -1271,10 +1277,37 @@ async function delJob(id,running){
  if(!r.ok&&r.status!=404)alert("Ошибка "+r.status+": "+await r.text());
  poll();
 }
+// микро-статус в заголовке: зелёная точка, пока идёт работа; для ссылки с папкой — номер файла N/всего
+const TITLE=document.title;
+function live(all){
+ const run=all.find(j=>j.status=="running"), queued=all.filter(j=>j.status=="queued").length;
+ let txt="", tip="Очередь пуста";
+ if(run){
+  const tot=run.items_total||0, seen=(run.items_done||0)+(run.errors||[]).length;
+  txt=tot>1?Math.min(seen+1,tot)+"/"+tot:(run.progress||0)+"%";
+  tip=(run.stage||"распознаю")+(run.title?" — "+run.title:"");
+ }
+ if(queued){txt+=(txt?" · ":"")+"+"+queued+" в очереди";if(!run)tip="Задачи ждут в очереди"}
+ $("live").classList.toggle("off",false);
+ $("live").classList.toggle("on",!!(run||queued)); $("livetxt").textContent=txt; $("live").title=tip;
+ document.title=txt?txt.split(" · ")[0]+" · "+TITLE:TITLE;
+}
+function liveOff(txt,tip){  // сервер недоступен или отказал: не показывать старое «работает»
+ $("live").classList.toggle("on",false); $("live").classList.toggle("off",true);
+ $("livetxt").textContent=txt; $("live").title=tip; document.title=TITLE;
+}
+let pollSeq=0;
 async function poll(){
+ const seq=++pollSeq, ac=new AbortController(), t=setTimeout(()=>ac.abort(),8000);  // обрыв Wi-Fi/VPN: не ждать минуты TCP-таймаута
+ let r,all;
+ try{r=await fetch("/v1/jobs",{headers:hdr(),signal:ac.signal})}
+ catch(e){if(seq==pollSeq)liveOff("нет связи","Сервер не отвечает — проверю снова через 4 с");return}
+ finally{clearTimeout(t)}
+ if(r.ok){try{all=await r.json()}catch(e){if(seq==pollSeq)liveOff("ошибка ответа","Сервер ответил не JSON (прокси?)");return}}
+ if(seq!=pollSeq)return;  // пришёл ответ на устаревший запрос — свежий уже отрисован или в пути
  try{
-  const r=await fetch("/v1/jobs",{headers:hdr()}); if(!r.ok){$("jobs").innerHTML="<tr><td class=err>"+r.status+" — нужен API-ключ?</td></tr>";return}
-  const js=(await r.json()).slice(0,30); const k=$("key").value.trim(); const q=k?"&key="+encodeURIComponent(k):"";
+  if(!r.ok){liveOff(r.status==401?"нет доступа":"ошибка "+r.status,"Сервер ответил "+r.status+(r.status==401?" — нужен API-ключ (Ещё → API-ключ)":""));$("jobs").innerHTML="<tr><td class=err>"+r.status+" — нужен API-ключ?</td></tr>";return}
+  live(all); const js=all.slice(0,30); const k=$("key").value.trim(); const q=k?"&key="+encodeURIComponent(k):"";
   $("jobs").innerHTML=js.map(j=>{
    const name=j.kind=="url"?(j.title?esc(j.title)+(j.items_total>1?" <span class=muted>("+j.items_total+" файлов)</span>":""):"")+"<br><span class=muted>"+esc(dec(j.path))+"</span>"
      :esc(j.path.split(/[\\\\/]/).pop());
@@ -1285,7 +1318,7 @@ async function poll(){
    const info=j.status=="done"?" <span class=muted>"+esc(j.language||"")+", "+Math.round((j.duration||0)/60)+" мин</span>":"";
    const x=j.status=="running"?"":"<button class=x title='"+(j.status=="queued"?"Снять из очереди":"Убрать из списка (файлы результатов остаются)")+"' onclick=\\"delJob('"+esc(j.id)+"')\\">✕</button>";
    return "<tr><td>"+name+info+"<br>"+links+"</td><td class=st>"+st+"</td><td class=x>"+x+"</td></tr>"}).join("")||"<tr><td class=muted>пока пусто</td></tr>";
- }catch(e){}
+ }catch(e){console.error(e)}  // ошибка отрисовки — не «нет связи»
 }
 poll(); setInterval(poll,4000);
 </script></body></html>"""
