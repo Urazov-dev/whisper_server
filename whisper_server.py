@@ -923,11 +923,25 @@ def _ya_get(endpoint, public_key, path=None, **params):
     return r.json()
 
 
+YADISK_SUB_RE = re.compile(r"^(https?://[^/]+/(?:d|i)/[^/?#]+)(/[^?#]*)?")
+
+
+def _ya_split(url):
+    """Ссылка на подпапку внутри публичной папки (…/d/<ключ>/Папка/Подпапка) -> (ссылка на папку, '/Папка/Подпапка').
+    API Яндекса принимает путь только отдельным параметром; целиком такая ссылка даёт 404."""
+    m = YADISK_SUB_RE.match(url.strip())
+    if not m:
+        return url, None
+    sub = urllib.parse.unquote(m.group(2) or "").rstrip("/")
+    return m.group(1), (sub or None)
+
+
 def yadisk_list(url):
-    root = _ya_get("", url, limit=200)
+    url, start = _ya_split(url)
+    root = _ya_get("", url, start, limit=200)
     if root.get("type") == "file":
-        return None, [{"rel": _part(root["name"]), "kind": "yadisk", "public_key": url, "path": None,
-                       "url": url}]
+        return None, [{"rel": _part(root["name"]), "kind": "yadisk", "public_key": url, "path": start,
+                       "url": url + (start or "")}]
     items = []
 
     def walk(path, prefix, data, depth):
@@ -949,7 +963,7 @@ def yadisk_list(url):
                 return
             data = _ya_get("", url, path, limit=200, offset=offset)
 
-    walk("/", "", root, 0)
+    walk(start or "/", "", root, 0)
     return root.get("name"), items
 
 
