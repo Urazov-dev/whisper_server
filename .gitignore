@@ -1,0 +1,10 @@
+# models (HF cache, gigabytes) and user data
+models/
+inbox/
+# local settings may hold API_KEY; template: whisper.env.example
+whisper.env
+whisper.log*
+__pycache__/
+*.pyc
+
+PROJECT_CONTEXT.md
