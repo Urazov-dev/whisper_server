@@ -8,3 +8,5 @@ __pycache__/
 *.pyc
 
 PROJECT_CONTEXT.md
+REVIEW.md
+.pytest_cache/

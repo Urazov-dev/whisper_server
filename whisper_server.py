@@ -506,8 +506,11 @@ def run_local_job(job):
 def job_worker():
     while True:
         job_id = JOB_QUEUE.get()
-        job = JOBS.get(job_id)
-        if job is None:
+        with JOBS_LOCK:  # под замком: DELETE /v1/jobs не должен снять задачу, которую воркер уже взял
+            job = JOBS.get(job_id)
+            if job is not None:
+                job["status"] = "running"
+        if job is None:  # снята из очереди
             continue
         try:
             (run_url_job if job.get("kind") == "url" else run_local_job)(job)
@@ -645,6 +648,27 @@ def get_job(job_id: str, authorization: str = Header(None)):
     if not job:
         raise HTTPException(404, "Job not found")
     return job
+
+
+@app.delete("/v1/jobs/{job_id}")
+def delete_job(job_id: str, authorization: str = Header(None)):
+    """Убирает задачу из списка. В очереди — снимается (воркер её пропустит); идущую прервать нельзя.
+    Файлы результатов на диске не удаляются."""
+    check_auth(authorization)
+    with JOBS_LOCK:
+        job = JOBS.get(job_id)
+        if not job:
+            raise HTTPException(404, "Job not found")
+        if job["status"] == "running":
+            raise HTTPException(409, "Задача уже выполняется — прервать её нельзя")
+        was = job["status"]
+        job["status"] = "removed"  # ответ wait=true покажет, что задачу сняли
+        JOBS.pop(job_id)
+    ev = JOB_EVENTS.pop(job_id, None)
+    if ev:
+        ev.set()
+    log.info("Job %s removed from the list (%s)", job_id, was)
+    return {"ok": True, "removed": job_id, "was": was}
 
 
 @app.get("/v1/jobs")
@@ -1174,7 +1198,8 @@ WEB_PAGE = """<!DOCTYPE html>
  .row{display:flex;gap:10px;flex-wrap:wrap} .row>div{flex:1;min-width:140px}
  button{margin-top:12px;padding:10px 18px;border:0;border-radius:8px;background:#2563eb;color:#fff;font-size:15px}
  button:disabled{background:#94a3b8} .muted{color:#777;font-size:13px}
- table{width:100%;border-collapse:collapse;font-size:14px} td{padding:6px 4px;border-top:1px solid #eee;vertical-align:top}
+ table{width:100%;border-collapse:collapse;font-size:14px;table-layout:fixed} td{padding:6px 4px;border-top:1px solid #eee;vertical-align:top;overflow-wrap:anywhere}
+ td.st{width:34%} td.x{width:28px;text-align:right} button.x{margin:0;padding:0 4px;background:none;color:#999;font-size:16px;line-height:1} button.x:hover{color:#b91c1c}
  .bar{height:6px;background:#e5e7eb;border-radius:3px;overflow:hidden;margin-top:4px} .bar>i{display:block;height:100%;background:#2563eb}
  .err{color:#b91c1c} .ok{color:#15803d} a{margin-right:8px}
 </style></head><body>
@@ -1239,19 +1264,27 @@ function upload(fs){
  $("go").disabled=true; x.send(fd);
 }
 function esc(s){return String(s).replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]))}
+function dec(u){try{return decodeURI(u)}catch(e){return u}}  // %D0%97... -> читаемая кириллица
+async function delJob(id,running){
+ if(running){alert("Задача уже выполняется — прервать её нельзя");return}
+ const r=await fetch("/v1/jobs/"+id,{method:"DELETE",headers:hdr()});
+ if(!r.ok&&r.status!=404)alert("Ошибка "+r.status+": "+await r.text());
+ poll();
+}
 async function poll(){
  try{
   const r=await fetch("/v1/jobs",{headers:hdr()}); if(!r.ok){$("jobs").innerHTML="<tr><td class=err>"+r.status+" — нужен API-ключ?</td></tr>";return}
   const js=(await r.json()).slice(0,30); const k=$("key").value.trim(); const q=k?"&key="+encodeURIComponent(k):"";
   $("jobs").innerHTML=js.map(j=>{
-   const name=j.kind=="url"?(j.title?esc(j.title)+(j.items_total>1?" <span class=muted>("+j.items_total+" файлов)</span>":""):"")+"<br><span class=muted>"+esc(j.path)+"</span>"
+   const name=j.kind=="url"?(j.title?esc(j.title)+(j.items_total>1?" <span class=muted>("+j.items_total+" файлов)</span>":""):"")+"<br><span class=muted>"+esc(dec(j.path))+"</span>"
      :esc(j.path.split(/[\\\\/]/).pop());
    const errs=(j.errors||[]).length?" <span class=err title='"+esc(j.errors.join("\\n"))+"'>, ошибок: "+j.errors.length+" (список в zip)</span>":"";
    let st=j.status=="done"?"<span class=ok>готово</span>"+errs:j.status=="error"?"<span class=err>ошибка: "+esc(j.error)+"</span>":
      (j.status=="running"?"идёт "+j.progress+"%"+(j.stage?"<br><span class=muted>"+esc(j.stage)+"</span>":""):"в очереди")+"<div class=bar><i style='width:"+j.progress+"%'></i></div>";
    const links=j.status=="done"?j.outputs.map(o=>{const f=o.split(".").pop();return "<a href='/v1/jobs/"+j.id+"/result?fmt="+f+q+"'>"+f+"</a>"}).join(""):"";
    const info=j.status=="done"?" <span class=muted>"+esc(j.language||"")+", "+Math.round((j.duration||0)/60)+" мин</span>":"";
-   return "<tr><td>"+name+info+"<br>"+links+"</td><td style='width:40%'>"+st+"</td></tr>"}).join("")||"<tr><td class=muted>пока пусто</td></tr>";
+   const x=j.status=="running"?"":"<button class=x title='"+(j.status=="queued"?"Снять из очереди":"Убрать из списка (файлы результатов остаются)")+"' onclick=\\"delJob('"+esc(j.id)+"')\\">✕</button>";
+   return "<tr><td>"+name+info+"<br>"+links+"</td><td class=st>"+st+"</td><td class=x>"+x+"</td></tr>"}).join("")||"<tr><td class=muted>пока пусто</td></tr>";
  }catch(e){}
 }
 poll(); setInterval(poll,4000);
@@ -1319,7 +1352,7 @@ def health():
         "status": "ok", "device": DEVICE, "compute_type": COMPUTE_TYPE,
         "default_model": DEFAULT_MODEL, "idle_timeout": IDLE_TIMEOUT, "languages": LANGUAGES,
         "allowed_roots": ALLOWED_ROOTS or "any", "decoder": FFMPEG or "PyAV", "models": manager.status(),
-        "jobs_queued": JOB_QUEUE.qsize(), "storage": INBOX_DIR,
+        "jobs_queued": sum(j["status"] == "queued" for j in list(JOBS.values())), "storage": INBOX_DIR,
     }
 
 
