@@ -73,7 +73,7 @@ import uvicorn  # noqa: E402
 from fastapi import FastAPI, File, Form, Header, HTTPException, UploadFile  # noqa: E402
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, PlainTextResponse  # noqa: E402
 import numpy as np  # noqa: E402
-from faster_whisper import WhisperModel, decode_audio  # noqa: E402
+from faster_whisper import BatchedInferencePipeline, WhisperModel, decode_audio  # noqa: E402
 from pydantic import BaseModel  # noqa: E402
 import requests  # noqa: E402
 
@@ -90,12 +90,18 @@ DEVICE = os.getenv("DEVICE", "auto")
 COMPUTE_TYPE = os.getenv("COMPUTE_TYPE", "")
 CPU_THREADS = int(os.getenv("CPU_THREADS", "0"))
 BEAM_SIZE = int(os.getenv("BEAM_SIZE", "5"))
+BATCH_SIZE = max(1, int(os.getenv("BATCH_SIZE", "16")))  # кусков за раз в пакетном режиме (batched=true)
 MODEL_DIR = os.getenv("MODEL_DIR", str(BASE_DIR / "models"))
 API_KEY = os.getenv("API_KEY", "")
 # Папки, из которых режим A может читать аудио и куда писать результат. Через ';'. Пусто = любые.
 ALLOWED_ROOTS = [os.path.normcase(str(Path(p.strip()).resolve()))
                  for p in os.getenv("ALLOWED_ROOTS", "").split(";") if p.strip()]
 MAX_JOBS_KEPT = int(os.getenv("MAX_JOBS_KEPT", "200"))
+# Очередь на диске: после перезапуска или отключения питания незаконченные задачи продолжаются.
+STATE_FILE = os.getenv("STATE_FILE", str(BASE_DIR / "jobs_state.json"))  # пусто = не сохранять
+MAX_RESUMES = int(os.getenv("MAX_RESUMES", "3"))  # столько раз подряд задача может прерваться, потом — ошибка
+URL_RETRIES = int(os.getenv("URL_RETRIES", "3"))  # повторы при обрыве связи (ссылки, режим C)
+URL_RETRY_DELAY = float(os.getenv("URL_RETRY_DELAY", "30"))  # пауза перед повтором, растёт: 30, 60, 90 с
 
 
 def _storage_dir():
@@ -164,7 +170,7 @@ class ModelManager:
     def acquire(self, name):
         with self._lock:
             slot = self._slots.setdefault(name, {
-                "model": None, "last_used": time.time(), "active": 0,
+                "model": None, "batched": None, "last_used": time.time(), "active": 0,
                 "load_lock": threading.Lock(),
             })
             slot["active"] += 1
@@ -199,7 +205,7 @@ class ModelManager:
                     continue
                 if only_idle and time.time() - s["last_used"] < IDLE_TIMEOUT:
                     continue
-                s["model"] = None
+                s["model"] = s["batched"] = None
                 unloaded.append(n)
         if unloaded:
             gc.collect()
@@ -418,8 +424,46 @@ def render(fmt, segs, info, meta):
     raise ValueError(fmt)
 
 
+def _decode_segments(engine, audio, kwargs, progress, label):
+    """Запуск транскрипции и сбор сегментов с прогрессом. Старый faster-whisper без hotwords/
+    multilingual: параметр отбрасывается с предупреждением."""
+    while True:
+        try:
+            segments, info = engine.transcribe(audio, **kwargs)
+            break
+        except TypeError as e:
+            bad = [k for k in ("hotwords", "multilingual") if k in kwargs and k in str(e)]
+            if not bad:
+                raise
+            log.warning("faster-whisper does not support %s; upgrade it. Ignoring.", bad)
+            for k in bad:
+                kwargs.pop(k)
+    log.info("Start %s: %.0fs audio, lang=%s, mode=%s", label, info.duration, info.language,
+             f"batched x{kwargs['batch_size']}" if "batch_size" in kwargs else "sequential")
+    segs, last_logged = [], 0
+    for s in segments:
+        segs.append(s)
+        if info.duration:
+            pct = min(99, int(s.end / info.duration * 100))
+            if progress:
+                progress(pct)
+            if pct >= last_logged + 10:
+                last_logged = pct - pct % 10
+                log.info("  %s: %d%%", label, pct)
+    return segs, info
+
+
+def _is_oom(e):
+    t = str(e).lower()
+    return "out of memory" in t or "cudaerrormemoryallocation" in t
+
+
 def transcribe_audio(audio, model_name, language=None, task="transcribe", prompt=None,
-                     vad_filter=True, temperature=None, progress=None, label="", hotwords=None):
+                     vad_filter=True, temperature=None, progress=None, label="", hotwords=None,
+                     batched=False):
+    """batched=True — пакетный режим faster-whisper (BatchedInferencePipeline): запись режется по
+    паузам (VAD) на куски до 30 с, на GPU идёт BATCH_SIZE кусков разом — в разы быстрее; куски
+    распознаются независимо (без текста предыдущего). Не хватило видеопамяти — обычный режим."""
     slot = manager.acquire(model_name)
     try:
         with manager.infer_lock:
@@ -434,29 +478,23 @@ def transcribe_audio(audio, model_name, language=None, task="transcribe", prompt
             if hotwords:
                 kwargs["hotwords"] = hotwords
             t0 = time.time()
-            while True:
+            if batched:
+                if slot["batched"] is None:
+                    slot["batched"] = BatchedInferencePipeline(model=m)
+                # без VAD пакетный режим не режет запись; without_timestamps=False — иначе один сегмент
+                # на кусок до 30 с и крупные блоки в SRT/VTT
+                bkw = dict(kwargs, vad_filter=True, batch_size=BATCH_SIZE, without_timestamps=False)
                 try:
-                    segments, info = m.transcribe(audio, **kwargs)
-                    break
-                except TypeError as e:
-                    bad = [k for k in ("hotwords", "multilingual") if k in kwargs and k in str(e)]
-                    if not bad:
+                    segs, info = _decode_segments(slot["batched"], audio, bkw, progress, label)
+                except Exception as e:
+                    if not _is_oom(e):
                         raise
-                    log.warning("faster-whisper does not support %s; upgrade it. Ignoring.", bad)
-                    for k in bad:
-                        kwargs.pop(k)
-            log.info("Start %s: %.0fs audio, lang=%s, model=%s", label, info.duration,
-                     info.language, model_name)
-            segs, last_logged = [], 0
-            for s in segments:
-                segs.append(s)
-                if info.duration:
-                    pct = min(99, int(s.end / info.duration * 100))
-                    if progress:
-                        progress(pct)
-                    if pct >= last_logged + 10:
-                        last_logged = pct - pct % 10
-                        log.info("  %s: %d%%", label, pct)
+                    log.warning("%s: not enough VRAM for batch_size=%d (%s), retrying sequentially",
+                                label, BATCH_SIZE, str(e)[:200])
+                    gc.collect()
+                    segs, info = _decode_segments(m, audio, kwargs, progress, label)
+            else:
+                segs, info = _decode_segments(m, audio, kwargs, progress, label)
             log.info("Done %s in %.1fs", label, time.time() - t0)
     finally:
         manager.release(slot)
@@ -474,14 +512,128 @@ def now_iso():
     return datetime.now().isoformat(timespec="seconds")
 
 
+# ---- очередь на диске (STATE_FILE): переживает перезапуск службы и отключение питания
+STATE_LOCK = threading.Lock()
+PERSIST_STATUSES = ("queued", "running", "done", "error")
+
+
+def public(job):
+    """Задача для ответа API: без служебного состояния возобновления."""
+    job = dict(job)  # снимок: воркер может добавлять ключи прямо сейчас
+    return {k: v for k, v in job.items() if k not in ("resume", "planned_outputs")}
+
+
+def save_jobs():
+    """Атомарно пишет список задач в STATE_FILE (tmp + replace). Не вызывать под JOBS_LOCK."""
+    if not STATE_FILE:
+        return
+    with STATE_LOCK:  # снимок и запись под одним замком: более старый снимок не перезапишет новый
+        with JOBS_LOCK:
+            snap = [dict(j) for j in JOBS.values() if j.get("status") in PERSIST_STATUSES]
+        try:
+            data = json.dumps({"version": 1, "saved": now_iso(), "jobs": snap}, ensure_ascii=False)
+            tmp = STATE_FILE + ".tmp"
+            with open(tmp, "w", encoding="utf-8") as f:
+                f.write(data)
+                f.flush()
+                os.fsync(f.fileno())
+            os.replace(tmp, STATE_FILE)
+        except Exception:
+            log.exception("Cannot save job state to %s", STATE_FILE)
+
+
+def restore_jobs():
+    """При старте: готовые задачи и ошибки — обратно в список (ссылки на результаты работают),
+    незаконченные (в очереди / прерванные на ходу) — снова в очередь. Возвращает число возобновлённых."""
+    if not STATE_FILE or not os.path.isfile(STATE_FILE):
+        return 0
+    try:
+        with open(STATE_FILE, encoding="utf-8") as f:
+            saved = json.load(f).get("jobs", [])
+        if not isinstance(saved, list):
+            raise ValueError("jobs is not a list")
+    except Exception:
+        log.exception("Cannot read job state %s, renaming it to .bad", STATE_FILE)
+        try:
+            os.replace(STATE_FILE, STATE_FILE + ".bad")
+        except OSError:
+            pass
+        return 0
+    resume = []
+    with JOBS_LOCK:
+        for j in saved:
+            if not isinstance(j, dict) or not isinstance(j.get("id"), str) or j["id"] in JOBS:
+                continue
+            if j.get("status") not in PERSIST_STATUSES:
+                continue
+            if j["status"] in ("queued", "running"):
+                if j["status"] == "running":  # прервана на ходу: выключение, сбой, перезапуск
+                    # resumed — всего (для списка), interrupts — подряд без продвижения (для MAX_RESUMES);
+                    # у ссылки на папку interrupts обнуляется после каждого готового файла
+                    j["interrupts"] = (j.get("interrupts", j.get("resumed")) or 0) + 1
+                    j["resumed"] = (j.get("resumed") or 0) + 1
+                if (j.get("interrupts", j.get("resumed")) or 0) > MAX_RESUMES:
+                    j.update(status="error", stage="", finished=now_iso(),
+                             error=f"задача прерывалась {j.get('interrupts', j['resumed'])} раз подряд — пропущена")
+                    j.pop("resume", None)
+                    j.pop("planned_outputs", None)
+                else:
+                    j.update(status="queued", stage="ждёт продолжения после перезапуска"
+                             if j.get("resumed") else "")
+                    resume.append(j)
+            JOBS[j["id"]] = j
+    # первыми — те, что шли (они раньше всех в очереди), дальше по времени постановки
+    resume.sort(key=lambda j: (j.get("started") is None, j.get("created") or ""))
+    for j in resume:
+        JOB_QUEUE.put(j["id"])
+    save_jobs()
+    if saved:
+        log.info("Restored %d job(s) from %s, %d resumed", len(saved), STATE_FILE, len(resume))
+    return len(resume)
+
+
+def _paths_after(paths, since_iso):
+    """Все файлы есть и записаны не раньше since_iso — прерванный прогон успел их сохранить."""
+    try:
+        since = datetime.fromisoformat(since_iso).timestamp() - 2
+        paths = [Path(x) for x in paths]
+        if paths and all(p.is_file() and p.stat().st_mtime >= since for p in paths):
+            return [str(x) for x in paths]
+    except (TypeError, ValueError, OSError):
+        pass
+    return None
+
+
+def _outputs_after(out_dir, stem, formats, since_iso):
+    try:
+        paths = [out_dir / f"{stem}{OUTPUT_FORMATS[f]}" for f in formats]
+    except (TypeError, KeyError):
+        return None
+    return _paths_after(paths, since_iso)
+
+
 def run_local_job(job):
+    prev_started = job.get("started") if job.get("resumed") else None
     job.update(status="running", started=now_iso())
     src = Path(job["path"])
+    if prev_started:
+        planned = job.get("planned_outputs")
+        done = (_paths_after(planned, prev_started) if planned
+                else _outputs_after(Path(job["output_dir"]), src.stem, job["formats"], prev_started))
+        if done:  # сбой случился между записью файлов и отметкой «готово»
+            job.update(status="done", progress=100, outputs=done, stage="")
+            return
+        for x in planned or []:  # недописанные файлы прерванного прогона — иначе будет дубль с суффиксом
+            try:
+                if Path(x).is_file() and _paths_after([x], prev_started):
+                    Path(x).unlink()
+            except OSError:
+                pass
     audio = load_audio(src)
     segs, info = transcribe_audio(
         audio, job["model"], job["language"], job["task"], job["prompt"], job["vad_filter"],
         progress=lambda p: job.__setitem__("progress", p), label=f"job {job['id']} {src.name}",
-        hotwords=job["hotwords"],
+        hotwords=job["hotwords"], batched=job.get("batched", False),
     )
     out_dir = Path(job["output_dir"])
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -491,9 +643,11 @@ def run_local_job(job):
     meta = {"model": job["model"], "task": job["task"], "source": str(src),
             "language_mode": "multi" if job["language"] == "multi" else None,
             "prompt_source": job["prompt_source"], "hotwords_source": job["hotwords_source"]}
+    paths = [out_dir / f"{stem}{OUTPUT_FORMATS[f]}" for f in job["formats"]]
+    job["planned_outputs"] = [str(x) for x in paths]  # имена могут быть с суффиксом даты —
+    save_jobs()                                        # после сбоя возобновление найдёт именно их
     outputs = []
-    for f in job["formats"]:
-        p = out_dir / f"{stem}{OUTPUT_FORMATS[f]}"
+    for f, p in zip(job["formats"], paths):
         p.write_text(render(f, segs, info, meta), encoding="utf-8")
         outputs.append(str(p))
     shares = language_shares(segs)
@@ -512,6 +666,7 @@ def job_worker():
                 job["status"] = "running"
         if job is None:  # снята из очереди
             continue
+        save_jobs()
         try:
             (run_url_job if job.get("kind") == "url" else run_local_job)(job)
         except Exception as e:
@@ -519,6 +674,9 @@ def job_worker():
             job.update(status="error", error=str(e))
         finally:
             job["finished"] = now_iso()
+            job.pop("resume", None)  # состояние возобновления больше не нужно
+            job.pop("planned_outputs", None)
+            save_jobs()
             ev = JOB_EVENTS.pop(job_id, None)
             if ev:
                 ev.set()
@@ -532,6 +690,7 @@ def prune_jobs():
         finished = [j for j in JOBS.values() if j["status"] in ("done", "error")]
         for j in sorted(finished, key=lambda j: j["created"])[:max(0, len(JOBS) - MAX_JOBS_KEPT)]:
             JOBS.pop(j["id"], None)
+    save_jobs()
 
 
 PROMPT_FILE = os.getenv("PROMPT_FILE", "whisper_prompt.txt")
@@ -557,7 +716,7 @@ def outputs_exist(out_dir, stem, formats):
 
 
 def enqueue_job(f, out_dir, model, formats, language, task, prompt, prompt_src, hotwords, hot_src,
-                vad_filter=True, overwrite=False, source="local"):
+                vad_filter=True, overwrite=False, source="local", batched=False):
     job = {
         "id": uuid.uuid4().hex[:8], "path": str(f), "status": "queued", "progress": 0,
         "model": model, "language": language, "task": task, "prompt": prompt,
@@ -565,6 +724,7 @@ def enqueue_job(f, out_dir, model, formats, language, task, prompt, prompt_src, 
         "vad_filter": vad_filter, "formats": formats, "output_dir": str(out_dir),
         "overwrite": overwrite, "outputs": [], "duration": None, "error": None,
         "created": now_iso(), "started": None, "finished": None, "source": source,
+        "batched": bool(batched), "resumed": 0,
     }
     ev = threading.Event()
     with JOBS_LOCK:
@@ -588,6 +748,7 @@ class LocalRequest(BaseModel):
     overwrite: bool = False
     recursive: bool = False            # для папки: включая подпапки
     skip_existing: Optional[bool] = None  # по умолчанию: True для папки, False для файла
+    batched: bool = False              # пакетный режим: в разы быстрее, куски распознаются независимо
     wait: bool = False
 
 
@@ -629,7 +790,7 @@ def local_transcribe(req: LocalRequest, authorization: str = Header(None)):
         prompt, prompt_src = (req.prompt, "request") if req.prompt else find_hint(f.parent, base, PROMPT_FILE)
         hotwords, hot_src = (req.hotwords, "request") if req.hotwords else find_hint(f.parent, base, HOTWORDS_FILE)
         job, ev = enqueue_job(f, out_dir, model, formats, req.language, req.task, prompt, prompt_src,
-                              hotwords, hot_src, req.vad_filter, req.overwrite)
+                              hotwords, hot_src, req.vad_filter, req.overwrite, batched=req.batched)
         jobs.append(job)
         events.append(ev)
     prune_jobs()
@@ -638,7 +799,7 @@ def local_transcribe(req: LocalRequest, authorization: str = Header(None)):
     if req.wait:
         for ev in events:
             ev.wait()
-    return {"jobs": jobs, "skipped": skipped}
+    return {"jobs": [public(j) for j in jobs], "skipped": skipped}
 
 
 @app.get("/v1/jobs/{job_id}")
@@ -647,7 +808,7 @@ def get_job(job_id: str, authorization: str = Header(None)):
     job = JOBS.get(job_id)
     if not job:
         raise HTTPException(404, "Job not found")
-    return job
+    return public(job)
 
 
 @app.delete("/v1/jobs/{job_id}")
@@ -664,6 +825,7 @@ def delete_job(job_id: str, authorization: str = Header(None)):
         was = job["status"]
         job["status"] = "removed"  # ответ wait=true покажет, что задачу сняли
         JOBS.pop(job_id)
+    save_jobs()
     ev = JOB_EVENTS.pop(job_id, None)
     if ev:
         ev.set()
@@ -674,7 +836,7 @@ def delete_job(job_id: str, authorization: str = Header(None)):
 @app.get("/v1/jobs")
 def list_jobs(authorization: str = Header(None)):
     check_auth(authorization)
-    return sorted(JOBS.values(), key=lambda j: j["created"], reverse=True)
+    return [public(j) for j in sorted(list(JOBS.values()), key=lambda j: j["created"], reverse=True)]
 
 
 # ---------------- WEB: upload into inbox as background jobs, download results ----------------
@@ -691,6 +853,7 @@ def upload(
     model: str = Form(None),
     prompt: str = Form(None),
     hotwords: str = Form(None),
+    batched: bool = Form(False),
     authorization: str = Header(None),
 ):
     """Файлы с любого устройства -> INBOX_DIR/<дата>/ -> фоновые задачи; результаты рядом в inbox."""
@@ -708,10 +871,11 @@ def upload(
             shutil.copyfileobj(uf.file, out, 1024 * 1024)
         job, _ = enqueue_job(dst, day_dir, name, fmts, language or None, "transcribe",
                              prompt or None, "request" if prompt else None,
-                             hotwords or None, "request" if hotwords else None, source="web")
+                             hotwords or None, "request" if hotwords else None, source="web",
+                             batched=batched)
         jobs.append(job)
     prune_jobs()
-    return {"jobs": jobs}
+    return {"jobs": [public(j) for j in jobs]}
 
 
 @app.get("/v1/jobs/{job_id}/result")
@@ -1061,31 +1225,93 @@ def _unique_path(p: Path):
     return p.with_name(f"{p.stem}_{datetime.now():%H%M%S}{p.suffix}")
 
 
+NETWORK_ERROR_RE = re.compile(
+    r"timed? ?out|timeout|connection|connect|network|unreachable|reset by peer|broken pipe|"
+    r"name resolution|getaddrinfo|resolve host|temporar|ssl|eof occurred|incomplete ?read|"
+    r"i/o error|input/output error|http error 5\d\d|\b(429|500|502|503|504)\b|too many requests|"
+    r"10054|10060|10061|10065|winerror 121", re.I)
+
+
+def is_network_error(e):
+    """Похоже на обрыв связи (стоит повторить), а не на постоянную ошибку (удалённое видео,
+    неподдерживаемая ссылка, нет ffmpeg, слишком много файлов) — те не ждут 30+60+90 с."""
+    if isinstance(e, (requests.ConnectionError, requests.Timeout, ConnectionError, TimeoutError)):
+        return True
+    return bool(NETWORK_ERROR_RE.search(f"{type(e).__name__}: {e}"))
+
+
+def with_retries(fn, job, what):
+    """Обрыв связи: повторить fn() до URL_RETRIES раз с растущей паузой (30, 60, 90 с)."""
+    for attempt in range(URL_RETRIES + 1):
+        try:
+            return fn()
+        except Exception as e:
+            if attempt >= URL_RETRIES or not is_network_error(e):
+                raise
+            delay = URL_RETRY_DELAY * (attempt + 1)
+            log.warning("job %s: %s failed (%s), retry %d/%d in %.0fs", job["id"], what,
+                        str(e)[:200], attempt + 1, URL_RETRIES, delay)
+            job["stage"] = (f"нет связи? повтор {attempt + 1}/{URL_RETRIES} через {delay:.0f} с: {what}")
+            time.sleep(delay)
+
+
+def _item_key(it):
+    return f"{it['rel']}|{it.get('url') or it.get('id') or it.get('path') or ''}"
+
+
 def run_url_job(job):
+    """Состояние для возобновления — в job["resume"] (сохраняется в STATE_FILE после каждого файла):
+    после перезапуска готовые файлы папки/плейлиста не распознаются заново, упавшие — повторяются."""
     job.update(status="running", started=now_iso(), stage="получаю список файлов по ссылке")
-    title, items = list_url_items(job["path"])
+    st = job.get("resume") or {}
+    title, items = with_retries(lambda: list_url_items(job["path"]), job, "список файлов")
     if not items:
         raise RuntimeError("По ссылке не найдено аудио или видео")
     n, multi = len(items), len(items) > 1
-    job.update(title=title or items[0].get("title") or items[0]["rel"], items_total=n, items_done=0)
-    day_dir = Path(INBOX_DIR) / datetime.now().strftime("%Y-%m-%d")
-    root = _unique_path(day_dir / _part(job["title"])) if multi else day_dir
+    files_map, stems_map = dict(st.get("files", {})), dict(st.get("stems", {}))
+    done_keys = set(st.get("done", []))
+    lost = {k for k in done_keys if not all(Path(x).is_file() for x in files_map.get(k, []))}
+    if lost:  # результаты удалили между запусками — распознать эти файлы заново
+        log.warning("URL job %s: %d finished item(s) lost their files, redoing", job["id"], len(lost))
+        done_keys -= lost
+        for k in lost:
+            files_map.pop(k, None)
+            stems_map.pop(k, None)
+    job.update(title=title or items[0].get("title") or items[0]["rel"], items_total=n,
+               items_done=sum(_item_key(it) in done_keys for it in items), errors=[])
+    if job.get("output_dir") and job.get("resumed"):  # продолжение: та же папка результатов
+        root = Path(job["output_dir"])
+    else:
+        day_dir = Path(INBOX_DIR) / datetime.now().strftime("%Y-%m-%d")
+        root = _unique_path(day_dir / _part(job["title"])) if multi else day_dir
     root.mkdir(parents=True, exist_ok=True)
     job["output_dir"] = str(root)
-    log.info("URL job %s: %d item(s) from %s", job["id"], n, job["path"])
+    log.info("URL job %s: %d item(s) from %s%s", job["id"], n, job["path"],
+             f", {job['items_done']} already done" if job["items_done"] else "")
 
-    written, errors, used, total_dur, shares_acc = [], [], set(), 0.0, {}
+    if files_map:
+        written = [Path(x) for k in sorted(done_keys) for x in files_map.get(k, [])]
+        used = {(stems_map[k][0], stems_map[k][1].lower()) for k in done_keys if k in stems_map}
+    else:  # состояние без поэлементной разбивки
+        written = [Path(x) for x in st.get("written", []) if Path(x).is_file()]
+        used = {(u[0], u[1].lower()) for u in st.get("used", [])}
+    total_dur, shares_acc = float(st.get("dur", 0.0)), dict(st.get("shares", {}))
+    errors = []
     for i, it in enumerate(items):
+        key = _item_key(it)
+        if key in done_keys:
+            continue
         rel_dir, stem = _split_rel(it["rel"])
         where = f"{i + 1}/{n} {it['rel']}" if multi else it["rel"]
         job.update(stage=f"скачиваю звук: {where}", progress=int(i * 100 / n))
         try:
-            audio = item_audio(it)
+            audio = with_retries(lambda it=it: item_audio(it), job, where)
             job["stage"] = f"распознаю: {where}"
             segs, info = transcribe_audio(
                 audio, job["model"], job["language"], job["task"], job["prompt"], job["vad_filter"],
                 progress=lambda p, i=i: job.__setitem__("progress", int((i * 100 + p) / n)),
-                label=f"job {job['id']} {where}", hotwords=job["hotwords"])
+                label=f"job {job['id']} {where}", hotwords=job["hotwords"],
+                batched=job.get("batched", False))
             del audio
             out_dir = root / rel_dir if rel_dir else root
             out_dir.mkdir(parents=True, exist_ok=True)
@@ -1100,20 +1326,31 @@ def run_url_job(job):
                     "source_url": it.get("url"), "title": it.get("title"),
                     "language_mode": "multi" if job["language"] == "multi" else None,
                     "prompt_source": job["prompt_source"], "hotwords_source": job["hotwords_source"]}
+            item_files = []
             for f in job["formats"]:
                 p = out_dir / f"{stem}{OUTPUT_FORMATS[f]}"
                 p.write_text(render(f, segs, info, meta), encoding="utf-8")
                 written.append(p)
+                item_files.append(str(p))
+            files_map[key], stems_map[key] = item_files, [rel_dir, stem]
             total_dur += info.duration or 0
             for l, v in language_shares(segs).items():
                 shares_acc[l] = shares_acc.get(l, 0) + v * (info.duration or 0)
             job["items_done"] += 1
+            job["interrupts"] = 0  # продвинулись: счётчик прерываний подряд начинается заново
+            done_keys.add(key)
+            # новый объект целиком (а не правка на месте) — save_jobs сериализует его без гонок
+            job["resume"] = {"done": sorted(done_keys), "written": [str(x) for x in written],
+                             "used": [list(u) for u in used], "files": dict(files_map),
+                             "stems": dict(stems_map), "dur": total_dur,
+                             "shares": dict(shares_acc)}
+            save_jobs()
         except Exception as e:
             if not multi:
                 raise
             log.exception("URL job %s: item failed: %s", job["id"], it["rel"])
             errors.append(f"{it['rel']}: {e}")
-            job["errors"] = errors
+            job["errors"] = list(errors)
 
     if job["items_done"] == 0:
         raise RuntimeError("Ни один файл не распознан: " + "; ".join(errors[:3]))
@@ -1134,7 +1371,8 @@ def run_url_job(job):
                duration=round(total_dur, 1))
 
 
-def enqueue_url_job(url, model, formats, language, task, prompt, hotwords, vad_filter=True):
+def enqueue_url_job(url, model, formats, language, task, prompt, hotwords, vad_filter=True,
+                    batched=False):
     job = {
         "id": uuid.uuid4().hex[:8], "kind": "url", "path": url, "title": None, "status": "queued",
         "progress": 0, "stage": "", "items_total": None, "items_done": 0, "errors": [],
@@ -1143,6 +1381,7 @@ def enqueue_url_job(url, model, formats, language, task, prompt, hotwords, vad_f
         "hotwords_source": "request" if hotwords else None, "vad_filter": vad_filter,
         "formats": formats, "output_dir": None, "overwrite": False, "outputs": [], "duration": None,
         "error": None, "created": now_iso(), "started": None, "finished": None, "source": "url",
+        "batched": bool(batched), "resumed": 0,
     }
     ev = threading.Event()
     with JOBS_LOCK:
@@ -1162,6 +1401,7 @@ class UrlRequest(BaseModel):
     prompt: Optional[str] = None
     hotwords: Optional[str] = None
     vad_filter: bool = True
+    batched: bool = False              # пакетный режим: в разы быстрее, куски распознаются независимо
     wait: bool = False
 
 
@@ -1178,14 +1418,14 @@ def url_transcribe(req: UrlRequest, authorization: str = Header(None)):
     jobs, events = [], []
     for u in urls:
         job, ev = enqueue_url_job(u, model, formats, req.language, req.task, req.prompt or None,
-                                  req.hotwords or None, req.vad_filter)
+                                  req.hotwords or None, req.vad_filter, batched=req.batched)
         jobs.append(job)
         events.append(ev)
     prune_jobs()
     if req.wait:
         for ev in events:
             ev.wait()
-    return {"jobs": jobs}
+    return {"jobs": [public(j) for j in jobs]}
 
 
 WEB_PAGE = """<!DOCTYPE html>
@@ -1221,6 +1461,8 @@ WEB_PAGE = """<!DOCTYPE html>
   <div><label>Форматы</label><select id="fmt"><option value="md,srt">md + srt</option><option value="md">md</option>
    <option value="txt">txt</option><option value="srt">srt</option><option value="md,txt">md + txt</option>
    <option value="md,srt,txt,json">все</option></select></div>
+  <div><label>Режим</label><select id="mode" title="Пофайлово: каждый кусок распознаётся с учётом предыдущего текста — ровнее пунктуация и термины. Пакетно: видеокарта считает много кусков разом — в 3–4 раза быстрее, куски независимы.">
+   <option value="">пофайлово — точнее</option><option value="batch">пакетно — в 3–4 раза быстрее</option></select></div>
  </div>
  <label>Термины (hotwords), через запятую — необязательно</label><input id="hot" type="text" placeholder="Claude, RAG, MCP">
  <details><summary class="muted">Ещё</summary>
@@ -1234,7 +1476,8 @@ WEB_PAGE = """<!DOCTYPE html>
  <table id="jobs"></table></div>
 <script>
 const $=id=>document.getElementById(id);
-try{$("key").value=localStorage.getItem("whisperKey")||""}catch(e){}
+try{$("key").value=localStorage.getItem("whisperKey")||"";$("mode").value=localStorage.getItem("whisperMode")||""}catch(e){}
+$("mode").onchange=()=>{try{localStorage.setItem("whisperMode",$("mode").value)}catch(e){}};
 function hdr(){const k=$("key").value.trim();return k?{"Authorization":"Bearer "+k}:{}}
 $("go").onclick=()=>{
  const fs=$("files").files, links=$("urls").value.trim();
@@ -1249,6 +1492,7 @@ async function sendUrls(links){
  if($("lang").value) b.language=$("lang").value;
  if($("hot").value.trim()) b.hotwords=$("hot").value.trim();
  if($("prompt").value.trim()) b.prompt=$("prompt").value.trim();
+ if($("mode").value=="batch") b.batched=true;
  try{
   const r=await fetch("/v1/url/transcribe",{method:"POST",headers:Object.assign({"Content-Type":"application/json"},hdr()),body:JSON.stringify(b)});
   if(r.ok){$("ul").textContent="Ссылки приняты, задачи в очереди";$("urls").value=""}
@@ -1262,6 +1506,7 @@ function upload(fs){
  fd.append("formats",$("fmt").value);
  if($("hot").value.trim()) fd.append("hotwords",$("hot").value.trim());
  if($("prompt").value.trim()) fd.append("prompt",$("prompt").value.trim());
+ if($("mode").value=="batch") fd.append("batched","true");
  const x=new XMLHttpRequest(); x.open("POST","/v1/upload");
  for(const [k,v] of Object.entries(hdr())) x.setRequestHeader(k,v);
  x.upload.onprogress=e=>{if(e.lengthComputable)$("up").textContent="Загрузка: "+Math.round(e.loaded/e.total*100)+"%"};
@@ -1316,8 +1561,9 @@ async function poll(){
      (j.status=="running"?"идёт "+j.progress+"%"+(j.stage?"<br><span class=muted>"+esc(j.stage)+"</span>":""):"в очереди")+"<div class=bar><i style='width:"+j.progress+"%'></i></div>";
    const links=j.status=="done"?j.outputs.map(o=>{const f=o.split(".").pop();return "<a href='/v1/jobs/"+j.id+"/result?fmt="+f+q+"'>"+f+"</a>"}).join(""):"";
    const info=j.status=="done"?" <span class=muted>"+esc(j.language||"")+", "+Math.round((j.duration||0)/60)+" мин</span>":"";
+   const tags=(j.batched?" · пакетно":"")+(j.resumed?" · продолжена после перезапуска":"");
    const x=j.status=="running"?"":"<button class=x title='"+(j.status=="queued"?"Снять из очереди":"Убрать из списка (файлы результатов остаются)")+"' onclick=\\"delJob('"+esc(j.id)+"')\\">✕</button>";
-   return "<tr><td>"+name+info+"<br>"+links+"</td><td class=st>"+st+"</td><td class=x>"+x+"</td></tr>"}).join("")||"<tr><td class=muted>пока пусто</td></tr>";
+   return "<tr><td>"+name+info+(tags?" <span class=muted>"+tags+"</span>":"")+"<br>"+links+"</td><td class=st>"+st+"</td><td class=x>"+x+"</td></tr>"}).join("")||"<tr><td class=muted>пока пусто</td></tr>";
  }catch(e){console.error(e)}  // ошибка отрисовки — не «нет связи»
 }
 poll(); setInterval(poll,4000);
@@ -1341,6 +1587,7 @@ def transcriptions(
     temperature: float = Form(None),
     task: str = Form("transcribe"),
     vad_filter: bool = Form(True),
+    batched: bool = Form(False),
     authorization: str = Header(None),
 ):
     check_auth(authorization)
@@ -1362,7 +1609,7 @@ def transcriptions(
             pass
 
     segs, info = transcribe_audio(audio, name, language, task, prompt, vad_filter, temperature,
-                                  label=f"upload {file.filename}", hotwords=hotwords)
+                                  label=f"upload {file.filename}", hotwords=hotwords, batched=batched)
     meta = {"model": name, "task": task, "source": file.filename or None,
             "language_mode": "multi" if language == "multi" else None}
     if response_format == "md":
@@ -1382,7 +1629,7 @@ def transcriptions(
 @app.get("/health")
 def health():
     return {
-        "status": "ok", "device": DEVICE, "compute_type": COMPUTE_TYPE,
+        "status": "ok", "device": DEVICE, "compute_type": COMPUTE_TYPE, "batch_size": BATCH_SIZE,
         "default_model": DEFAULT_MODEL, "idle_timeout": IDLE_TIMEOUT, "languages": LANGUAGES,
         "allowed_roots": ALLOWED_ROOTS or "any", "decoder": FFMPEG or "PyAV", "models": manager.status(),
         "jobs_queued": sum(j["status"] == "queued" for j in list(JOBS.values())), "storage": INBOX_DIR,
@@ -1398,5 +1645,6 @@ def unload(model: str = None, authorization: str = Header(None)):
 if __name__ == "__main__":
     log.info("Device=%s compute=%s default_model=%s idle=%ss decoder=%s storage=%s",
              DEVICE, COMPUTE_TYPE, DEFAULT_MODEL, IDLE_TIMEOUT, FFMPEG or "PyAV", INBOX_DIR)
+    restore_jobs()  # незаконченная очередь после перезапуска / отключения питания
     # log_config=None: uvicorn не перенастраивает логи, всё идёт в наши обработчики (консоль + файл)
     uvicorn.run(app, host=HOST, port=PORT, log_config=None)

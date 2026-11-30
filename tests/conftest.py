@@ -23,6 +23,8 @@ os.environ["WHISPER_ENV_FILE"] = str(_TMP / "no-such.env")
 os.environ["API_KEY"] = ""
 os.environ["DEVICE"] = "cpu"
 os.environ["COMPUTE_TYPE"] = "int8"
+os.environ["STATE_FILE"] = str(_TMP / "jobs_state.json")  # не трогать боевой jobs_state.json
+os.environ["URL_RETRY_DELAY"] = "0"
 
 
 @pytest.fixture(scope="session")
