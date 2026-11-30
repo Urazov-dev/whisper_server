@@ -10,3 +10,4 @@ __pycache__/
 PROJECT_CONTEXT.md
 REVIEW.md
 .pytest_cache/
+jobs_state.json*
