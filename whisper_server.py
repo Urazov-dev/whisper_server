@@ -894,7 +894,7 @@ def public(job):
     """Задача для ответа API: без служебного состояния возобновления."""
     job = dict(job)  # снимок: воркер может добавлять ключи прямо сейчас
     return {k: v for k, v in job.items() if k not in ("resume", "planned_outputs", "stop_requested",
-                                                     "transcript_done", "replaces")}
+                                                     "transcript_done", "replaces", "pending_delete", "written_files")}
 
 
 def save_jobs():
@@ -933,12 +933,16 @@ def restore_jobs():
         except OSError:
             pass
         return 0
-    resume = []
+    resume, purge = [], []
     with JOBS_LOCK:
         for j in saved:
             if not isinstance(j, dict) or not isinstance(j.get("id"), str) or j["id"] in JOBS:
                 continue
             if j.get("status") not in PERSIST_STATUSES:
+                continue
+            if j.get("pending_delete") is not None:  # ✕ на идущей задаче, служба перезапустилась до снятия
+                if isinstance(j["pending_delete"], dict) and j["pending_delete"].get("files"):
+                    purge.append(j)
                 continue
             if j["status"] == "running" and j.get("stop_requested"):  # остановка не успела завершиться
                 j.update(status="stopped", stage="", finished=now_iso())
@@ -965,6 +969,8 @@ def restore_jobs():
     for j in resume:
         JOB_QUEUE.put(j["id"])
     save_jobs()
+    for j in purge:
+        delete_job_files(j)
     if saved:
         log.info("Restored %d job(s) from %s, %d resumed", len(saved), STATE_FILE, len(resume))
     return len(resume)
@@ -1059,22 +1065,42 @@ def run_local_job(job):
     job.update(status="done", progress=100, outputs=outputs, **res)
 
 
+def prune_empty_dirs(d):
+    """Удалить папку результатов, только если в ней (и в подпапках) не осталось файлов — rmtree не
+    используется: в папке могут лежать чужие файлы (загрузки, результаты других задач).
+    Хранилище и папки дня (INBOX/<дата>) не удаляются никогда."""
+    inbox = Path(INBOX_DIR).resolve()
+    try:
+        root = Path(d).resolve()
+        if root == inbox or root.parent == inbox or inbox not in root.parents or not root.is_dir():
+            return False
+        for sub in sorted((x for x in root.rglob("*") if x.is_dir()), key=lambda x: -len(x.parts)):
+            try:
+                sub.rmdir()  # только пустая
+            except OSError:
+                pass
+        root.rmdir()
+        return True
+    except OSError:
+        return False
+
+
 def drop_replaced(job):
     """Перезапуск готовой задачи закончился успешно: удалить прежний результат (кроме файлов,
     которые новый прогон записал под теми же именами)."""
     old = job.pop("replaces", None)
     if not old:
         return
-    keep = {str(Path(x).resolve()).lower() for x in job.get("outputs") or []}
-    for x in old.get("files") or []:
+    keep = {str(Path(x).resolve()).lower() for x in (job.get("outputs") or []) + (job.get("written_files") or [])}
+    for x in (old.get("files") or []) + (old.get("written") or []):
         try:
             if str(Path(x).resolve()).lower() not in keep and Path(x).is_file():
                 Path(x).unlink()
         except OSError:
             log.warning("job %s: cannot remove old result %s", job["id"], x)
     d = old.get("dir")
-    if d and Path(d).is_dir() and str(Path(d).resolve()).lower() != str(Path(job.get("output_dir") or "").resolve()).lower():
-        shutil.rmtree(d, ignore_errors=True)
+    if d and str(Path(d).resolve()).lower() != str(Path(job.get("output_dir") or "").resolve()).lower():
+        prune_empty_dirs(d)
     log.info("job %s: previous result replaced", job["id"])
 
 
@@ -1114,7 +1140,13 @@ def job_worker(q=None):
                     # у остановленной и упавшей состояние нужно: ▶ продолжит со следующего файла
                     job.pop("resume", None)
                     job.pop("transcript_done", None)
-                job.pop("planned_outputs", None)
+                pdel = job.pop("pending_delete", None)
+                if pdel is not None:  # ✕ на идущей задаче: остановлена — убрать (и файлы, если просили)
+                    _remove_job(job_id, job)
+                else:
+                    job.pop("planned_outputs", None)
+            if pdel is not None and pdel.get("files"):
+                delete_job_files(job)
             save_jobs()
             if unload:  # остановка = сразу освободить видеопамять: и Whisper, и текстовую модель
                 manager.unload()
@@ -1266,26 +1298,92 @@ def get_job(job_id: str, authorization: str = Header(None)):
     return public(job)
 
 
+def _job_result_paths(job):
+    """Файлы и папки результатов задачи (всех прогонов, включая недоделанные и заменяемые).
+    Исходник (job["path"]) сюда не входит никогда; папки — только внутри INBOX_DIR."""
+    files = set(job.get("outputs") or []) | set(job.get("summary_outputs") or [])
+    files |= set(job.get("planned_outputs") or [])
+    files |= set((job.get("transcript_done") or {}).get("outputs") or [])
+    rs = job.get("resume") or {}
+    files |= set(rs.get("written") or [])
+    for v in (rs.get("files") or {}).values():
+        files |= set(v or [])
+    files |= set(job.get("written_files") or [])
+    rep = job.get("replaces") or {}
+    files |= set(rep.get("files") or []) | set(rep.get("written") or [])
+    dirs = set()
+    if job.get("kind") == "url" and (job.get("items_total") or 0) > 1 and job.get("output_dir"):
+        dirs.add(job["output_dir"])
+    if rep.get("dir"):
+        dirs.add(rep["dir"])
+    src = str(Path(job.get("path") or "").resolve()).lower() if job.get("kind") != "url" else None
+    inbox = str(Path(INBOX_DIR).resolve()).lower()
+    files = {f for f in files if f and str(Path(f).resolve()).lower() != src}
+    dirs = {d for d in dirs if str(Path(d).resolve()).lower().startswith(inbox + os.sep)}
+    return files, dirs
+
+
+def delete_job_files(job):
+    files, dirs = _job_result_paths(job)
+    with JOBS_LOCK:  # файл, на который ссылается другая задача (тот же файл поставлен снова), не трогаем
+        shared = set()
+        for o in JOBS.values():
+            if o is not job and o.get("id") != job.get("id"):
+                of, od = _job_result_paths(o)
+                shared |= {str(Path(x).resolve()).lower() for x in of | od}
+    files = {f for f in files if str(Path(f).resolve()).lower() not in shared}
+    dirs = {d for d in dirs if str(Path(d).resolve()).lower() not in shared}
+    n = 0
+    for f in files:
+        try:
+            if Path(f).is_file():
+                Path(f).unlink()
+                n += 1
+        except OSError:
+            log.warning("job %s: cannot delete %s", job["id"], f)
+    for d in dirs:
+        if prune_empty_dirs(d):
+            n += 1
+    log.info("job %s: deleted %d result file(s)/folder(s)", job["id"], n)
+    return n
+
+
+def _remove_job(job_id, job):
+    """Убрать задачу из списка (под JOBS_LOCK вызывающего) — файлы удаляются после, вне замка."""
+    job["status"] = "removed"  # ответ wait=true покажет, что задачу сняли
+    JOBS.pop(job_id, None)
+
+
 @app.delete("/v1/jobs/{job_id}")
-def delete_job(job_id: str, authorization: str = Header(None)):
-    """Убирает задачу из списка. В очереди — снимается (воркер её пропустит); идущую прервать нельзя.
-    Файлы результатов на диске не удаляются."""
+def delete_job(job_id: str, files: bool = False, authorization: str = Header(None)):
+    """Убирает задачу из списка. В очереди — снимается (воркер её пропустит). Идущая — останавливается
+    и убирается после остановки (ответ "pending": true). files=true — удалить и файлы результатов
+    (исходник не трогается); без него файлы остаются на диске."""
     check_auth(authorization)
     with JOBS_LOCK:
         job = JOBS.get(job_id)
         if not job:
             raise HTTPException(404, "Job not found")
-        if job["status"] == "running":
-            raise HTTPException(409, "Задача уже выполняется — прервать её нельзя")
         was = job["status"]
-        job["status"] = "removed"  # ответ wait=true покажет, что задачу сняли
-        JOBS.pop(job_id)
+        if was == "running":
+            job["stop_requested"] = True
+            prev = job.get("pending_delete") or {}
+            job["pending_delete"] = {"files": bool(files) or bool(prev.get("files"))}  # двойной клик не отменяет
+            pending = True
+        else:
+            _remove_job(job_id, job)
+            pending = False
+    if pending:
+        save_jobs()
+        log.info("Job %s: stop + remove requested (files=%s)", job_id, files)
+        return {"ok": True, "removed": job_id, "was": was, "pending": True}
+    deleted = delete_job_files(job) if files else 0  # сначала файлы, потом запись о задаче
     save_jobs()
     ev = JOB_EVENTS.pop(job_id, None)
     if ev:
         ev.set()
     log.info("Job %s removed from the list (%s)", job_id, was)
-    return {"ok": True, "removed": job_id, "was": was}
+    return {"ok": True, "removed": job_id, "was": was, "deleted": deleted}
 
 
 @app.post("/v1/jobs/{job_id}/stop")
@@ -1356,6 +1454,7 @@ def rerun_job(job_id: str, authorization: str = Header(None)):
         if job["status"] == "done":  # готовую — заново целиком; прежний результат удалится после успеха
             if not job.get("replaces"):  # прежний прогон не завершился — заменять всё ещё самый первый
                 job["replaces"] = {"files": list(job.get("outputs") or []),
+                                   "written": list(job.get("written_files") or []),
                                    "dir": job.get("output_dir") if job.get("kind") == "url"
                                    and (job.get("items_total") or 0) > 1 else None}
             for k in ("transcript_done", "resume", "summary_outputs", "planned_outputs", "resumed"):
@@ -1969,6 +2068,7 @@ def run_url_job(job):
             if errors:
                 z.writestr("_errors.txt", "\n".join(errors) + "\n")
         outputs = [str(zpath)]
+        job["written_files"] = [str(p) for p in written]  # файлы в папке — для ✕ «с файлами» и ↻
     tot = sum(shares_acc.values()) or 1
     shares = dict(sorted(((l, v / tot) for l, v in shares_acc.items()), key=lambda x: -x[1]))
     job.update(status="done", progress=100, outputs=outputs, stage="", errors=errors,
@@ -2054,7 +2154,7 @@ WEB_PAGE = """<!DOCTYPE html>
  button{margin-top:12px;padding:10px 18px;border:0;border-radius:8px;background:#2563eb;color:#fff;font-size:15px}
  button:disabled{background:#94a3b8} button.sum{background:#15803d;margin-left:8px} button.stopall{background:#b91c1c;margin-left:8px} #uilang{width:auto;padding:2px 4px;font-size:13px} button.stopall:disabled{background:#94a3b8} .muted{color:#777;font-size:13px}
  table{width:100%;border-collapse:collapse;font-size:14px;table-layout:fixed} td{padding:6px 4px;border-top:1px solid #eee;vertical-align:top;overflow-wrap:anywhere}
- td.st{width:34%} td.x{width:28px;white-space:nowrap;text-align:right} button.x{margin:0;padding:0 4px;background:none;color:#999;font-size:16px;line-height:1} button.x:hover{color:#b91c1c}
+ td.st{width:34%} td.x{width:28px;white-space:nowrap;text-align:right} button.x{margin:0;padding:0 4px;background:none;color:#999;font-size:16px;line-height:1} button.x:hover{color:#b91c1c} dialog{border:1px solid #ccc;border-radius:8px;padding:16px} dialog button{margin:4px} button.danger{background:#b91c1c;color:#fff}
  .bar{height:6px;background:#e5e7eb;border-radius:3px;overflow:hidden;margin-top:4px} .bar>i{display:block;height:100%;background:#2563eb}
  .err{color:#b91c1c} .ok{color:#15803d} a{margin-right:8px}
 </style></head><body>
@@ -2085,6 +2185,10 @@ WEB_PAGE = """<!DOCTYPE html>
 </div>
 <div class="card"><b data-i18n="jobs">Задачи</b> <span class="muted" data-i18n="jobsNote">(обновляется сама; можно закрыть страницу и вернуться)</span>
  <table id="jobs"></table></div>
+<dialog id=deldlg><p id=delq></p>
+<button onclick="delDo(true)" data-i18n=delFiles class=danger></button>
+<button onclick="delDo(false)" data-i18n=delList></button>
+<button onclick="delDo(null)" data-i18n=delCancel class=muted></button></dialog>
 <script>
 const $=id=>document.getElementById(id);
 try{$("key").value=localStorage.getItem("whisperKey")||"";$("mode").value=localStorage.getItem("whisperMode")||""}catch(e){}
@@ -2138,9 +2242,16 @@ function upload(fs,summary){
 }
 function esc(s){return String(s).replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]))}
 function dec(u){try{return decodeURI(u)}catch(e){return u}}  // %D0%97... -> читаемая кириллица
-async function delJob(id,running){
- if(running){alert(t("delRunning"));return}
- const r=await fetch("/v1/jobs/"+id,{method:"DELETE",headers:hdr()});
+// ✕: окно подтверждения — удалить вместе с файлами результатов / только из списка / отмена
+function delJob(id,running){
+ const d=$("deldlg");
+ $("delq").textContent=running?t("delQRun"):t("delQ");
+ d.dataset.id=id;d.showModal();
+}
+async function delDo(files){
+ const d=$("deldlg"),id=d.dataset.id;d.close();
+ if(files===null||!id)return;
+ const r=await fetch("/v1/jobs/"+id+(files?"?files=true":""),{method:"DELETE",headers:hdr()});
  if(!r.ok&&r.status!=404)alert(t("err")+" "+r.status+": "+await r.text());
  poll();
 }
@@ -2167,6 +2278,8 @@ const I18N={
   jobs:"Jobs",jobsNote:"(updates itself; you can close the page and come back)",
   err:"Error",netErr:"Network error",pick:"Choose files or paste links",linksOk:"Links accepted, jobs queued",
   uploading:"Uploading",uploaded:"Uploaded, jobs queued",delRunning:"The job is running — stop it first (■)",
+  delQ:"Delete this job?",delQRun:"The job is running: it will be stopped in any case, then removed.",
+  delFiles:"Delete with result files",delList:"Remove from list only",delCancel:"Cancel",
   idle:"Queue is empty",waiting:"Jobs are waiting in the queue",inQueue:"in queue",recognizing:"transcribing",
   noConn:"no connection",noConnTip:"Server does not respond — will retry in 4 s",badResp:"bad response",badRespTip:"Server replied with non-JSON (proxy?)",
   noAccess:"no access",errLow:"error",srvReplied:"Server replied",needKey:" — API key needed (More → API key)",needKeyQ:" — API key needed?",
@@ -2177,7 +2290,7 @@ const I18N={
   stopTip:"Stop and unload the model from GPU memory (can be run again later)",stopQTip:"Stop (will not run until you press ▶)",
   againFolder:"Run again: continues from the next unfinished file",again:"Run again",
   againDone:"Run again from scratch (previous files stay on disk)",
-  unqueue:"Remove from queue",remove:"Remove from list (result files stay)",empty:"nothing yet",summaryLink:"summary"},
+  unqueue:"Remove from queue",remove:"Delete…",empty:"nothing yet",summaryLink:"summary"},
  ru:{h1:"Whisper — распознавание речи",files:"Файлы (аудио или видео, можно несколько)",
   links:"…или ссылки, по одной в строке: YouTube и другие видеосайты, плейлист, Google Диск, Яндекс Диск (файл или папка)",
   linksNote:"Видео по ссылке не сохраняется на сервере — звук идёт потоком прямо в распознавание. Папка или плейлист → один zip, внутри та же структура папок.",
@@ -2191,6 +2304,8 @@ const I18N={
   jobs:"Задачи",jobsNote:"(обновляется сама; можно закрыть страницу и вернуться)",
   err:"Ошибка",netErr:"Ошибка сети",pick:"Выберите файлы или вставьте ссылки",linksOk:"Ссылки приняты, задачи в очереди",
   uploading:"Загрузка",uploaded:"Загружено, задачи в очереди",delRunning:"Задача выполняется — сначала остановите её (■)",
+  delQ:"Удалить задачу?",delQRun:"Задача выполняется: она будет остановлена в любом случае, затем удалена.",
+  delFiles:"Удалить вместе с файлами",delList:"Только убрать из списка",delCancel:"Отмена",
   idle:"Очередь пуста",waiting:"Задачи ждут в очереди",inQueue:"в очереди",recognizing:"распознаю",
   noConn:"нет связи",noConnTip:"Сервер не отвечает — проверю снова через 4 с",badResp:"ошибка ответа",badRespTip:"Сервер ответил не JSON (прокси?)",
   noAccess:"нет доступа",errLow:"ошибка",srvReplied:"Сервер ответил",needKey:" — нужен API-ключ (Ещё → API-ключ)",needKeyQ:" — нужен API-ключ?",
@@ -2201,7 +2316,7 @@ const I18N={
   stopTip:"Остановить и выгрузить модель из видеопамяти (потом можно запустить снова)",stopQTip:"Остановить (не запускать, пока не нажмёте ▶)",
   againFolder:"Запустить снова: продолжит со следующего непройденного файла",again:"Запустить снова",
   againDone:"Перезапустить заново (прежние файлы останутся на диске)",
-  unqueue:"Снять из очереди",remove:"Убрать из списка (файлы результатов остаются)",empty:"пока пусто",summaryLink:"саммари"}};
+  unqueue:"Снять из очереди",remove:"Удалить…",empty:"пока пусто",summaryLink:"саммари"}};
 // этапы задачи приходят с сервера по-русски — для английской страницы переводим начало строки
 const STAGES=[["получаю список файлов по ссылке","getting the file list"],["скачиваю звук:","downloading audio:"],
  ["распознаю:","transcribing:"],["делаю саммари:","summarizing:"],["упаковываю zip","packing zip"],["останавливаю…","stopping…"],
@@ -2266,7 +2381,7 @@ async function poll(){
    const id=esc(j.id), btn=(tip,ic,on)=>"<button class=x title='"+tip+"' onclick=\\""+on+"\\">"+ic+"</button>";
    const stop=(j.status=="running"||j.status=="queued")?btn(j.status=="running"?t("stopTip"):t("stopQTip"),"■","jobAct('"+id+"','stop')"):"";
    const again=j.status=="done"?btn(t("againDone"),"↻","jobAct('"+id+"','rerun')"):(j.status=="stopped"||j.status=="error")?btn(j.kind=="url"&&j.items_total>1?t("againFolder"):t("again"),"▶","jobAct('"+id+"','rerun')"):"";
-   const x=stop+again+(j.status=="running"?"":btn(j.status=="queued"?t("unqueue"):t("remove"),"✕","delJob('"+id+"')"));
+   const x=stop+again+btn(j.status=="queued"?t("unqueue"):t("remove"),"✕","delJob('"+id+"',"+(j.status=="running")+")");
    return "<tr><td>"+name+info+(tags?" <span class=muted>"+tags+"</span>":"")+"<br>"+links+"</td><td class=st>"+st+"</td><td class=x>"+x+"</td></tr>"}).join("")||"<tr><td class=muted>"+t("empty")+"</td></tr>";
  }catch(e){console.error(e)}  // ошибка отрисовки — не «нет связи»
 }

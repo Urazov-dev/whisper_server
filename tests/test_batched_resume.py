@@ -735,19 +735,18 @@ def test_delete_queued_job_removes_it_from_file(state, _ws_module):
     ws.JOBS["q1"] = job_dict("q1")
     ws.JOBS["q2"] = job_dict("q2")
     ws.save_jobs()
-    assert ws.delete_job("q1") == {"ok": True, "removed": "q1", "was": "queued"}
+    assert ws.delete_job("q1") == {"ok": True, "removed": "q1", "was": "queued", "deleted": 0}
     assert [j["id"] for j in read_state(state.path)["jobs"]] == ["q2"]
 
 
-def test_delete_running_job_is_409_and_file_unchanged(state, _ws_module):
+def test_delete_running_job_is_pending_and_saved_to_file(state, _ws_module):
     ws = _ws_module
     ws.JOBS["r1"] = job_dict("r1", status="running")
     ws.save_jobs()
-    before = state.path.read_text(encoding="utf-8")
-    with pytest.raises(HTTPException) as e:
-        ws.delete_job("r1")
-    assert e.value.status_code == 409
-    assert state.path.read_text(encoding="utf-8") == before
+    assert ws.delete_job("r1") == {"ok": True, "removed": "r1", "was": "running", "pending": True}
+    saved = {j["id"]: j for j in read_state(state.path)["jobs"]}
+    assert saved["r1"]["pending_delete"] == {"files": False}
+    assert saved["r1"]["status"] == "running"
 
 
 def test_prune_keeps_newest_finished_and_all_active(state, _ws_module, monkeypatch):

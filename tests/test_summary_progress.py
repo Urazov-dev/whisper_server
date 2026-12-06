@@ -809,7 +809,7 @@ def test_page_again_button_only_for_wanted_statuses(ws, status, again, sym):
         assert ("↻" in html) == (sym == "↻")
     else:
         assert "jobAct('x1','rerun')" not in html and "↻" not in html
-    assert "delJob('x1')" in html or status == "running"    # ✕ остаётся
+    assert "delJob('x1'," in html    # ✕ остаётся для всех статусов (флаг running — отдельным аргументом)
 
 
 @needs_node
