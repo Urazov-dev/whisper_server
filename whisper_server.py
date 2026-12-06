@@ -706,13 +706,15 @@ def job_worker():
             with JOBS_LOCK:  # «Запустить снова» мог уже поставить задачу в очередь — её поля не трогать
                 if job["status"] != "queued":
                     job["finished"] = now_iso()
-                job.pop("stop_requested", None)
+                # остановку могли запросить на последнем сегменте: задача успела завершиться,
+                # но видеопамять всё равно надо освободить
+                unload = bool(job.pop("stop_requested", None)) or stopped
                 if job["status"] == "done":
                     # у остановленной и упавшей состояние нужно: ▶ продолжит со следующего файла
                     job.pop("resume", None)
                 job.pop("planned_outputs", None)
             save_jobs()
-            if stopped:  # остановка = сразу освободить видеопамять
+            if unload:  # остановка = сразу освободить видеопамять
                 manager.unload()
             ev = JOB_EVENTS.pop(job_id, None)
             if ev:
@@ -896,6 +898,31 @@ def stop_job(job_id: str, authorization: str = Header(None)):
             ev.set()
     log.info("Job %s: stop requested (%s)", job_id, was)
     return {"ok": True, "id": job_id, "was": was}
+
+
+@app.post("/v1/jobs/stop-all")
+def stop_all_jobs(authorization: str = Header(None)):
+    """«Остановить все»: очередь — сразу в stopped (следующая задача не загрузит модель снова),
+    идущая — после текущего сегмента, затем модель выгружается. Если ничего не шло — выгрузка сразу."""
+    check_auth(authorization)
+    with JOBS_LOCK:  # под тем же замком, под которым воркер берёт задачу: новая не проскочит
+        stopped = [j for j in JOBS.values() if j["status"] == "queued"]
+        running = [j for j in JOBS.values() if j["status"] == "running"]
+        for j in stopped:
+            j.update(status="stopped", finished=now_iso(), stage="")
+        for j in running:
+            j["stop_requested"] = True
+            j["stage"] = "останавливаю…"
+    save_jobs()
+    for j in stopped:
+        ev = JOB_EVENTS.pop(j["id"], None)
+        if ev:
+            ev.set()
+    unloaded = [] if running else manager.unload()  # идущая выгрузит модель сама, когда остановится
+    log.info("Stop all: %d queued stopped, %d running stopping, unloaded %s",
+             len(stopped), len(running), unloaded)
+    return {"ok": True, "stopped": [j["id"] for j in stopped], "stopping": [j["id"] for j in running],
+            "unloaded": unloaded}
 
 
 @app.post("/v1/jobs/{job_id}/rerun")
@@ -1551,7 +1578,7 @@ WEB_PAGE = """<!DOCTYPE html>
  label{display:block;margin:8px 0 4px;font-size:13px;color:#555} input[type=text],select{width:100%;padding:8px;box-sizing:border-box;border:1px solid #ccc;border-radius:6px}
  .row{display:flex;gap:10px;flex-wrap:wrap} .row>div{flex:1;min-width:140px}
  button{margin-top:12px;padding:10px 18px;border:0;border-radius:8px;background:#2563eb;color:#fff;font-size:15px}
- button:disabled{background:#94a3b8} .muted{color:#777;font-size:13px}
+ button:disabled{background:#94a3b8} button.stopall{background:#b91c1c;margin-left:8px} button.stopall:disabled{background:#94a3b8} .muted{color:#777;font-size:13px}
  table{width:100%;border-collapse:collapse;font-size:14px;table-layout:fixed} td{padding:6px 4px;border-top:1px solid #eee;vertical-align:top;overflow-wrap:anywhere}
  td.st{width:34%} td.x{width:28px;white-space:nowrap;text-align:right} button.x{margin:0;padding:0 4px;background:none;color:#999;font-size:16px;line-height:1} button.x:hover{color:#b91c1c}
  .bar{height:6px;background:#e5e7eb;border-radius:3px;overflow:hidden;margin-top:4px} .bar>i{display:block;height:100%;background:#2563eb}
@@ -1578,6 +1605,7 @@ WEB_PAGE = """<!DOCTYPE html>
   <label>API-ключ (если задан на сервере; запоминается в этом браузере)</label><input id="key" type="text">
  </details>
  <button id="go">Распознать</button>
+ <button id="stopall" class="stopall" disabled title="Остановить идущую задачу и все задачи в очереди, выгрузить модель из видеопамяти. Каждую потом можно запустить снова (▶)">■ Остановить все</button>
  <div id="up" class="muted"></div><div id="ul" class="muted"></div>
 </div>
 <div class="card"><b>Задачи</b> <span class="muted">(обновляется сама; можно закрыть страницу и вернуться)</span>
@@ -1587,6 +1615,13 @@ const $=id=>document.getElementById(id);
 try{$("key").value=localStorage.getItem("whisperKey")||"";$("mode").value=localStorage.getItem("whisperMode")||""}catch(e){}
 $("mode").onchange=()=>{try{localStorage.setItem("whisperMode",$("mode").value)}catch(e){}};
 function hdr(){const k=$("key").value.trim();return k?{"Authorization":"Bearer "+k}:{}}
+$("stopall").onclick=async()=>{
+ $("stopall").disabled=true;
+ try{const r=await fetch("/v1/jobs/stop-all",{method:"POST",headers:hdr()});
+  if(!r.ok)alert("Ошибка "+r.status+": "+await r.text())}
+ catch(e){alert("Ошибка сети")}
+ poll();
+};
 $("go").onclick=()=>{
  const fs=$("files").files, links=$("urls").value.trim();
  $("up").textContent="";$("ul").textContent="";
@@ -1648,10 +1683,12 @@ function live(all){
  }
  if(queued){txt+=(txt?" · ":"")+"+"+queued+" в очереди";if(!run)tip="Задачи ждут в очереди"}
  $("live").classList.toggle("off",false);
+ $("stopall").disabled=!(run||queued);
  $("live").classList.toggle("on",!!(run||queued)); $("livetxt").textContent=txt; $("live").title=tip;
  document.title=txt?txt.split(" · ")[0]+" · "+TITLE:TITLE;
 }
 function liveOff(txt,tip){  // сервер недоступен или отказал: не показывать старое «работает»
+ $("stopall").disabled=true;  // состояние очереди неизвестно
  $("live").classList.toggle("on",false); $("live").classList.toggle("off",true);
  $("livetxt").textContent=txt; $("live").title=tip; document.title=TITLE;
 }
