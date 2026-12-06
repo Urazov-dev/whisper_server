@@ -27,6 +27,11 @@ os.environ["STATE_FILE"] = str(_TMP / "jobs_state.json")  # не трогать 
 os.environ["URL_RETRY_DELAY"] = "0"
 
 
+# текстовая модель: порт 0 — соединение отказывает сразу (закрытый порт на Windows отказывает за ~2 с);
+# llama-server на 8080 не трогаем
+os.environ["LLM_URL"] = "http://127.0.0.1:0"
+
+
 @pytest.fixture(scope="session")
 def ws():
     """Модуль whisper_server (импорт поднимает фоновый воркер очереди, модель не загружается)."""
@@ -37,16 +42,29 @@ def _noop_job(job):
     job.update(status="done", progress=100)
 
 
+def _no_powershell(path):
+    raise RuntimeError("PowerShell в тестах отключён (фоновый выгрузщик вне теста)")
+
+
 @pytest.fixture(autouse=True)
 def clean_jobs(ws, monkeypatch):
-    """Каждый тест получает пустой список задач; реальная транскрибация подменена заглушкой."""
+    """Каждый тест получает пустой список задач; реальная транскрибация подменена заглушкой.
+
+    Фоновые потоки (выгрузка текстовой модели после остановки и т.п.) создаются с target «run» и
+    могут пережить тест: без ожидания они дёргают фейковый llama-server СЛЕДУЮЩЕГО теста (отсюда 503).
+    Поэтому в конце теста ждём такие потоки, созданные во время теста."""
+    before = set(threading.enumerate())
     monkeypatch.setattr(ws, "run_local_job", _noop_job)
     monkeypatch.setattr(ws, "run_url_job", _noop_job)
     monkeypatch.setattr(ws, "API_KEY", "")
+    monkeypatch.setattr(ws.llm, "_script", _no_powershell)  # страховка: без своего фейка не запускать ps1
     with ws.JOBS_LOCK:
         ws.JOBS.clear()
         ws.JOB_EVENTS.clear()
     yield
+    for t in set(threading.enumerate()) - before:
+        if t.is_alive() and t.name.endswith("(run)"):
+            t.join(timeout=10)
     with ws.JOBS_LOCK:
         ws.JOBS.clear()
         ws.JOB_EVENTS.clear()

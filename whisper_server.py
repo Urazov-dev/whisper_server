@@ -311,6 +311,21 @@ def script_lang(text):
     return "ru" if m == cyr else ("he" if m == heb else "en")
 
 
+CYRILLIC_LANGS = {"uk", "be", "bg", "sr", "mk", "kk", "ky", "tg", "mn", "ba", "tt"}
+
+
+def main_language(segs, info):
+    """Основной язык записи для саммари. Доли по алфавиту различают только ru/he/латиницу («en»),
+    поэтому для латиницы берётся язык, который определил Whisper (de, fr, ...)."""
+    top = next(iter(language_shares(segs)), None)
+    wl = getattr(info, "language", None)
+    if top in (None, "en") and wl and wl not in {"ru", "he"} | CYRILLIC_LANGS:
+        return wl
+    if top == "ru" and wl in CYRILLIC_LANGS:  # кириллица: uk, bg, sr... — не обязательно русский
+        return wl
+    return top or wl
+
+
 def language_shares(segs):
     """{lang: доля длительности}, по убыванию."""
     tot = {}
@@ -371,7 +386,7 @@ def render_md(segs, info, meta):
         f"source_url: {meta['source_url']}" if meta.get("source_url") else None,
         f"transcribed: {now_iso()}",
         f"duration: {hms(info.duration or 0)}",
-        f"language: {main_lang}",
+        f"language: {main_language(segs, info)}",  # настоящий язык, не «латиница» (de, а не en)
         ("languages: " + ", ".join(f"{l} {v:.0%}" for l, v in shares.items())) if len(shares) > 1 else None,
         f"language_mode: {meta.get('language_mode')}" if meta.get("language_mode") else None,
         f"model: {meta.get('model')}",
@@ -615,7 +630,7 @@ class TextLLM:
             with self._lock:
                 self.active -= 1
 
-    def chat(self, messages, should_stop=None):
+    def chat(self, messages, should_stop=None, progress=None):
         """Ответ модели целиком. Поток читается по кусочкам: остановка задачи обрывает соединение,
         и llama-server прекращает генерацию."""
         body = json.dumps({"model": LLM_MODEL, "temperature": 0.3, "max_tokens": LLM_MAX_TOKENS,
@@ -650,6 +665,8 @@ class TextLLM:
                     except (KeyError, IndexError, TypeError):
                         continue
                     parts.append((ch.get("delta") or {}).get("content") or "")
+                    if progress and len(parts) % 20 == 0:  # кусок потока ~ токен; длина ответа заранее неизвестна
+                        progress(min(0.95, len(parts) / SUMMARY_EXPECTED_TOKENS))
         finally:
             with self._lock:
                 self.active -= 1
@@ -720,7 +737,16 @@ SUMMARY_PROMPTS = {
 
 
 def _summary_lang(v):
+    """Набор подсказок: ru — русский, остальные языки — английский с указанием языка ответа."""
     return v if v in SUMMARY_LANGS else "en"
+
+
+def _summary_system(lang):
+    P = SUMMARY_PROMPTS[_summary_lang(lang)]
+    if lang in SUMMARY_LANGS:
+        return P["system"]
+    return P["system"].replace("always write the summary in English.",
+                               f"always write the summary in the transcript's language (ISO code '{lang}').")
 
 
 def _chunk_text(text, limit):
@@ -742,13 +768,16 @@ def _chunk_text(text, limit):
     return parts
 
 
-def summarize_md(md_text, lang="en", should_stop=None):
+SUMMARY_EXPECTED_TOKENS = 2000  # типичная длина ответа — для полосы прогресса саммари
+
+
+def summarize_md(md_text, lang="en", should_stop=None, progress=None):
     """Тезисное саммари расшифровки (.md). Длинную — частями, затем склейка вторым запросом."""
     with llm.using():  # выгрузка не погасит модель между запуском и запросом
-        return _summarize(md_text, lang, should_stop)
+        return _summarize(md_text, lang, should_stop, progress)
 
 
-def _summarize(md_text, lang, should_stop):
+def _summarize(md_text, lang, should_stop, progress=None):
     P = SUMMARY_PROMPTS[_summary_lang(lang)]
     llm.ensure()
     limit = SUMMARY_CHUNK_CHARS
@@ -756,14 +785,20 @@ def _summarize(md_text, lang, should_stop):
     if ctx:  # ~2.5 символа на токен (кириллица), запас на инструкцию и ответ
         limit = max(4000, min(limit, int((ctx - LLM_MAX_TOKENS - 1500) * 2.5)))
     chunks = _chunk_text(md_text, limit)
-    sys_msg = {"role": "system", "content": P["system"]}
+    sys_msg = {"role": "system", "content": _summary_system(lang)}
+    calls = 1 if len(chunks) <= 1 else len(chunks) + 1  # части + склейка, доля прогресса поровну
+
+    def step(k):
+        return (lambda f: progress((k + f) / calls)) if progress else None
     if len(chunks) <= 1:
-        return llm.chat([sys_msg, {"role": "user", "content": P["task"] + "\n\n" + md_text}], should_stop)
+        return llm.chat([sys_msg, {"role": "user", "content": P["task"] + "\n\n" + md_text}], should_stop,
+                        progress=step(0))
     partial = [llm.chat([sys_msg, {"role": "user", "content": P["task"] + "\n"
-                         + P["part"].format(i=i + 1, n=len(chunks)) + "\n\n" + c}], should_stop)
+                         + P["part"].format(i=i + 1, n=len(chunks)) + "\n\n" + c}], should_stop,
+                        progress=step(i))
                for i, c in enumerate(chunks)]
     return llm.chat([sys_msg, {"role": "user", "content": P["merge"] + "\n\n" + "\n\n---\n\n".join(partial)}],
-                    should_stop)
+                    should_stop, progress=step(len(chunks)))
 
 
 def write_summary(text, out_dir, stem, formats, lang, source):
@@ -784,13 +819,33 @@ def write_summary(text, out_dir, stem, formats, lang, source):
     return paths
 
 
-def job_summary(job, md_text, out_dir, stem, where):
+def summary_lang_for(job, detected=None):
+    """Язык саммари = язык, который распознал Whisper (основной язык записи), любой. Если он неизвестен
+    (досчёт после сбоя) — язык готовой задачи или заданный при запуске; иначе en."""
+    for l in (detected, job.get("language")):
+        l = (l or "").strip().lower()
+        if l not in ("auto", "multi") and re.fullmatch(r"[a-z]{2,3}(-[a-z]+)?", l):
+            return l
+    return "en"
+
+
+def _md_lang(md_text):
+    """language: из frontmatter готового .md — для досчёта саммари, когда Whisper уже не запускали."""
+    m = re.search(r"^language:\s*([A-Za-z-]+)\s*$", md_text[:2000], re.M)
+    return m.group(1) if m else None
+
+
+def job_summary(job, md_text, out_dir, stem, where, base=50, span=50, detected=None):
     """Саммари для задачи с summary=true. Ошибка модели не губит расшифровку: текст — в
     job["summary_error"], возвращается []. Остановка (JobStopped) пробрасывается."""
-    lang = job.get("summary_lang") or "en"
+    lang = summary_lang_for(job, detected or _md_lang(md_text))
+    job["summary_lang"] = lang  # фактический язык саммари (виден в GET /v1/jobs)
     job["stage"] = f"делаю саммари: {where}"
+    # прогресс задачи: распознавание — первая половина, саммари — вторая (base..base+span)
+    job["progress"] = int(base)
     try:
-        text = summarize_md(md_text, lang, should_stop=_stop_check(job))
+        text = summarize_md(md_text, lang, should_stop=_stop_check(job),
+                            progress=lambda f: job.__setitem__("progress", int(base + span * f)))
         if not text:
             raise RuntimeError("модель вернула пустой ответ")
         return write_summary(text, out_dir, stem, job["formats"], lang, where)
@@ -839,7 +894,7 @@ def public(job):
     """Задача для ответа API: без служебного состояния возобновления."""
     job = dict(job)  # снимок: воркер может добавлять ключи прямо сейчас
     return {k: v for k, v in job.items() if k not in ("resume", "planned_outputs", "stop_requested",
-                                                     "transcript_done")}
+                                                     "transcript_done", "replaces")}
 
 
 def save_jobs():
@@ -945,7 +1000,8 @@ def run_local_job(job):
         md = next((x for x in td["outputs"] if x.endswith(".md")), None)
         if md:  # саммари по готовому .md, без повторного распознавания и без дубля расшифровки
             job["summary_outputs"] = job_summary(job, Path(md).read_text(encoding="utf-8"),
-                                                 Path(md).parent, td["stem"], src.name)
+                                                 Path(md).parent, td["stem"], src.name,
+                                                 detected=td.get("summary_lang") or (td.get("info") or {}).get("language"))
             job.update(status="done", progress=100, outputs=td["outputs"] + job["summary_outputs"],
                        stage="", **td.get("info", {}))
             return
@@ -970,7 +1026,8 @@ def run_local_job(job):
     audio = load_audio(src)
     segs, info = transcribe_audio(
         audio, job["model"], job["language"], job["task"], job["prompt"], job["vad_filter"],
-        progress=lambda p: job.__setitem__("progress", p), label=f"job {job['id']} {src.name}",
+        progress=lambda p: job.__setitem__("progress", p // 2 if job.get("summary") else p),
+        label=f"job {job['id']} {src.name}",
         hotwords=job["hotwords"], batched=job.get("batched", False), should_stop=_stop_check(job),
     )
     out_dir = Path(job["output_dir"])
@@ -993,11 +1050,32 @@ def run_local_job(job):
                languages={l: round(v, 3) for l, v in shares.items()}, duration=round(info.duration, 1))
     if job.get("summary"):
         # расшифровка готова: если саммари прервут, «Запустить снова» / перезапуск сделают только саммари
-        job["transcript_done"] = {"outputs": list(outputs), "stem": stem, "info": res}
+        job["transcript_done"] = {"outputs": list(outputs), "stem": stem, "info": res,
+                                  "summary_lang": main_language(segs, info)}
         save_jobs()
-        job["summary_outputs"] = job_summary(job, render("md", segs, info, meta), out_dir, stem, src.name)
+        job["summary_outputs"] = job_summary(job, render("md", segs, info, meta), out_dir, stem, src.name,
+                                             detected=main_language(segs, info))
         outputs += job["summary_outputs"]
     job.update(status="done", progress=100, outputs=outputs, **res)
+
+
+def drop_replaced(job):
+    """Перезапуск готовой задачи закончился успешно: удалить прежний результат (кроме файлов,
+    которые новый прогон записал под теми же именами)."""
+    old = job.pop("replaces", None)
+    if not old:
+        return
+    keep = {str(Path(x).resolve()).lower() for x in job.get("outputs") or []}
+    for x in old.get("files") or []:
+        try:
+            if str(Path(x).resolve()).lower() not in keep and Path(x).is_file():
+                Path(x).unlink()
+        except OSError:
+            log.warning("job %s: cannot remove old result %s", job["id"], x)
+    d = old.get("dir")
+    if d and Path(d).is_dir() and str(Path(d).resolve()).lower() != str(Path(job.get("output_dir") or "").resolve()).lower():
+        shutil.rmtree(d, ignore_errors=True)
+    log.info("job %s: previous result replaced", job["id"])
 
 
 def job_worker(q=None):
@@ -1015,6 +1093,7 @@ def job_worker(q=None):
         stopped = False
         try:
             (run_url_job if job.get("kind") == "url" else run_local_job)(job)
+            drop_replaced(job)
         except JobStopped:
             stopped = True
             with JOBS_LOCK:
@@ -1123,7 +1202,7 @@ class LocalRequest(BaseModel):
     skip_existing: Optional[bool] = None  # по умолчанию: True для папки, False для файла
     batched: bool = False              # пакетный режим: в разы быстрее, куски распознаются независимо
     summary: bool = False              # + тезисное саммари локальной моделью (summary_<имя>.<формат>)
-    summary_lang: str = "en"           # язык саммари: en | ru
+    summary_lang: str = "en"           # устарело: язык саммари = язык записи по Whisper
     wait: bool = False
 
 
@@ -1271,9 +1350,21 @@ def rerun_job(job_id: str, authorization: str = Header(None)):
         job = JOBS.get(job_id)
         if not job:
             raise HTTPException(404, "Job not found")
-        if job["status"] not in ("stopped", "error"):
-            raise HTTPException(409, f"Запустить снова можно только остановленную задачу или с ошибкой "
-                                     f"(статус {job['status']})")
+        if job["status"] not in ("stopped", "error", "done"):
+            raise HTTPException(409, f"Запустить снова можно только завершённую, остановленную задачу "
+                                     f"или с ошибкой (статус {job['status']})")
+        if job["status"] == "done":  # готовую — заново целиком; прежний результат удалится после успеха
+            if not job.get("replaces"):  # прежний прогон не завершился — заменять всё ещё самый первый
+                job["replaces"] = {"files": list(job.get("outputs") or []),
+                                   "dir": job.get("output_dir") if job.get("kind") == "url"
+                                   and (job.get("items_total") or 0) > 1 else None}
+            for k in ("transcript_done", "resume", "summary_outputs", "planned_outputs", "resumed"):
+                job.pop(k, None)
+            job.update(outputs=[], errors=[], items_done=0, progress=0)
+            job["started"] = None  # новый прогон: прежний started не считается его началом (иначе сбой
+            # посреди прогона после перезапуска примет старый файл за готовый результат)
+            if job.get("kind") == "url":  # новая папка/имена: прежние результаты не перезаписываются
+                job.pop("output_dir", None)
         job.pop("summary_error", None)
         job.update(status="queued", error=None, stage="", finished=None, interrupts=0,
                    reruns=(job.get("reruns") or 0) + 1)
@@ -1781,8 +1872,10 @@ def run_url_job(job):
                          "shares": dict(shares_acc), "sum_pending": sum_pending}
         save_jobs()
 
-    def summarize_item(key, md_text, out_dir, stem, rel):
-        sm = job_summary(job, md_text, out_dir, stem, rel)
+    def summarize_item(key, md_text, out_dir, stem, rel, i=0, detected=None):
+        # доля файла i из n: вторая половина — саммари
+        sm = job_summary(job, md_text, out_dir, stem, rel, base=(i * 100 + 50) / n, span=50 / n,
+                         detected=detected)
         if multi and job.get("summary_error"):  # ошибка саммари одного файла — в _errors.txt zip
             errors.append(f"{rel}: summary: {job.pop('summary_error')}")
             job["errors"] = list(errors)
@@ -1802,7 +1895,7 @@ def run_url_job(job):
                 if md:
                     job["stage"] = f"делаю саммари: {it['rel']}"
                     summarize_item(key, Path(md).read_text(encoding="utf-8"), Path(md).parent,
-                                   stems_map.get(key, ["", Path(md).stem])[1], it["rel"])
+                                   stems_map.get(key, ["", Path(md).stem])[1], it["rel"], i)
                 else:
                     save_resume(None)
             continue
@@ -1816,7 +1909,8 @@ def run_url_job(job):
             job["stage"] = f"распознаю: {where}"
             segs, info = transcribe_audio(
                 audio, job["model"], job["language"], job["task"], job["prompt"], job["vad_filter"],
-                progress=lambda p, i=i: job.__setitem__("progress", int((i * 100 + p) / n)),
+                progress=lambda p, i=i: job.__setitem__(
+                    "progress", int((i * 100 + (p / 2 if job.get("summary") else p)) / n)),
                 label=f"job {job['id']} {where}", hotwords=job["hotwords"],
                 batched=job.get("batched", False), should_stop=should_stop)
             del audio
@@ -1850,7 +1944,8 @@ def run_url_job(job):
             # не заставят распознавать файл заново (sum_pending — саммари ещё нужно)
             save_resume(key if job.get("summary") else None)
             if job.get("summary"):
-                summarize_item(key, render("md", segs, info, meta), out_dir, stem, it["rel"])
+                summarize_item(key, render("md", segs, info, meta), out_dir, stem, it["rel"], i,
+                               detected=main_language(segs, info))
         except JobStopped:
             raise
         except Exception as e:
@@ -1914,7 +2009,7 @@ class UrlRequest(BaseModel):
     vad_filter: bool = True
     batched: bool = False              # пакетный режим: в разы быстрее, куски распознаются независимо
     summary: bool = False              # + тезисное саммари локальной моделью (summary_<имя>.<формат>)
-    summary_lang: str = "en"           # язык саммари: en | ru
+    summary_lang: str = "en"           # устарело: язык саммари = язык записи по Whisper
     wait: bool = False
 
 
@@ -2018,7 +2113,7 @@ async function sendUrls(links,summary){
  if($("hot").value.trim()) b.hotwords=$("hot").value.trim();
  if($("prompt").value.trim()) b.prompt=$("prompt").value.trim();
  if($("mode").value=="batch") b.batched=true;
- if(summary){b.summary=true;b.summary_lang=LANG}
+ if(summary){b.summary=true}
  try{
   const r=await fetch("/v1/url/transcribe",{method:"POST",headers:Object.assign({"Content-Type":"application/json"},hdr()),body:JSON.stringify(b)});
   if(r.ok){$("ul").textContent=t("linksOk");$("urls").value=""}
@@ -2033,7 +2128,7 @@ function upload(fs,summary){
  if($("hot").value.trim()) fd.append("hotwords",$("hot").value.trim());
  if($("prompt").value.trim()) fd.append("prompt",$("prompt").value.trim());
  if($("mode").value=="batch") fd.append("batched","true");
- if(summary){fd.append("summary","true");fd.append("summary_lang",LANG)}
+ if(summary){fd.append("summary","true")}
  const x=new XMLHttpRequest(); x.open("POST","/v1/upload");
  for(const [k,v] of Object.entries(hdr())) x.setRequestHeader(k,v);
  x.upload.onprogress=e=>{if(e.lengthComputable)$("up").textContent=t("uploading")+": "+Math.round(e.loaded/e.total*100)+"%"};
@@ -2081,6 +2176,7 @@ const I18N={
   sumErr:"summary failed: ",
   stopTip:"Stop and unload the model from GPU memory (can be run again later)",stopQTip:"Stop (will not run until you press ▶)",
   againFolder:"Run again: continues from the next unfinished file",again:"Run again",
+  againDone:"Run again from scratch (previous files stay on disk)",
   unqueue:"Remove from queue",remove:"Remove from list (result files stay)",empty:"nothing yet",summaryLink:"summary"},
  ru:{h1:"Whisper — распознавание речи",files:"Файлы (аудио или видео, можно несколько)",
   links:"…или ссылки, по одной в строке: YouTube и другие видеосайты, плейлист, Google Диск, Яндекс Диск (файл или папка)",
@@ -2104,6 +2200,7 @@ const I18N={
   sumErr:"саммари не сделано: ",
   stopTip:"Остановить и выгрузить модель из видеопамяти (потом можно запустить снова)",stopQTip:"Остановить (не запускать, пока не нажмёте ▶)",
   againFolder:"Запустить снова: продолжит со следующего непройденного файла",again:"Запустить снова",
+  againDone:"Перезапустить заново (прежние файлы останутся на диске)",
   unqueue:"Снять из очереди",remove:"Убрать из списка (файлы результатов остаются)",empty:"пока пусто",summaryLink:"саммари"}};
 // этапы задачи приходят с сервера по-русски — для английской страницы переводим начало строки
 const STAGES=[["получаю список файлов по ссылке","getting the file list"],["скачиваю звук:","downloading audio:"],
@@ -2168,7 +2265,7 @@ async function poll(){
    const tags=(j.batched?t("batched"):"")+(j.summary?t("withSum"):"")+(j.resumed?t("resumed"):"")+(j.reruns?t("rerun"):"");
    const id=esc(j.id), btn=(tip,ic,on)=>"<button class=x title='"+tip+"' onclick=\\""+on+"\\">"+ic+"</button>";
    const stop=(j.status=="running"||j.status=="queued")?btn(j.status=="running"?t("stopTip"):t("stopQTip"),"■","jobAct('"+id+"','stop')"):"";
-   const again=(j.status=="stopped"||j.status=="error")?btn(j.kind=="url"&&j.items_total>1?t("againFolder"):t("again"),"▶","jobAct('"+id+"','rerun')"):"";
+   const again=j.status=="done"?btn(t("againDone"),"↻","jobAct('"+id+"','rerun')"):(j.status=="stopped"||j.status=="error")?btn(j.kind=="url"&&j.items_total>1?t("againFolder"):t("again"),"▶","jobAct('"+id+"','rerun')"):"";
    const x=stop+again+(j.status=="running"?"":btn(j.status=="queued"?t("unqueue"):t("remove"),"✕","delJob('"+id+"')"));
    return "<tr><td>"+name+info+(tags?" <span class=muted>"+tags+"</span>":"")+"<br>"+links+"</td><td class=st>"+st+"</td><td class=x>"+x+"</td></tr>"}).join("")||"<tr><td class=muted>"+t("empty")+"</td></tr>";
  }catch(e){console.error(e)}  // ошибка отрисовки — не «нет связи»
