@@ -12,6 +12,7 @@ Whisper server (faster-whisper + FastAPI). Мануал: MANUAL.md
 
 Модель грузится при первом запросе, выгружается после IDLE_TIMEOUT секунд простоя.
 """
+import contextlib
 import gc
 import html as htmllib
 import json
@@ -26,6 +27,7 @@ import tempfile
 import threading
 import time
 import urllib.parse
+import urllib.request
 import uuid
 import zipfile
 from datetime import datetime
@@ -514,6 +516,304 @@ def transcribe_audio(audio, model_name, language=None, task="transcribe", prompt
     return segs, info
 
 
+# ---------------- SUMMARY: local text LLM (llama-server, profile qwen-text) ----------------
+# Профиль и порядок работы — whisper-summary-profile.md. На порту одновременно один профиль llama-server.
+LLM_URL = os.getenv("LLM_URL", "http://127.0.0.1:8080").rstrip("/")
+LLM_MODEL = os.getenv("LLM_MODEL", "qwen-text")
+# профили, которые можно остановить ради саммари, если они простаивают
+LLM_SWITCHABLE = [m.strip() for m in os.getenv("LLM_SWITCHABLE", "qwen-vision").split(",") if m.strip()]
+LLM_START_SCRIPT = os.getenv("LLM_START_SCRIPT", r"C:\llama\scripts\start-text-qwen4.ps1")
+LLM_STOP_SCRIPT = os.getenv("LLM_STOP_SCRIPT", r"C:\llama\scripts\stop-llama.ps1")
+LLM_TIMEOUT = float(os.getenv("LLM_TIMEOUT", "600"))      # первый запрос после сна + длинный текст
+LLM_MAX_TOKENS = int(os.getenv("LLM_MAX_TOKENS", "4096"))  # длина ответа (саммари одной части)
+SUMMARY_CHUNK_CHARS = int(os.getenv("SUMMARY_CHUNK_CHARS", "60000"))  # длиннее — делим на части
+SUMMARY_LANGS = ("en", "ru")
+
+
+class TextLLM:
+    """Клиент llama-server: поднять профиль qwen-text, спросить (потоком, с проверкой остановки),
+    выгрузить — только если модель сейчас никто не использует (ни мы, ни другие клиенты)."""
+
+    def __init__(self):
+        self._lock = threading.RLock()  # запуск/остановка профиля
+        self.active = 0                 # наши запросы прямо сейчас
+
+    def _get(self, path, timeout=5):
+        with urllib.request.urlopen(urllib.request.Request(LLM_URL + path), timeout=timeout) as r:
+            return json.loads(r.read().decode("utf-8"))
+
+    def models(self):
+        """id моделей на порту или None, если сервер не отвечает."""
+        try:
+            data = self._get("/v1/models")
+        except Exception:
+            return None
+        return [m.get("id") for m in data.get("data", []) if isinstance(m, dict)]
+
+    def n_ctx(self):
+        try:
+            for m in self._get("/v1/models").get("data", []):
+                if m.get("id") == LLM_MODEL:
+                    return int((m.get("meta") or {}).get("n_ctx") or 0) or None
+        except Exception:
+            pass
+        return None
+
+    def busy(self):
+        """Кто-то (в т.ч. другой клиент) сейчас обрабатывает запрос."""
+        try:
+            return any(s.get("is_processing") for s in self._get("/slots"))
+        except Exception:
+            return True  # занятость неизвестна — считаем занятым: чужой профиль не трогаем
+
+    def _script(self, path):
+        # вывод — во временный файл, не pipe: llama-server наследует хэндлы, и pipe не закроется
+        with tempfile.TemporaryFile() as out:
+            code = subprocess.run(["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", path],
+                                  stdin=subprocess.DEVNULL, stdout=out, stderr=subprocess.STDOUT,
+                                  timeout=900).returncode
+            out.seek(0)
+            raw = out.read()[-2000:]
+        try:  # вывод PowerShell в файл — в кодировке консоли (OEM), не UTF-8
+            text = raw.decode("oem")
+        except (LookupError, UnicodeDecodeError):
+            text = raw.decode("utf-8", "replace")
+        text = text[-500:]
+        return code, text
+
+    def ensure(self):
+        """Профиль qwen-text готов к запросу; иначе RuntimeError с понятной причиной."""
+        with self._lock:
+            ids = self.models()
+            if ids and LLM_MODEL in ids:
+                return
+            if ids:
+                other = [i for i in ids if i not in LLM_SWITCHABLE]
+                if other:  # например qwen-coder для Claude Code — не трогаем
+                    raise RuntimeError(f"порт LLM занят профилем {', '.join(ids)} — саммари не сделано")
+                if self.busy():
+                    raise RuntimeError(f"профиль {', '.join(ids)} сейчас занят работой — саммари не сделано")
+                if self.models() != ids:  # за время проверки профиль сменился — не останавливаем вслепую
+                    raise RuntimeError("профиль LLM сменился во время проверки — саммари не сделано")
+                log.info("LLM: switching %s -> %s", ids, LLM_MODEL)
+                self._script(LLM_STOP_SCRIPT)
+            log.info("LLM: starting %s", LLM_START_SCRIPT)
+            code, text = self._script(LLM_START_SCRIPT)
+            ids = self.models()
+            if code != 0 or not ids or LLM_MODEL not in ids:
+                raise RuntimeError(f"не удалось запустить {LLM_MODEL} (код {code}): {text.strip()[-300:]}")
+            log.info("LLM: %s ready", LLM_MODEL)
+
+    @contextlib.contextmanager
+    def using(self):
+        """Модель занята нами (unload_if_idle её не тронет)."""
+        with self._lock:
+            self.active += 1
+        try:
+            yield
+        finally:
+            with self._lock:
+                self.active -= 1
+
+    def chat(self, messages, should_stop=None):
+        """Ответ модели целиком. Поток читается по кусочкам: остановка задачи обрывает соединение,
+        и llama-server прекращает генерацию."""
+        body = json.dumps({"model": LLM_MODEL, "temperature": 0.3, "max_tokens": LLM_MAX_TOKENS,
+                           "stream": True, "messages": messages}).encode("utf-8")
+        req = urllib.request.Request(LLM_URL + "/v1/chat/completions", data=body,
+                                     headers={"Content-Type": "application/json"})
+        parts = []
+        with self._lock:
+            self.active += 1
+        try:
+            if should_stop and should_stop():
+                raise JobStopped()
+            with urllib.request.urlopen(req, timeout=LLM_TIMEOUT) as r:
+                for raw in r:
+                    if should_stop and should_stop():
+                        raise JobStopped()
+                    line = raw.decode("utf-8", "replace").strip()
+                    if not line.startswith("data:"):
+                        continue
+                    data = line[5:].strip()
+                    if data == "[DONE]":
+                        break
+                    try:
+                        obj = json.loads(data)
+                    except ValueError:
+                        continue
+                    if isinstance(obj, dict) and obj.get("error"):  # ошибка сервера посреди потока
+                        err = obj["error"]
+                        raise RuntimeError("LLM: " + str(err.get("message") if isinstance(err, dict) else err))
+                    try:
+                        ch = obj["choices"][0]
+                    except (KeyError, IndexError, TypeError):
+                        continue
+                    parts.append((ch.get("delta") or {}).get("content") or "")
+        finally:
+            with self._lock:
+                self.active -= 1
+        return "".join(parts).strip()
+
+    def unload_if_idle(self):
+        """Выгрузить qwen-text (stop-llama.ps1), если он запущен и его никто не использует.
+        Чужие профили (vision, coder) не трогаем. True — выгрузили."""
+        with self._lock:
+            if self.active:
+                return False
+            ids = self.models()
+            if not ids or LLM_MODEL not in ids:
+                return False
+            for _ in range(10):  # оборванный нами запрос сервер снимает не мгновенно
+                if not self.busy():
+                    break
+                time.sleep(0.5)
+            else:
+                log.info("LLM: %s is busy with another client, not unloading", LLM_MODEL)
+                return False
+            ids = self.models()  # stop-llama.ps1 гасит любой профиль: убедиться, что это всё ещё наш
+            if not ids or LLM_MODEL not in ids:
+                return False
+            code, _ = self._script(LLM_STOP_SCRIPT)
+            log.info("LLM: %s unloaded (code %s)", LLM_MODEL, code)
+            return code == 0
+
+
+llm = TextLLM()
+
+SUMMARY_PROMPTS = {
+    "en": {
+        "system": "You write thesis-style summaries of transcripts of lectures, talks, meetings and videos. "
+                  "Use only the transcript, invent nothing. The transcript may be in any language; "
+                  "always write the summary in English.",
+        "task": "Write a complete thesis-style summary of the transcript below in Markdown:\n"
+                "## Overview — 2–4 sentences: what it is about, who speaks, the purpose.\n"
+                "## Key points — every substantial thesis in order, one bullet each, with the timecode "
+                "[hh:mm:ss] from the transcript; cover the whole recording, do not skip parts.\n"
+                "## Terms and definitions — if any.\n"
+                "## Conclusions and action items — if any.\n"
+                "Reply with the summary only.",
+        "part": "This is part {i} of {n} of one transcript. Summarise only this part, same structure.",
+        "merge": "Below are summaries of consecutive parts of one transcript. Merge them into one complete "
+                 "summary with the same structure: one Overview, all key points with timecodes in order "
+                 "(drop only exact duplicates), all terms, all conclusions. Reply with the summary only.",
+        "title": "Summary",
+    },
+    "ru": {
+        "system": "Ты делаешь тезисные конспекты расшифровок лекций, докладов, созвонов и видео. "
+                  "Пиши только по тексту, ничего не выдумывай. Расшифровка может быть на любом языке; "
+                  "конспект всегда пиши по-русски.",
+        "task": "Сделай полный тезисный конспект расшифровки ниже в Markdown:\n"
+                "## О чём — 2–4 предложения: тема, кто говорит, цель.\n"
+                "## Тезисы — все существенные тезисы по порядку, по пункту на тезис, с таймкодом "
+                "[чч:мм:сс] из текста; охвати всю запись, не пропускай части.\n"
+                "## Термины и определения — если есть.\n"
+                "## Выводы и задачи — если есть.\n"
+                "Ответь только конспектом.",
+        "part": "Это часть {i} из {n} одной расшифровки. Сделай конспект только этой части, та же структура.",
+        "merge": "Ниже конспекты последовательных частей одной расшифровки. Объедини их в один полный конспект "
+                 "той же структуры: одно «О чём», все тезисы с таймкодами по порядку (убери только точные "
+                 "повторы), все термины, все выводы. Ответь только конспектом.",
+        "title": "Саммари",
+    },
+}
+
+
+def _summary_lang(v):
+    return v if v in SUMMARY_LANGS else "en"
+
+
+def _chunk_text(text, limit):
+    """Делит md по абзацам на части не длиннее limit символов (абзац длиннее limit режется)."""
+    parts, cur = [], ""
+    for para in text.split("\n\n"):
+        while len(para) > limit:
+            if cur:
+                parts.append(cur)
+                cur = ""
+            parts.append(para[:limit])
+            para = para[limit:]
+        if cur and len(cur) + len(para) + 2 > limit:
+            parts.append(cur)
+            cur = ""
+        cur = f"{cur}\n\n{para}" if cur else para
+    if cur:
+        parts.append(cur)
+    return parts
+
+
+def summarize_md(md_text, lang="en", should_stop=None):
+    """Тезисное саммари расшифровки (.md). Длинную — частями, затем склейка вторым запросом."""
+    with llm.using():  # выгрузка не погасит модель между запуском и запросом
+        return _summarize(md_text, lang, should_stop)
+
+
+def _summarize(md_text, lang, should_stop):
+    P = SUMMARY_PROMPTS[_summary_lang(lang)]
+    llm.ensure()
+    limit = SUMMARY_CHUNK_CHARS
+    ctx = llm.n_ctx()
+    if ctx:  # ~2.5 символа на токен (кириллица), запас на инструкцию и ответ
+        limit = max(4000, min(limit, int((ctx - LLM_MAX_TOKENS - 1500) * 2.5)))
+    chunks = _chunk_text(md_text, limit)
+    sys_msg = {"role": "system", "content": P["system"]}
+    if len(chunks) <= 1:
+        return llm.chat([sys_msg, {"role": "user", "content": P["task"] + "\n\n" + md_text}], should_stop)
+    partial = [llm.chat([sys_msg, {"role": "user", "content": P["task"] + "\n"
+                         + P["part"].format(i=i + 1, n=len(chunks)) + "\n\n" + c}], should_stop)
+               for i, c in enumerate(chunks)]
+    return llm.chat([sys_msg, {"role": "user", "content": P["merge"] + "\n\n" + "\n\n---\n\n".join(partial)}],
+                    should_stop)
+
+
+def write_summary(text, out_dir, stem, formats, lang, source):
+    """summary_<имя>.<формат>: md и txt — текст, json — {source, language, summary}; для srt/vtt
+    саммари нет. Ни одного подходящего формата — md. Возвращает пути."""
+    P = SUMMARY_PROMPTS[_summary_lang(lang)]
+    paths = []
+    for f in [f for f in formats if f in ("md", "txt", "json")] or ["md"]:
+        p = Path(out_dir) / f"summary_{stem}{OUTPUT_FORMATS[f]}"
+        if f == "json":
+            body = json.dumps({"source": source, "language": lang, "summary": text}, ensure_ascii=False, indent=2)
+        elif f == "md":
+            body = f"# {P['title']}: {source}\n\n{text}\n"
+        else:
+            body = text + "\n"
+        p.write_text(body, encoding="utf-8")
+        paths.append(str(p))
+    return paths
+
+
+def job_summary(job, md_text, out_dir, stem, where):
+    """Саммари для задачи с summary=true. Ошибка модели не губит расшифровку: текст — в
+    job["summary_error"], возвращается []. Остановка (JobStopped) пробрасывается."""
+    lang = job.get("summary_lang") or "en"
+    job["stage"] = f"делаю саммари: {where}"
+    try:
+        text = summarize_md(md_text, lang, should_stop=_stop_check(job))
+        if not text:
+            raise RuntimeError("модель вернула пустой ответ")
+        return write_summary(text, out_dir, stem, job["formats"], lang, where)
+    except JobStopped:
+        raise
+    except Exception as e:
+        if job.get("stop_requested"):
+            raise JobStopped() from e
+        log.exception("job %s: summary failed for %s", job["id"], where)
+        job["summary_error"] = str(e)
+        return []
+
+
+def unload_llm_async():
+    """Выгрузка текстовой модели в фоне (stop-llama.ps1 — несколько секунд)."""
+    def run():
+        try:
+            llm.unload_if_idle()
+        except Exception:
+            log.exception("LLM unload failed")
+    threading.Thread(target=run, daemon=True).start()
+
+
 # ---------------- MODE A: LOCAL FILE JOBS ----------------
 JOBS = {}
 JOB_EVENTS = {}
@@ -538,7 +838,8 @@ def _stop_check(job):
 def public(job):
     """Задача для ответа API: без служебного состояния возобновления."""
     job = dict(job)  # снимок: воркер может добавлять ключи прямо сейчас
-    return {k: v for k, v in job.items() if k not in ("resume", "planned_outputs", "stop_requested")}
+    return {k: v for k, v in job.items() if k not in ("resume", "planned_outputs", "stop_requested",
+                                                     "transcript_done")}
 
 
 def save_jobs():
@@ -638,12 +939,27 @@ def run_local_job(job):
     prev_started = job.get("started") if job.get("resumed") else None
     job.update(status="running", started=now_iso())
     src = Path(job["path"])
-    if prev_started:
+    td = job.get("transcript_done")  # расшифровка записана, саммари прервано (стоп, перезапуск)
+    reuse_stem = None
+    if td and all(Path(x).is_file() for x in td.get("outputs", [])):
+        md = next((x for x in td["outputs"] if x.endswith(".md")), None)
+        if md:  # саммари по готовому .md, без повторного распознавания и без дубля расшифровки
+            job["summary_outputs"] = job_summary(job, Path(md).read_text(encoding="utf-8"),
+                                                 Path(md).parent, td["stem"], src.name)
+            job.update(status="done", progress=100, outputs=td["outputs"] + job["summary_outputs"],
+                       stage="", **td.get("info", {}))
+            return
+        reuse_stem = td["stem"]  # .md не заказан — распознать заново в те же файлы
+    elif prev_started:
         planned = job.get("planned_outputs")
         done = (_paths_after(planned, prev_started) if planned
                 else _outputs_after(Path(job["output_dir"]), src.stem, job["formats"], prev_started))
         if done:  # сбой случился между записью файлов и отметкой «готово»
-            job.update(status="done", progress=100, outputs=done, stage="")
+            md = next((x for x in done if x.endswith(".md")), None)
+            if job.get("summary") and not job.get("summary_outputs") and md:  # саммари не успело
+                job["summary_outputs"] = job_summary(job, Path(md).read_text(encoding="utf-8"), Path(md).parent,
+                                                     Path(md).stem, src.name)
+            job.update(status="done", progress=100, outputs=done + (job.get("summary_outputs") or []), stage="")
             return
         for x in planned or []:  # недописанные файлы прерванного прогона — иначе будет дубль с суффиксом
             try:
@@ -659,8 +975,8 @@ def run_local_job(job):
     )
     out_dir = Path(job["output_dir"])
     out_dir.mkdir(parents=True, exist_ok=True)
-    stem = src.stem
-    if not job["overwrite"] and outputs_exist(out_dir, stem, job["formats"]):
+    stem = reuse_stem or src.stem
+    if not reuse_stem and not job["overwrite"] and outputs_exist(out_dir, stem, job["formats"]):
         stem = f"{stem}_{datetime.now():%Y%m%d-%H%M%S}"
     meta = {"model": job["model"], "task": job["task"], "source": str(src),
             "language_mode": "multi" if job["language"] == "multi" else None,
@@ -673,15 +989,21 @@ def run_local_job(job):
         p.write_text(render(f, segs, info, meta), encoding="utf-8")
         outputs.append(str(p))
     shares = language_shares(segs)
-    job.update(status="done", progress=100, outputs=outputs,
-               language=next(iter(shares), info.language),
-               languages={l: round(v, 3) for l, v in shares.items()},
-               duration=round(info.duration, 1))
+    res = dict(language=next(iter(shares), info.language),
+               languages={l: round(v, 3) for l, v in shares.items()}, duration=round(info.duration, 1))
+    if job.get("summary"):
+        # расшифровка готова: если саммари прервут, «Запустить снова» / перезапуск сделают только саммари
+        job["transcript_done"] = {"outputs": list(outputs), "stem": stem, "info": res}
+        save_jobs()
+        job["summary_outputs"] = job_summary(job, render("md", segs, info, meta), out_dir, stem, src.name)
+        outputs += job["summary_outputs"]
+    job.update(status="done", progress=100, outputs=outputs, **res)
 
 
-def job_worker():
+def job_worker(q=None):
+    """q — своя очередь (тесты); по умолчанию общая JOB_QUEUE."""
     while True:
-        job_id = JOB_QUEUE.get()
+        job_id = (q if q is not None else JOB_QUEUE).get()
         with JOBS_LOCK:  # под замком: DELETE /v1/jobs не должен снять задачу, которую воркер уже взял
             job = JOBS.get(job_id)
             # снята из очереди, остановлена в очереди или устаревшая запись (задачу уже перезапускали)
@@ -712,16 +1034,25 @@ def job_worker():
                 if job["status"] == "done":
                     # у остановленной и упавшей состояние нужно: ▶ продолжит со следующего файла
                     job.pop("resume", None)
+                    job.pop("transcript_done", None)
                 job.pop("planned_outputs", None)
             save_jobs()
-            if unload:  # остановка = сразу освободить видеопамять
+            if unload:  # остановка = сразу освободить видеопамять: и Whisper, и текстовую модель
                 manager.unload()
+                unload_llm_async()
+            elif job.get("summary") and not _more_summary_jobs():
+                unload_llm_async()  # файл или пачка с саммари готовы — текстовая модель больше не нужна
             ev = JOB_EVENTS.pop(job_id, None)
             if ev:
                 ev.set()
 
 
 threading.Thread(target=job_worker, daemon=True).start()
+
+
+def _more_summary_jobs():
+    with JOBS_LOCK:
+        return any(j.get("summary") and j["status"] == "queued" for j in JOBS.values())
 
 
 def prune_jobs():
@@ -756,7 +1087,8 @@ def outputs_exist(out_dir, stem, formats):
 
 
 def enqueue_job(f, out_dir, model, formats, language, task, prompt, prompt_src, hotwords, hot_src,
-                vad_filter=True, overwrite=False, source="local", batched=False):
+                vad_filter=True, overwrite=False, source="local", batched=False, summary=False,
+                summary_lang="en"):
     job = {
         "id": uuid.uuid4().hex[:8], "path": str(f), "status": "queued", "progress": 0,
         "model": model, "language": language, "task": task, "prompt": prompt,
@@ -765,6 +1097,7 @@ def enqueue_job(f, out_dir, model, formats, language, task, prompt, prompt_src, 
         "overwrite": overwrite, "outputs": [], "duration": None, "error": None,
         "created": now_iso(), "started": None, "finished": None, "source": source,
         "batched": bool(batched), "resumed": 0,
+        "summary": bool(summary), "summary_lang": _summary_lang(summary_lang), "summary_outputs": [],
     }
     ev = threading.Event()
     with JOBS_LOCK:
@@ -789,6 +1122,8 @@ class LocalRequest(BaseModel):
     recursive: bool = False            # для папки: включая подпапки
     skip_existing: Optional[bool] = None  # по умолчанию: True для папки, False для файла
     batched: bool = False              # пакетный режим: в разы быстрее, куски распознаются независимо
+    summary: bool = False              # + тезисное саммари локальной моделью (summary_<имя>.<формат>)
+    summary_lang: str = "en"           # язык саммари: en | ru
     wait: bool = False
 
 
@@ -830,7 +1165,8 @@ def local_transcribe(req: LocalRequest, authorization: str = Header(None)):
         prompt, prompt_src = (req.prompt, "request") if req.prompt else find_hint(f.parent, base, PROMPT_FILE)
         hotwords, hot_src = (req.hotwords, "request") if req.hotwords else find_hint(f.parent, base, HOTWORDS_FILE)
         job, ev = enqueue_job(f, out_dir, model, formats, req.language, req.task, prompt, prompt_src,
-                              hotwords, hot_src, req.vad_filter, req.overwrite, batched=req.batched)
+                              hotwords, hot_src, req.vad_filter, req.overwrite, batched=req.batched,
+                              summary=req.summary, summary_lang=req.summary_lang)
         jobs.append(job)
         events.append(ev)
     prune_jobs()
@@ -919,6 +1255,8 @@ def stop_all_jobs(authorization: str = Header(None)):
         if ev:
             ev.set()
     unloaded = [] if running else manager.unload()  # идущая выгрузит модель сама, когда остановится
+    if not running:
+        unload_llm_async()
     log.info("Stop all: %d queued stopped, %d running stopping, unloaded %s",
              len(stopped), len(running), unloaded)
     return {"ok": True, "stopped": [j["id"] for j in stopped], "stopping": [j["id"] for j in running],
@@ -936,6 +1274,7 @@ def rerun_job(job_id: str, authorization: str = Header(None)):
         if job["status"] not in ("stopped", "error"):
             raise HTTPException(409, f"Запустить снова можно только остановленную задачу или с ошибкой "
                                      f"(статус {job['status']})")
+        job.pop("summary_error", None)
         job.update(status="queued", error=None, stage="", finished=None, interrupts=0,
                    reruns=(job.get("reruns") or 0) + 1)
         if job.get("kind") != "url":
@@ -968,6 +1307,8 @@ def upload(
     prompt: str = Form(None),
     hotwords: str = Form(None),
     batched: bool = Form(False),
+    summary: bool = Form(False),
+    summary_lang: str = Form("en"),
     authorization: str = Header(None),
 ):
     """Файлы с любого устройства -> INBOX_DIR/<дата>/ -> фоновые задачи; результаты рядом в inbox."""
@@ -986,21 +1327,25 @@ def upload(
         job, _ = enqueue_job(dst, day_dir, name, fmts, language or None, "transcribe",
                              prompt or None, "request" if prompt else None,
                              hotwords or None, "request" if hotwords else None, source="web",
-                             batched=batched)
+                             batched=batched, summary=summary, summary_lang=summary_lang)
         jobs.append(job)
     prune_jobs()
     return {"jobs": [public(j) for j in jobs]}
 
 
 @app.get("/v1/jobs/{job_id}/result")
-def job_result(job_id: str, fmt: str = "md", authorization: str = Header(None), key: str = None):
-    """Скачать результат задачи. key= — для ссылок из браузера, когда задан API_KEY."""
+def job_result(job_id: str, fmt: str = "md", authorization: str = Header(None), key: str = None,
+               summary: bool = False):
+    """Скачать результат задачи. key= — для ссылок из браузера, когда задан API_KEY.
+    summary=1 — саммари (summary_<имя>.<fmt>)."""
     check_auth(authorization or (f"Bearer {key}" if key else None))
     job = JOBS.get(job_id)
     if not job or job["status"] != "done":
         raise HTTPException(404, "Result not ready")
     ext = ".zip" if fmt == "zip" else OUTPUT_FORMATS.get(fmt)
-    path = next((o for o in job["outputs"] if ext and o.endswith(ext)), None)
+    sm = job.get("summary_outputs") or []
+    files = sm if summary else [o for o in job["outputs"] if o not in sm]
+    path = next((o for o in files if ext and o.endswith(ext)), None)
     if not path or not Path(path).is_file():
         raise HTTPException(404, f"No {fmt} output for this job")
     if fmt == "zip":
@@ -1426,9 +1771,40 @@ def run_url_job(job):
     total_dur, shares_acc = float(st.get("dur", 0.0)), dict(st.get("shares", {}))
     errors = []
     should_stop = _stop_check(job)
+    pending = st.get("sum_pending")
+
+    def save_resume(sum_pending=None):
+        # новый объект целиком (а не правка на месте) — save_jobs сериализует его без гонок
+        job["resume"] = {"done": sorted(done_keys), "written": [str(x) for x in written],
+                         "used": [list(u) for u in used], "files": dict(files_map),
+                         "stems": dict(stems_map), "dur": total_dur,
+                         "shares": dict(shares_acc), "sum_pending": sum_pending}
+        save_jobs()
+
+    def summarize_item(key, md_text, out_dir, stem, rel):
+        sm = job_summary(job, md_text, out_dir, stem, rel)
+        if multi and job.get("summary_error"):  # ошибка саммари одного файла — в _errors.txt zip
+            errors.append(f"{rel}: summary: {job.pop('summary_error')}")
+            job["errors"] = list(errors)
+        written.extend(Path(x) for x in sm)
+        files_map[key] = list(files_map.get(key, [])) + list(sm)
+        if not multi:
+            job["summary_outputs"] = list(sm)
+        save_resume(None)
+
     for i, it in enumerate(items):
         key = _item_key(it)
         if key in done_keys:
+            if key == pending and job.get("summary"):  # саммари прервали: досчитать по готовому .md
+                pending = None
+                md = next((x for x in files_map.get(key, []) if x.endswith(".md")
+                           and not Path(x).name.startswith("summary_")), None)
+                if md:
+                    job["stage"] = f"делаю саммари: {it['rel']}"
+                    summarize_item(key, Path(md).read_text(encoding="utf-8"), Path(md).parent,
+                                   stems_map.get(key, ["", Path(md).stem])[1], it["rel"])
+                else:
+                    save_resume(None)
             continue
         if should_stop():
             raise JobStopped()
@@ -1470,12 +1846,11 @@ def run_url_job(job):
             job["items_done"] += 1
             job["interrupts"] = 0  # продвинулись: счётчик прерываний подряд начинается заново
             done_keys.add(key)
-            # новый объект целиком (а не правка на месте) — save_jobs сериализует его без гонок
-            job["resume"] = {"done": sorted(done_keys), "written": [str(x) for x in written],
-                             "used": [list(u) for u in used], "files": dict(files_map),
-                             "stems": dict(stems_map), "dur": total_dur,
-                             "shares": dict(shares_acc)}
-            save_jobs()
+            # расшифровка файла сохранена до саммари: остановка или перезапуск во время саммари
+            # не заставят распознавать файл заново (sum_pending — саммари ещё нужно)
+            save_resume(key if job.get("summary") else None)
+            if job.get("summary"):
+                summarize_item(key, render("md", segs, info, meta), out_dir, stem, it["rel"])
         except JobStopped:
             raise
         except Exception as e:
@@ -1507,7 +1882,7 @@ def run_url_job(job):
 
 
 def enqueue_url_job(url, model, formats, language, task, prompt, hotwords, vad_filter=True,
-                    batched=False):
+                    batched=False, summary=False, summary_lang="en"):
     job = {
         "id": uuid.uuid4().hex[:8], "kind": "url", "path": url, "title": None, "status": "queued",
         "progress": 0, "stage": "", "items_total": None, "items_done": 0, "errors": [],
@@ -1517,6 +1892,7 @@ def enqueue_url_job(url, model, formats, language, task, prompt, hotwords, vad_f
         "formats": formats, "output_dir": None, "overwrite": False, "outputs": [], "duration": None,
         "error": None, "created": now_iso(), "started": None, "finished": None, "source": "url",
         "batched": bool(batched), "resumed": 0,
+        "summary": bool(summary), "summary_lang": _summary_lang(summary_lang), "summary_outputs": [],
     }
     ev = threading.Event()
     with JOBS_LOCK:
@@ -1537,6 +1913,8 @@ class UrlRequest(BaseModel):
     hotwords: Optional[str] = None
     vad_filter: bool = True
     batched: bool = False              # пакетный режим: в разы быстрее, куски распознаются независимо
+    summary: bool = False              # + тезисное саммари локальной моделью (summary_<имя>.<формат>)
+    summary_lang: str = "en"           # язык саммари: en | ru
     wait: bool = False
 
 
@@ -1553,7 +1931,8 @@ def url_transcribe(req: UrlRequest, authorization: str = Header(None)):
     jobs, events = [], []
     for u in urls:
         job, ev = enqueue_url_job(u, model, formats, req.language, req.task, req.prompt or None,
-                                  req.hotwords or None, req.vad_filter, batched=req.batched)
+                                  req.hotwords or None, req.vad_filter, batched=req.batched,
+                                  summary=req.summary, summary_lang=req.summary_lang)
         jobs.append(job)
         events.append(ev)
     prune_jobs()
@@ -1578,37 +1957,38 @@ WEB_PAGE = """<!DOCTYPE html>
  label{display:block;margin:8px 0 4px;font-size:13px;color:#555} input[type=text],select{width:100%;padding:8px;box-sizing:border-box;border:1px solid #ccc;border-radius:6px}
  .row{display:flex;gap:10px;flex-wrap:wrap} .row>div{flex:1;min-width:140px}
  button{margin-top:12px;padding:10px 18px;border:0;border-radius:8px;background:#2563eb;color:#fff;font-size:15px}
- button:disabled{background:#94a3b8} button.stopall{background:#b91c1c;margin-left:8px} button.stopall:disabled{background:#94a3b8} .muted{color:#777;font-size:13px}
+ button:disabled{background:#94a3b8} button.sum{background:#15803d;margin-left:8px} button.stopall{background:#b91c1c;margin-left:8px} #uilang{width:auto;padding:2px 4px;font-size:13px} button.stopall:disabled{background:#94a3b8} .muted{color:#777;font-size:13px}
  table{width:100%;border-collapse:collapse;font-size:14px;table-layout:fixed} td{padding:6px 4px;border-top:1px solid #eee;vertical-align:top;overflow-wrap:anywhere}
  td.st{width:34%} td.x{width:28px;white-space:nowrap;text-align:right} button.x{margin:0;padding:0 4px;background:none;color:#999;font-size:16px;line-height:1} button.x:hover{color:#b91c1c}
  .bar{height:6px;background:#e5e7eb;border-radius:3px;overflow:hidden;margin-top:4px} .bar>i{display:block;height:100%;background:#2563eb}
  .err{color:#b91c1c} .ok{color:#15803d} a{margin-right:8px}
 </style></head><body>
-<h1>Whisper — распознавание речи <span id=live class=live title="Очередь пуста"><i class=dot></i><span id=livetxt></span></span></h1>
+<h1><span data-i18n="h1">Whisper — распознавание речи</span> <select id=uilang title="Language / Язык"><option value=en>EN</option><option value=ru>RU</option></select> <span id=live class=live title="Очередь пуста"><i class=dot></i><span id=livetxt></span></span></h1>
 <div class="card">
- <label>Файлы (аудио или видео, можно несколько)</label><input id="files" type="file" multiple accept="audio/*,video/*">
- <label>…или ссылки, по одной в строке: YouTube и другие видеосайты, плейлист, Google Диск, Яндекс Диск (файл или папка)</label>
+ <label data-i18n="files">Файлы (аудио или видео, можно несколько)</label><input id="files" type="file" multiple accept="audio/*,video/*">
+ <label data-i18n="links">…или ссылки, по одной в строке: YouTube и другие видеосайты, плейлист, Google Диск, Яндекс Диск (файл или папка)</label>
  <textarea id="urls" rows="3" style="width:100%;box-sizing:border-box;padding:8px;border:1px solid #ccc;border-radius:6px" placeholder="https://disk.yandex.ru/d/...&#10;https://drive.google.com/drive/folders/...&#10;https://www.youtube.com/watch?v=..."></textarea>
- <div class="muted">Видео по ссылке не сохраняется на сервере — звук идёт потоком прямо в распознавание. Папка или плейлист → один zip, внутри та же структура папок.</div>
+ <div class="muted" data-i18n="linksNote">Видео по ссылке не сохраняется на сервере — звук идёт потоком прямо в распознавание. Папка или плейлист → один zip, внутри та же структура папок.</div>
  <div class="row">
-  <div><label>Язык</label><select id="lang"><option value="">авто (ru/en/he)</option><option value="multi">смешанные языки</option>
-   <option value="ru">русский</option><option value="en">английский</option><option value="he">иврит</option></select></div>
-  <div><label>Форматы</label><select id="fmt"><option value="md,srt">md + srt</option><option value="md">md</option>
+  <div><label data-i18n="lang">Язык</label><select id="lang"><option value="" data-i18n="langAuto">авто (ru/en/he)</option><option value="multi" data-i18n="langMulti">смешанные языки</option>
+   <option value="ru" data-i18n="langRu">русский</option><option value="en" data-i18n="langEn">английский</option><option value="he" data-i18n="langHe">иврит</option></select></div>
+  <div><label data-i18n="formats">Форматы</label><select id="fmt"><option value="md,srt">md + srt</option><option value="md">md</option>
    <option value="txt">txt</option><option value="srt">srt</option><option value="md,txt">md + txt</option>
-   <option value="md,srt,txt,json">все</option></select></div>
-  <div><label>Режим</label><select id="mode" title="Пофайлово: каждый кусок распознаётся с учётом предыдущего текста — ровнее пунктуация и термины. Пакетно: видеокарта считает много кусков разом — в 3–4 раза быстрее, куски независимы.">
-   <option value="">пофайлово — точнее</option><option value="batch">пакетно — в 3–4 раза быстрее</option></select></div>
+   <option value="md,srt,txt,json" data-i18n="fmtAll">все</option></select></div>
+  <div><label data-i18n="mode">Режим</label><select id="mode" data-i18n-title="modeTip" title="Пофайлово: каждый кусок распознаётся с учётом предыдущего текста — ровнее пунктуация и термины. Пакетно: видеокарта считает много кусков разом — в 3–4 раза быстрее, куски независимы.">
+   <option value="" data-i18n="modeSeq">пофайлово — точнее</option><option value="batch" data-i18n="modeBatch">пакетно — в 3–4 раза быстрее</option></select></div>
  </div>
- <label>Термины (hotwords), через запятую — необязательно</label><input id="hot" type="text" placeholder="Claude, RAG, MCP">
- <details><summary class="muted">Ещё</summary>
-  <label>Подсказка-контекст (prompt)</label><input id="prompt" type="text" placeholder="Доклад про ИИ-агентов.">
-  <label>API-ключ (если задан на сервере; запоминается в этом браузере)</label><input id="key" type="text">
+ <label data-i18n="hot">Термины (hotwords), через запятую — необязательно</label><input id="hot" type="text" placeholder="Claude, RAG, MCP">
+ <details><summary class="muted" data-i18n="more">Ещё</summary>
+  <label data-i18n="prompt">Подсказка-контекст (prompt)</label><input id="prompt" type="text" data-i18n-ph="promptPh" placeholder="Доклад про ИИ-агентов.">
+  <label data-i18n="key">API-ключ (если задан на сервере; запоминается в этом браузере)</label><input id="key" type="text">
  </details>
- <button id="go">Распознать</button>
- <button id="stopall" class="stopall" disabled title="Остановить идущую задачу и все задачи в очереди, выгрузить модель из видеопамяти. Каждую потом можно запустить снова (▶)">■ Остановить все</button>
+ <button id="go" data-i18n="go">Распознать</button>
+ <button id="sum" class="sum" data-i18n="sum" data-i18n-title="sumTip" title="Распознать и сделать тезисное саммари локальной моделью (на языке страницы)">Саммари</button>
+ <button id="stopall" class="stopall" disabled data-i18n="stopAll" data-i18n-title="stopAllTip" title="Остановить идущую задачу и все задачи в очереди, выгрузить модель из видеопамяти. Каждую потом можно запустить снова (▶)">■ Остановить все</button>
  <div id="up" class="muted"></div><div id="ul" class="muted"></div>
 </div>
-<div class="card"><b>Задачи</b> <span class="muted">(обновляется сама; можно закрыть страницу и вернуться)</span>
+<div class="card"><b data-i18n="jobs">Задачи</b> <span class="muted" data-i18n="jobsNote">(обновляется сама; можно закрыть страницу и вернуться)</span>
  <table id="jobs"></table></div>
 <script>
 const $=id=>document.getElementById(id);
@@ -1618,70 +1998,138 @@ function hdr(){const k=$("key").value.trim();return k?{"Authorization":"Bearer "
 $("stopall").onclick=async()=>{
  $("stopall").disabled=true;
  try{const r=await fetch("/v1/jobs/stop-all",{method:"POST",headers:hdr()});
-  if(!r.ok)alert("Ошибка "+r.status+": "+await r.text())}
- catch(e){alert("Ошибка сети")}
+  if(!r.ok)alert(t("err")+" "+r.status+": "+await r.text())}
+ catch(e){alert(t("netErr"))}
  poll();
 };
-$("go").onclick=()=>{
+function submit(summary){
  const fs=$("files").files, links=$("urls").value.trim();
  $("up").textContent="";$("ul").textContent="";
- if(!fs.length&&!links){$("up").textContent="Выберите файлы или вставьте ссылки";return}
+ if(!fs.length&&!links){$("up").textContent=t("pick");return}
  try{localStorage.setItem("whisperKey",$("key").value.trim())}catch(e){}
- if(links) sendUrls(links);
- if(fs.length) upload(fs);
-};
-async function sendUrls(links){
+ if(links) sendUrls(links,summary);
+ if(fs.length) upload(fs,summary);
+}
+$("go").onclick=()=>submit(false);
+$("sum").onclick=()=>submit(true);  // распознать + саммари на языке страницы
+async function sendUrls(links,summary){
  const b={url:links,formats:$("fmt").value};
  if($("lang").value) b.language=$("lang").value;
  if($("hot").value.trim()) b.hotwords=$("hot").value.trim();
  if($("prompt").value.trim()) b.prompt=$("prompt").value.trim();
  if($("mode").value=="batch") b.batched=true;
+ if(summary){b.summary=true;b.summary_lang=LANG}
  try{
   const r=await fetch("/v1/url/transcribe",{method:"POST",headers:Object.assign({"Content-Type":"application/json"},hdr()),body:JSON.stringify(b)});
-  if(r.ok){$("ul").textContent="Ссылки приняты, задачи в очереди";$("urls").value=""}
-  else $("ul").textContent="Ошибка "+r.status+": "+await r.text();
- }catch(e){$("ul").textContent="Ошибка сети"}
+  if(r.ok){$("ul").textContent=t("linksOk");$("urls").value=""}
+  else $("ul").textContent=t("err")+" "+r.status+": "+await r.text();
+ }catch(e){$("ul").textContent=t("netErr")}
  poll();
 }
-function upload(fs){
+function upload(fs,summary){
  const fd=new FormData(); for(const f of fs) fd.append("files",f);
  if($("lang").value) fd.append("language",$("lang").value);
  fd.append("formats",$("fmt").value);
  if($("hot").value.trim()) fd.append("hotwords",$("hot").value.trim());
  if($("prompt").value.trim()) fd.append("prompt",$("prompt").value.trim());
  if($("mode").value=="batch") fd.append("batched","true");
+ if(summary){fd.append("summary","true");fd.append("summary_lang",LANG)}
  const x=new XMLHttpRequest(); x.open("POST","/v1/upload");
  for(const [k,v] of Object.entries(hdr())) x.setRequestHeader(k,v);
- x.upload.onprogress=e=>{if(e.lengthComputable)$("up").textContent="Загрузка: "+Math.round(e.loaded/e.total*100)+"%"};
- x.onload=()=>{$("go").disabled=false;$("up").textContent=x.status==200?"Загружено, задачи в очереди":"Ошибка "+x.status+": "+x.responseText;$("files").value="";poll()};
- x.onerror=()=>{$("go").disabled=false;$("up").textContent="Ошибка сети"};
- $("go").disabled=true; x.send(fd);
+ x.upload.onprogress=e=>{if(e.lengthComputable)$("up").textContent=t("uploading")+": "+Math.round(e.loaded/e.total*100)+"%"};
+ x.onload=()=>{$("go").disabled=$("sum").disabled=false;$("up").textContent=x.status==200?t("uploaded"):t("err")+" "+x.status+": "+x.responseText;$("files").value="";poll()};
+ x.onerror=()=>{$("go").disabled=$("sum").disabled=false;$("up").textContent=t("netErr")};
+ $("go").disabled=$("sum").disabled=true; x.send(fd);
 }
 function esc(s){return String(s).replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]))}
 function dec(u){try{return decodeURI(u)}catch(e){return u}}  // %D0%97... -> читаемая кириллица
 async function delJob(id,running){
- if(running){alert("Задача выполняется — сначала остановите её (■)");return}
+ if(running){alert(t("delRunning"));return}
  const r=await fetch("/v1/jobs/"+id,{method:"DELETE",headers:hdr()});
- if(!r.ok&&r.status!=404)alert("Ошибка "+r.status+": "+await r.text());
+ if(!r.ok&&r.status!=404)alert(t("err")+" "+r.status+": "+await r.text());
  poll();
 }
 // ■ остановить (модель выгружается из видеопамяти), ▶ запустить снова (ссылка с папкой — со следующего файла)
 async function jobAct(id,act){
  const r=await fetch("/v1/jobs/"+id+"/"+act,{method:"POST",headers:hdr()});
- if(!r.ok&&r.status!=404)alert("Ошибка "+r.status+": "+await r.text());
+ if(!r.ok&&r.status!=404)alert(t("err")+" "+r.status+": "+await r.text());
  poll();
 }
 // микро-статус в заголовке: зелёная точка, пока идёт работа; для ссылки с папкой — номер файла N/всего
 const TITLE=document.title;
+// ---- язык страницы (по умолчанию английский): словарь + перерисовка подписей, без второй версии страницы
+const I18N={
+ en:{h1:"Whisper — speech to text",files:"Files (audio or video, several allowed)",
+  links:"…or links, one per line: YouTube and other video sites, playlists, Google Drive, Yandex Disk (file or folder)",
+  linksNote:"Linked video is not stored on the server — audio is streamed straight into recognition. A folder or playlist → one zip with the same folder structure.",
+  lang:"Language",langAuto:"auto (ru/en/he)",langMulti:"mixed languages",langRu:"Russian",langEn:"English",langHe:"Hebrew",
+  formats:"Formats",fmtAll:"all",mode:"Mode",modeSeq:"sequential — more accurate",modeBatch:"batched — 3–4× faster",
+  modeTip:"Sequential: each chunk uses the previous text — steadier punctuation and terms. Batched: the GPU processes many chunks at once — 3–4× faster, chunks are independent.",
+  hot:"Terms (hotwords), comma-separated — optional",more:"More",prompt:"Context hint (prompt)",promptPh:"A talk about AI agents.",
+  key:"API key (if set on the server; remembered in this browser)",go:"Transcribe",sum:"Summary",
+  sumTip:"Transcribe and make a thesis-style summary with the local model (in the page language)",
+  stopAll:"■ Stop all",stopAllTip:"Stop the running job and all queued jobs, unload the models from GPU memory. Each job can be run again later (▶)",
+  jobs:"Jobs",jobsNote:"(updates itself; you can close the page and come back)",
+  err:"Error",netErr:"Network error",pick:"Choose files or paste links",linksOk:"Links accepted, jobs queued",
+  uploading:"Uploading",uploaded:"Uploaded, jobs queued",delRunning:"The job is running — stop it first (■)",
+  idle:"Queue is empty",waiting:"Jobs are waiting in the queue",inQueue:"in queue",recognizing:"transcribing",
+  noConn:"no connection",noConnTip:"Server does not respond — will retry in 4 s",badResp:"bad response",badRespTip:"Server replied with non-JSON (proxy?)",
+  noAccess:"no access",errLow:"error",srvReplied:"Server replied",needKey:" — API key needed (More → API key)",needKeyQ:" — API key needed?",
+  files_n:"files",errsN:", errors: ",errsZip:" (list in zip)",doneFiles:", files done ",of:" of ",
+  done:"done",error:"error",stoppedAt:"stopped at ",running:"running ",queued:"queued",min:"min",
+  batched:" · batched",resumed:" · resumed after restart",rerun:" · run again",withSum:" · with summary",
+  sumErr:"summary failed: ",
+  stopTip:"Stop and unload the model from GPU memory (can be run again later)",stopQTip:"Stop (will not run until you press ▶)",
+  againFolder:"Run again: continues from the next unfinished file",again:"Run again",
+  unqueue:"Remove from queue",remove:"Remove from list (result files stay)",empty:"nothing yet",summaryLink:"summary"},
+ ru:{h1:"Whisper — распознавание речи",files:"Файлы (аудио или видео, можно несколько)",
+  links:"…или ссылки, по одной в строке: YouTube и другие видеосайты, плейлист, Google Диск, Яндекс Диск (файл или папка)",
+  linksNote:"Видео по ссылке не сохраняется на сервере — звук идёт потоком прямо в распознавание. Папка или плейлист → один zip, внутри та же структура папок.",
+  lang:"Язык",langAuto:"авто (ru/en/he)",langMulti:"смешанные языки",langRu:"русский",langEn:"английский",langHe:"иврит",
+  formats:"Форматы",fmtAll:"все",mode:"Режим",modeSeq:"пофайлово — точнее",modeBatch:"пакетно — в 3–4 раза быстрее",
+  modeTip:"Пофайлово: каждый кусок распознаётся с учётом предыдущего текста — ровнее пунктуация и термины. Пакетно: видеокарта считает много кусков разом — в 3–4 раза быстрее, куски независимы.",
+  hot:"Термины (hotwords), через запятую — необязательно",more:"Ещё",prompt:"Подсказка-контекст (prompt)",promptPh:"Доклад про ИИ-агентов.",
+  key:"API-ключ (если задан на сервере; запоминается в этом браузере)",go:"Распознать",sum:"Саммари",
+  sumTip:"Распознать и сделать тезисное саммари локальной моделью (на языке страницы)",
+  stopAll:"■ Остановить все",stopAllTip:"Остановить идущую задачу и все задачи в очереди, выгрузить модели из видеопамяти. Каждую потом можно запустить снова (▶)",
+  jobs:"Задачи",jobsNote:"(обновляется сама; можно закрыть страницу и вернуться)",
+  err:"Ошибка",netErr:"Ошибка сети",pick:"Выберите файлы или вставьте ссылки",linksOk:"Ссылки приняты, задачи в очереди",
+  uploading:"Загрузка",uploaded:"Загружено, задачи в очереди",delRunning:"Задача выполняется — сначала остановите её (■)",
+  idle:"Очередь пуста",waiting:"Задачи ждут в очереди",inQueue:"в очереди",recognizing:"распознаю",
+  noConn:"нет связи",noConnTip:"Сервер не отвечает — проверю снова через 4 с",badResp:"ошибка ответа",badRespTip:"Сервер ответил не JSON (прокси?)",
+  noAccess:"нет доступа",errLow:"ошибка",srvReplied:"Сервер ответил",needKey:" — нужен API-ключ (Ещё → API-ключ)",needKeyQ:" — нужен API-ключ?",
+  files_n:"файлов",errsN:", ошибок: ",errsZip:" (список в zip)",doneFiles:", готово файлов ",of:" из ",
+  done:"готово",error:"ошибка",stoppedAt:"остановлена на ",running:"идёт ",queued:"в очереди",min:"мин",
+  batched:" · пакетно",resumed:" · продолжена после перезапуска",rerun:" · запущена снова",withSum:" · с саммари",
+  sumErr:"саммари не сделано: ",
+  stopTip:"Остановить и выгрузить модель из видеопамяти (потом можно запустить снова)",stopQTip:"Остановить (не запускать, пока не нажмёте ▶)",
+  againFolder:"Запустить снова: продолжит со следующего непройденного файла",again:"Запустить снова",
+  unqueue:"Снять из очереди",remove:"Убрать из списка (файлы результатов остаются)",empty:"пока пусто",summaryLink:"саммари"}};
+// этапы задачи приходят с сервера по-русски — для английской страницы переводим начало строки
+const STAGES=[["получаю список файлов по ссылке","getting the file list"],["скачиваю звук:","downloading audio:"],
+ ["распознаю:","transcribing:"],["делаю саммари:","summarizing:"],["упаковываю zip","packing zip"],["останавливаю…","stopping…"],
+ ["ждёт продолжения после перезапуска","waiting to resume after restart"],["нет связи? повтор","no connection? retry"],["через","in"]];
+let LANG=(()=>{try{return localStorage.getItem("whisperLang")||"en"}catch(e){return "en"}})();
+if(!I18N[LANG])LANG="en";
+function t(k){return (I18N[LANG]&&I18N[LANG][k])||I18N.ru[k]||k}
+function tStage(s){if(LANG=="ru"||!s)return s;for(const [a,b] of STAGES)if(s.startsWith(a))return b+s.slice(a.length);return s}
+function applyLang(){
+ document.documentElement&&(document.documentElement.lang=LANG);
+ if(!document.querySelectorAll)return;
+ for(const el of document.querySelectorAll("[data-i18n]"))el.textContent=t(el.dataset.i18n);
+ for(const el of document.querySelectorAll("[data-i18n-title]"))el.title=t(el.dataset.i18nTitle);
+ for(const el of document.querySelectorAll("[data-i18n-ph]"))el.placeholder=t(el.dataset.i18nPh);
+}
+function setLang(l){LANG=I18N[l]?l:"en";try{localStorage.setItem("whisperLang",LANG)}catch(e){};applyLang();poll()}
 function live(all){
  const run=all.find(j=>j.status=="running"), queued=all.filter(j=>j.status=="queued").length;
- let txt="", tip="Очередь пуста";
+ let txt="", tip=t("idle");
  if(run){
   const tot=run.items_total||0, seen=(run.items_done||0)+(run.errors||[]).length;
   txt=tot>1?Math.min(seen+1,tot)+"/"+tot:(run.progress||0)+"%";
-  tip=(run.stage||"распознаю")+(run.title?" — "+run.title:"");
+  tip=(tStage(run.stage)||t("recognizing"))+(run.title?" — "+run.title:"");
  }
- if(queued){txt+=(txt?" · ":"")+"+"+queued+" в очереди";if(!run)tip="Задачи ждут в очереди"}
+ if(queued){txt+=(txt?" · ":"")+"+"+queued+" "+t("inQueue");if(!run)tip=t("waiting")}
  $("live").classList.toggle("off",false);
  $("stopall").disabled=!(run||queued);
  $("live").classList.toggle("on",!!(run||queued)); $("livetxt").textContent=txt; $("live").title=tip;
@@ -1694,34 +2142,39 @@ function liveOff(txt,tip){  // сервер недоступен или отка
 }
 let pollSeq=0;
 async function poll(){
- const seq=++pollSeq, ac=new AbortController(), t=setTimeout(()=>ac.abort(),8000);  // обрыв Wi-Fi/VPN: не ждать минуты TCP-таймаута
+ const seq=++pollSeq, ac=new AbortController(), tm=setTimeout(()=>ac.abort(),8000);  // обрыв Wi-Fi/VPN: не ждать минуты TCP-таймаута
  let r,all;
  try{r=await fetch("/v1/jobs",{headers:hdr(),signal:ac.signal})}
- catch(e){if(seq==pollSeq)liveOff("нет связи","Сервер не отвечает — проверю снова через 4 с");return}
- finally{clearTimeout(t)}
- if(r.ok){try{all=await r.json()}catch(e){if(seq==pollSeq)liveOff("ошибка ответа","Сервер ответил не JSON (прокси?)");return}}
+ catch(e){if(seq==pollSeq)liveOff(t("noConn"),t("noConnTip"));return}
+ finally{clearTimeout(tm)}
+ if(r.ok){try{all=await r.json()}catch(e){if(seq==pollSeq)liveOff(t("badResp"),t("badRespTip"));return}}
  if(seq!=pollSeq)return;  // пришёл ответ на устаревший запрос — свежий уже отрисован или в пути
  try{
-  if(!r.ok){liveOff(r.status==401?"нет доступа":"ошибка "+r.status,"Сервер ответил "+r.status+(r.status==401?" — нужен API-ключ (Ещё → API-ключ)":""));$("jobs").innerHTML="<tr><td class=err>"+r.status+" — нужен API-ключ?</td></tr>";return}
+  if(!r.ok){liveOff(r.status==401?t("noAccess"):t("errLow")+" "+r.status,t("srvReplied")+" "+r.status+(r.status==401?t("needKey"):""));$("jobs").innerHTML="<tr><td class=err>"+r.status+t("needKeyQ")+"</td></tr>";return}
   live(all); const js=all.slice(0,30); const k=$("key").value.trim(); const q=k?"&key="+encodeURIComponent(k):"";
   $("jobs").innerHTML=js.map(j=>{
-   const name=j.kind=="url"?(j.title?esc(j.title)+(j.items_total>1?" <span class=muted>("+j.items_total+" файлов)</span>":""):"")+"<br><span class=muted>"+esc(dec(j.path))+"</span>"
+   const name=j.kind=="url"?(j.title?esc(j.title)+(j.items_total>1?" <span class=muted>("+j.items_total+" "+t("files_n")+")</span>":""):"")+"<br><span class=muted>"+esc(dec(j.path))+"</span>"
      :esc(j.path.split(/[\\\\/]/).pop());
-   const errs=(j.errors||[]).length?" <span class=err title='"+esc(j.errors.join("\\n"))+"'>, ошибок: "+j.errors.length+" (список в zip)</span>":"";
-   const part=j.items_total>1?", готово файлов "+(j.items_done||0)+" из "+j.items_total:"";
-   let st=j.status=="done"?"<span class=ok>готово</span>"+errs:j.status=="error"?"<span class=err>ошибка: "+esc(j.error)+"</span>":
-     j.status=="stopped"?"<span class=muted>остановлена на "+(j.progress||0)+"%"+part+"</span>":
-     (j.status=="running"?"идёт "+j.progress+"%"+(j.stage?"<br><span class=muted>"+esc(j.stage)+"</span>":""):"в очереди")+"<div class=bar><i style='width:"+j.progress+"%'></i></div>";
-   const links=j.status=="done"?j.outputs.map(o=>{const f=o.split(".").pop();return "<a href='/v1/jobs/"+j.id+"/result?fmt="+f+q+"'>"+f+"</a>"}).join(""):"";
-   const info=j.status=="done"?" <span class=muted>"+esc(j.language||"")+", "+Math.round((j.duration||0)/60)+" мин</span>":"";
-   const tags=(j.batched?" · пакетно":"")+(j.resumed?" · продолжена после перезапуска":"")+(j.reruns?" · запущена снова":"");
-   const id=esc(j.id), btn=(t,ic,on)=>"<button class=x title='"+t+"' onclick=\\""+on+"\\">"+ic+"</button>";
-   const stop=(j.status=="running"||j.status=="queued")?btn(j.status=="running"?"Остановить и выгрузить модель из видеопамяти (потом можно запустить снова)":"Остановить (не запускать, пока не нажмёте ▶)","■","jobAct('"+id+"','stop')"):"";
-   const again=(j.status=="stopped"||j.status=="error")?btn(j.kind=="url"&&j.items_total>1?"Запустить снова: продолжит со следующего непройденного файла":"Запустить снова","▶","jobAct('"+id+"','rerun')"):"";
-   const x=stop+again+(j.status=="running"?"":btn(j.status=="queued"?"Снять из очереди":"Убрать из списка (файлы результатов остаются)","✕","delJob('"+id+"')"));
-   return "<tr><td>"+name+info+(tags?" <span class=muted>"+tags+"</span>":"")+"<br>"+links+"</td><td class=st>"+st+"</td><td class=x>"+x+"</td></tr>"}).join("")||"<tr><td class=muted>пока пусто</td></tr>";
+   const errs=(j.errors||[]).length?" <span class=err title='"+esc(j.errors.join("\\n"))+"'>"+t("errsN")+j.errors.length+t("errsZip")+"</span>":"";
+   const part=j.items_total>1?t("doneFiles")+(j.items_done||0)+t("of")+j.items_total:"";
+   const serr=j.summary_error?"<br><span class=err>"+t("sumErr")+esc(j.summary_error)+"</span>":"";
+   let st=j.status=="done"?"<span class=ok>"+t("done")+"</span>"+errs+serr:j.status=="error"?"<span class=err>"+t("error")+": "+esc(j.error)+"</span>":
+     j.status=="stopped"?"<span class=muted>"+t("stoppedAt")+(j.progress||0)+"%"+part+"</span>":
+     (j.status=="running"?t("running")+j.progress+"%"+(j.stage?"<br><span class=muted>"+esc(tStage(j.stage))+"</span>":""):t("queued"))+"<div class=bar><i style='width:"+j.progress+"%'></i></div>";
+   const sm=j.summary_outputs||[], ext=o=>o.split(".").pop();
+   const links=j.status=="done"?j.outputs.filter(o=>!sm.includes(o)).map(o=>"<a href='/v1/jobs/"+j.id+"/result?fmt="+ext(o)+q+"'>"+ext(o)+"</a>").join("")
+     +sm.map(o=>"<a href='/v1/jobs/"+j.id+"/result?summary=1&fmt="+ext(o)+q+"'>"+t("summaryLink")+"."+ext(o)+"</a>").join(""):"";
+   const info=j.status=="done"?" <span class=muted>"+esc(j.language||"")+", "+Math.round((j.duration||0)/60)+" "+t("min")+"</span>":"";
+   const tags=(j.batched?t("batched"):"")+(j.summary?t("withSum"):"")+(j.resumed?t("resumed"):"")+(j.reruns?t("rerun"):"");
+   const id=esc(j.id), btn=(tip,ic,on)=>"<button class=x title='"+tip+"' onclick=\\""+on+"\\">"+ic+"</button>";
+   const stop=(j.status=="running"||j.status=="queued")?btn(j.status=="running"?t("stopTip"):t("stopQTip"),"■","jobAct('"+id+"','stop')"):"";
+   const again=(j.status=="stopped"||j.status=="error")?btn(j.kind=="url"&&j.items_total>1?t("againFolder"):t("again"),"▶","jobAct('"+id+"','rerun')"):"";
+   const x=stop+again+(j.status=="running"?"":btn(j.status=="queued"?t("unqueue"):t("remove"),"✕","delJob('"+id+"')"));
+   return "<tr><td>"+name+info+(tags?" <span class=muted>"+tags+"</span>":"")+"<br>"+links+"</td><td class=st>"+st+"</td><td class=x>"+x+"</td></tr>"}).join("")||"<tr><td class=muted>"+t("empty")+"</td></tr>";
  }catch(e){console.error(e)}  // ошибка отрисовки — не «нет связи»
 }
+if($("uilang")){$("uilang").value=LANG;$("uilang").onchange=()=>setLang($("uilang").value)}
+applyLang();
 poll(); setInterval(poll,4000);
 </script></body></html>"""
 

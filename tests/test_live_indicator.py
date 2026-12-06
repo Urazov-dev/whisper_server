@@ -13,6 +13,8 @@ NODE = shutil.which("node")
 # Раннер: получает на stdin {"body": ..., "cases": [...]} и печатает JSON-результаты.
 RUNNER_JS = r"""
 const fs = require('fs');
+// страница по умолчанию английская; эти проверки — на русских подписях
+globalThis.localStorage = { getItem: (k) => (k === 'whisperLang' ? 'ru' : null), setItem() {} };
 const input = JSON.parse(fs.readFileSync(0, 'utf8'));
 
 function makeDom() {

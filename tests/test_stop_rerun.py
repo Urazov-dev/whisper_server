@@ -198,7 +198,7 @@ def worker(_ws_module, monkeypatch, tmp_path):
     monkeypatch.setattr(ws, "JOB_QUEUE", q)
     monkeypatch.setattr(ws, "STATE_FILE", str(tmp_path / "jobs_state.json"))
     monkeypatch.setattr(ws, "INBOX_DIR", str(tmp_path / "inbox"))
-    threading.Thread(target=ws.job_worker, daemon=True).start()
+    threading.Thread(target=ws.job_worker, args=(q,), daemon=True).start()  # навсегда на своей очереди
     return SimpleNamespace(queue=q, path=tmp_path / "jobs_state.json", inbox=tmp_path / "inbox")
 
 
@@ -1306,6 +1306,8 @@ NODE = shutil.which("node")
 
 SB_RUNNER = r"""
 const fs = require('fs');
+// страница по умолчанию английская; эти проверки — на русских подписях
+globalThis.localStorage = { getItem: (k) => (k === 'whisperLang' ? 'ru' : null), setItem() {} };
 const input = JSON.parse(fs.readFileSync(0, 'utf8'));
 function makeEl() {
   const el = { title: '', textContent: '', value: '', innerHTML: '', disabled: false, onclick: null, _cls: {} };
@@ -1388,8 +1390,8 @@ def test_page_stopall_posts_to_endpoint_with_hdr_then_polls(_ws_module):
     page = _ws_module.WEB_PAGE
     assert '$("stopall").onclick=async()=>{' in page
     assert 'fetch("/v1/jobs/stop-all",{method:"POST",headers:hdr()})' in page
-    assert 'alert("Ошибка "+r.status+": "+await r.text())' in page
-    assert 'alert("Ошибка сети")' in page
+    assert 'alert(t("err")+" "+r.status+": "+await r.text())' in page
+    assert 'alert(t("netErr"))' in page
 
 
 @pytest.fixture
