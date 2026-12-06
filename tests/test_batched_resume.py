@@ -1259,7 +1259,7 @@ function mk() {
   return el;
 }
 const $ = (id) => (els[id] || (els[id] = mk()));
-const store = Object.assign({}, input.storage || {});
+const store = Object.assign({ whisperLang: 'ru' }, input.storage || {});  // проверки на русских подписях
 const ls = {
   getItem: (k) => { if (input.failStorage) throw new Error('denied'); return k in store ? store[k] : null; },
   setItem: (k, v) => { if (input.failStorage) throw new Error('denied'); store[k] = String(v); },
@@ -1318,8 +1318,8 @@ needs_node = pytest.mark.skipif(NODE is None, reason="node не найден —
 def test_page_mode_select_has_two_options(_ws_module):
     page = _ws_module.WEB_PAGE
     assert '<select id="mode"' in page
-    assert '<option value="">пофайлово' in page
-    assert '<option value="batch">пакетно' in page
+    assert '<option value="" data-i18n="modeSeq">пофайлово' in page
+    assert '<option value="batch" data-i18n="modeBatch">пакетно' in page
 
 
 @needs_node
