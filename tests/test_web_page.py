@@ -22,12 +22,13 @@ def test_page_remove_button_calls_delete_endpoint(ws):
     assert "function delJob(id,running)" in page
     assert 'method:"DELETE"' in page
     assert '"/v1/jobs/"+id' in page
-    assert "onclick=\\\"delJob('\"+esc(j.id)+\"')\\\"" in page  # id передаётся в onclick
-    assert "Задача уже выполняется" in page  # running: кнопки нет, но alert есть
+    assert "delJob('\"+id+\"')" in page  # id (экранированный esc) передаётся в onclick
+    assert "const id=esc(j.id)" in page
+    assert "сначала остановите" in page  # running: кнопки ✕ нет, но alert есть
 
 
 def test_page_hides_button_for_running_jobs(ws):
-    assert 'j.status=="running"?""' in ws.WEB_PAGE
+    assert '(j.status=="running"?"":btn(' in ws.WEB_PAGE
 
 
 def test_page_has_dec_helper_using_decodeURI(ws):
