@@ -424,9 +424,16 @@ def render(fmt, segs, info, meta):
     raise ValueError(fmt)
 
 
-def _decode_segments(engine, audio, kwargs, progress, label):
+class JobStopped(Exception):
+    """Пользователь остановил задачу (POST /v1/jobs/{id}/stop) — не ошибка."""
+
+
+def _decode_segments(engine, audio, kwargs, progress, label, should_stop=None):
     """Запуск транскрипции и сбор сегментов с прогрессом. Старый faster-whisper без hotwords/
-    multilingual: параметр отбрасывается с предупреждением."""
+    multilingual: параметр отбрасывается с предупреждением. should_stop() проверяется после каждого
+    сегмента: True — JobStopped (генератор бросается, модель свободна)."""
+    if should_stop and should_stop():
+        raise JobStopped()
     while True:
         try:
             segments, info = engine.transcribe(audio, **kwargs)
@@ -442,6 +449,9 @@ def _decode_segments(engine, audio, kwargs, progress, label):
              f"batched x{kwargs['batch_size']}" if "batch_size" in kwargs else "sequential")
     segs, last_logged = [], 0
     for s in segments:
+        if should_stop and should_stop():
+            log.info("%s: stopped by user", label)
+            raise JobStopped()
         segs.append(s)
         if info.duration:
             pct = min(99, int(s.end / info.duration * 100))
@@ -460,10 +470,12 @@ def _is_oom(e):
 
 def transcribe_audio(audio, model_name, language=None, task="transcribe", prompt=None,
                      vad_filter=True, temperature=None, progress=None, label="", hotwords=None,
-                     batched=False):
+                     batched=False, should_stop=None):
     """batched=True — пакетный режим faster-whisper (BatchedInferencePipeline): запись режется по
     паузам (VAD) на куски до 30 с, на GPU идёт BATCH_SIZE кусков разом — в разы быстрее; куски
     распознаются независимо (без текста предыдущего). Не хватило видеопамяти — обычный режим."""
+    if should_stop and should_stop():  # остановили, пока скачивался звук: модель не загружать
+        raise JobStopped()
     slot = manager.acquire(model_name)
     try:
         with manager.infer_lock:
@@ -485,16 +497,17 @@ def transcribe_audio(audio, model_name, language=None, task="transcribe", prompt
                 # на кусок до 30 с и крупные блоки в SRT/VTT
                 bkw = dict(kwargs, vad_filter=True, batch_size=BATCH_SIZE, without_timestamps=False)
                 try:
-                    segs, info = _decode_segments(slot["batched"], audio, bkw, progress, label)
+                    segs, info = _decode_segments(slot["batched"], audio, bkw, progress, label,
+                                                  should_stop)
                 except Exception as e:
                     if not _is_oom(e):
                         raise
                     log.warning("%s: not enough VRAM for batch_size=%d (%s), retrying sequentially",
                                 label, BATCH_SIZE, str(e)[:200])
                     gc.collect()
-                    segs, info = _decode_segments(m, audio, kwargs, progress, label)
+                    segs, info = _decode_segments(m, audio, kwargs, progress, label, should_stop)
             else:
-                segs, info = _decode_segments(m, audio, kwargs, progress, label)
+                segs, info = _decode_segments(m, audio, kwargs, progress, label, should_stop)
             log.info("Done %s in %.1fs", label, time.time() - t0)
     finally:
         manager.release(slot)
@@ -514,13 +527,18 @@ def now_iso():
 
 # ---- очередь на диске (STATE_FILE): переживает перезапуск службы и отключение питания
 STATE_LOCK = threading.Lock()
-PERSIST_STATUSES = ("queued", "running", "done", "error")
+PERSIST_STATUSES = ("queued", "running", "done", "error", "stopped")
+
+
+def _stop_check(job):
+    """Функция для transcribe_audio: пользователь нажал «Остановить»."""
+    return lambda: bool(job.get("stop_requested"))
 
 
 def public(job):
     """Задача для ответа API: без служебного состояния возобновления."""
     job = dict(job)  # снимок: воркер может добавлять ключи прямо сейчас
-    return {k: v for k, v in job.items() if k not in ("resume", "planned_outputs")}
+    return {k: v for k, v in job.items() if k not in ("resume", "planned_outputs", "stop_requested")}
 
 
 def save_jobs():
@@ -566,6 +584,10 @@ def restore_jobs():
                 continue
             if j.get("status") not in PERSIST_STATUSES:
                 continue
+            if j["status"] == "running" and j.get("stop_requested"):  # остановка не успела завершиться
+                j.update(status="stopped", stage="", finished=now_iso())
+                j.pop("stop_requested", None)
+                j.pop("planned_outputs", None)
             if j["status"] in ("queued", "running"):
                 if j["status"] == "running":  # прервана на ходу: выключение, сбой, перезапуск
                     # resumed — всего (для списка), interrupts — подряд без продвижения (для MAX_RESUMES);
@@ -633,7 +655,7 @@ def run_local_job(job):
     segs, info = transcribe_audio(
         audio, job["model"], job["language"], job["task"], job["prompt"], job["vad_filter"],
         progress=lambda p: job.__setitem__("progress", p), label=f"job {job['id']} {src.name}",
-        hotwords=job["hotwords"], batched=job.get("batched", False),
+        hotwords=job["hotwords"], batched=job.get("batched", False), should_stop=_stop_check(job),
     )
     out_dir = Path(job["output_dir"])
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -662,21 +684,36 @@ def job_worker():
         job_id = JOB_QUEUE.get()
         with JOBS_LOCK:  # под замком: DELETE /v1/jobs не должен снять задачу, которую воркер уже взял
             job = JOBS.get(job_id)
-            if job is not None:
-                job["status"] = "running"
-        if job is None:  # снята из очереди
-            continue
+            # снята из очереди, остановлена в очереди или устаревшая запись (задачу уже перезапускали)
+            if job is None or job["status"] != "queued":
+                continue
+            job["status"] = "running"
+            job.pop("stop_requested", None)
         save_jobs()
+        stopped = False
         try:
             (run_url_job if job.get("kind") == "url" else run_local_job)(job)
+        except JobStopped:
+            stopped = True
+            with JOBS_LOCK:
+                job.update(status="stopped", stage="")
+            log.info("Job %s stopped by user at %s%%", job_id, job.get("progress"))
         except Exception as e:
             log.exception("Job %s failed", job_id)
-            job.update(status="error", error=str(e))
+            with JOBS_LOCK:
+                job.update(status="error", error=str(e))
         finally:
-            job["finished"] = now_iso()
-            job.pop("resume", None)  # состояние возобновления больше не нужно
-            job.pop("planned_outputs", None)
+            with JOBS_LOCK:  # «Запустить снова» мог уже поставить задачу в очередь — её поля не трогать
+                if job["status"] != "queued":
+                    job["finished"] = now_iso()
+                job.pop("stop_requested", None)
+                if job["status"] == "done":
+                    # у остановленной и упавшей состояние нужно: ▶ продолжит со следующего файла
+                    job.pop("resume", None)
+                job.pop("planned_outputs", None)
             save_jobs()
+            if stopped:  # остановка = сразу освободить видеопамять
+                manager.unload()
             ev = JOB_EVENTS.pop(job_id, None)
             if ev:
                 ev.set()
@@ -687,6 +724,7 @@ threading.Thread(target=job_worker, daemon=True).start()
 
 def prune_jobs():
     with JOBS_LOCK:
+        # остановленные не вычищаются: их ещё запустят снова
         finished = [j for j in JOBS.values() if j["status"] in ("done", "error")]
         for j in sorted(finished, key=lambda j: j["created"])[:max(0, len(JOBS) - MAX_JOBS_KEPT)]:
             JOBS.pop(j["id"], None)
@@ -831,6 +869,55 @@ def delete_job(job_id: str, authorization: str = Header(None)):
         ev.set()
     log.info("Job %s removed from the list (%s)", job_id, was)
     return {"ok": True, "removed": job_id, "was": was}
+
+
+@app.post("/v1/jobs/{job_id}/stop")
+def stop_job(job_id: str, authorization: str = Header(None)):
+    """Остановить задачу: в очереди — сразу, идущую — после текущего сегмента (обычно секунды),
+    затем модель выгружается из видеопамяти. Задачу можно запустить снова: POST /v1/jobs/{id}/rerun
+    (ссылка на папку продолжит со следующего непройденного файла, текущий файл — заново)."""
+    check_auth(authorization)
+    with JOBS_LOCK:
+        job = JOBS.get(job_id)
+        if not job:
+            raise HTTPException(404, "Job not found")
+        was = job["status"]
+        if was == "queued":
+            job.update(status="stopped", finished=now_iso(), stage="")
+        elif was == "running":
+            job["stop_requested"] = True
+            job["stage"] = "останавливаю…"
+        else:
+            raise HTTPException(409, f"Задача не идёт и не в очереди (статус {was})")
+    save_jobs()
+    if was == "queued":
+        ev = JOB_EVENTS.pop(job_id, None)
+        if ev:
+            ev.set()
+    log.info("Job %s: stop requested (%s)", job_id, was)
+    return {"ok": True, "id": job_id, "was": was}
+
+
+@app.post("/v1/jobs/{job_id}/rerun")
+def rerun_job(job_id: str, authorization: str = Header(None)):
+    """Снова поставить в очередь остановленную задачу или задачу с ошибкой (в конец очереди)."""
+    check_auth(authorization)
+    with JOBS_LOCK:
+        job = JOBS.get(job_id)
+        if not job:
+            raise HTTPException(404, "Job not found")
+        if job["status"] not in ("stopped", "error"):
+            raise HTTPException(409, f"Запустить снова можно только остановленную задачу или с ошибкой "
+                                     f"(статус {job['status']})")
+        job.update(status="queued", error=None, stage="", finished=None, interrupts=0,
+                   reruns=(job.get("reruns") or 0) + 1)
+        if job.get("kind") != "url":
+            job["progress"] = 0
+        job.pop("stop_requested", None)
+    JOB_QUEUE.put(job_id)
+    save_jobs()
+    log.info("Job %s re-queued by user", job_id)
+    return {"ok": True, "job": public(job)}
 
 
 @app.get("/v1/jobs")
@@ -1240,6 +1327,19 @@ def is_network_error(e):
     return bool(NETWORK_ERROR_RE.search(f"{type(e).__name__}: {e}"))
 
 
+def retry_pause(job, delay):
+    """Пауза перед повтором шагами по 1 с: «Остановить» не ждёт её конца."""
+    left = delay
+    while left > 0:
+        if job.get("stop_requested"):
+            raise JobStopped()
+        step = min(1.0, left)
+        time.sleep(step)
+        left -= step
+    if job.get("stop_requested"):
+        raise JobStopped()
+
+
 def with_retries(fn, job, what):
     """Обрыв связи: повторить fn() до URL_RETRIES раз с растущей паузой (30, 60, 90 с)."""
     for attempt in range(URL_RETRIES + 1):
@@ -1252,7 +1352,7 @@ def with_retries(fn, job, what):
             log.warning("job %s: %s failed (%s), retry %d/%d in %.0fs", job["id"], what,
                         str(e)[:200], attempt + 1, URL_RETRIES, delay)
             job["stage"] = (f"нет связи? повтор {attempt + 1}/{URL_RETRIES} через {delay:.0f} с: {what}")
-            time.sleep(delay)
+            retry_pause(job, delay)
 
 
 def _item_key(it):
@@ -1279,7 +1379,8 @@ def run_url_job(job):
             stems_map.pop(k, None)
     job.update(title=title or items[0].get("title") or items[0]["rel"], items_total=n,
                items_done=sum(_item_key(it) in done_keys for it in items), errors=[])
-    if job.get("output_dir") and job.get("resumed"):  # продолжение: та же папка результатов
+    # продолжение после перезапуска или после «Остановить» → «Запустить снова»: та же папка результатов
+    if job.get("output_dir") and (job.get("resumed") or job.get("reruns") or st):
         root = Path(job["output_dir"])
     else:
         day_dir = Path(INBOX_DIR) / datetime.now().strftime("%Y-%m-%d")
@@ -1297,10 +1398,13 @@ def run_url_job(job):
         used = {(u[0], u[1].lower()) for u in st.get("used", [])}
     total_dur, shares_acc = float(st.get("dur", 0.0)), dict(st.get("shares", {}))
     errors = []
+    should_stop = _stop_check(job)
     for i, it in enumerate(items):
         key = _item_key(it)
         if key in done_keys:
             continue
+        if should_stop():
+            raise JobStopped()
         rel_dir, stem = _split_rel(it["rel"])
         where = f"{i + 1}/{n} {it['rel']}" if multi else it["rel"]
         job.update(stage=f"скачиваю звук: {where}", progress=int(i * 100 / n))
@@ -1311,7 +1415,7 @@ def run_url_job(job):
                 audio, job["model"], job["language"], job["task"], job["prompt"], job["vad_filter"],
                 progress=lambda p, i=i: job.__setitem__("progress", int((i * 100 + p) / n)),
                 label=f"job {job['id']} {where}", hotwords=job["hotwords"],
-                batched=job.get("batched", False))
+                batched=job.get("batched", False), should_stop=should_stop)
             del audio
             out_dir = root / rel_dir if rel_dir else root
             out_dir.mkdir(parents=True, exist_ok=True)
@@ -1345,7 +1449,11 @@ def run_url_job(job):
                              "stems": dict(stems_map), "dur": total_dur,
                              "shares": dict(shares_acc)}
             save_jobs()
+        except JobStopped:
+            raise
         except Exception as e:
+            if should_stop():  # ошибка из-за остановки (оборванное скачивание) — не ошибка файла
+                raise JobStopped() from e
             if not multi:
                 raise
             log.exception("URL job %s: item failed: %s", job["id"], it["rel"])
@@ -1445,7 +1553,7 @@ WEB_PAGE = """<!DOCTYPE html>
  button{margin-top:12px;padding:10px 18px;border:0;border-radius:8px;background:#2563eb;color:#fff;font-size:15px}
  button:disabled{background:#94a3b8} .muted{color:#777;font-size:13px}
  table{width:100%;border-collapse:collapse;font-size:14px;table-layout:fixed} td{padding:6px 4px;border-top:1px solid #eee;vertical-align:top;overflow-wrap:anywhere}
- td.st{width:34%} td.x{width:28px;text-align:right} button.x{margin:0;padding:0 4px;background:none;color:#999;font-size:16px;line-height:1} button.x:hover{color:#b91c1c}
+ td.st{width:34%} td.x{width:28px;white-space:nowrap;text-align:right} button.x{margin:0;padding:0 4px;background:none;color:#999;font-size:16px;line-height:1} button.x:hover{color:#b91c1c}
  .bar{height:6px;background:#e5e7eb;border-radius:3px;overflow:hidden;margin-top:4px} .bar>i{display:block;height:100%;background:#2563eb}
  .err{color:#b91c1c} .ok{color:#15803d} a{margin-right:8px}
 </style></head><body>
@@ -1517,8 +1625,14 @@ function upload(fs){
 function esc(s){return String(s).replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]))}
 function dec(u){try{return decodeURI(u)}catch(e){return u}}  // %D0%97... -> читаемая кириллица
 async function delJob(id,running){
- if(running){alert("Задача уже выполняется — прервать её нельзя");return}
+ if(running){alert("Задача выполняется — сначала остановите её (■)");return}
  const r=await fetch("/v1/jobs/"+id,{method:"DELETE",headers:hdr()});
+ if(!r.ok&&r.status!=404)alert("Ошибка "+r.status+": "+await r.text());
+ poll();
+}
+// ■ остановить (модель выгружается из видеопамяти), ▶ запустить снова (ссылка с папкой — со следующего файла)
+async function jobAct(id,act){
+ const r=await fetch("/v1/jobs/"+id+"/"+act,{method:"POST",headers:hdr()});
  if(!r.ok&&r.status!=404)alert("Ошибка "+r.status+": "+await r.text());
  poll();
 }
@@ -1557,12 +1671,17 @@ async function poll(){
    const name=j.kind=="url"?(j.title?esc(j.title)+(j.items_total>1?" <span class=muted>("+j.items_total+" файлов)</span>":""):"")+"<br><span class=muted>"+esc(dec(j.path))+"</span>"
      :esc(j.path.split(/[\\\\/]/).pop());
    const errs=(j.errors||[]).length?" <span class=err title='"+esc(j.errors.join("\\n"))+"'>, ошибок: "+j.errors.length+" (список в zip)</span>":"";
+   const part=j.items_total>1?", готово файлов "+(j.items_done||0)+" из "+j.items_total:"";
    let st=j.status=="done"?"<span class=ok>готово</span>"+errs:j.status=="error"?"<span class=err>ошибка: "+esc(j.error)+"</span>":
+     j.status=="stopped"?"<span class=muted>остановлена на "+(j.progress||0)+"%"+part+"</span>":
      (j.status=="running"?"идёт "+j.progress+"%"+(j.stage?"<br><span class=muted>"+esc(j.stage)+"</span>":""):"в очереди")+"<div class=bar><i style='width:"+j.progress+"%'></i></div>";
    const links=j.status=="done"?j.outputs.map(o=>{const f=o.split(".").pop();return "<a href='/v1/jobs/"+j.id+"/result?fmt="+f+q+"'>"+f+"</a>"}).join(""):"";
    const info=j.status=="done"?" <span class=muted>"+esc(j.language||"")+", "+Math.round((j.duration||0)/60)+" мин</span>":"";
-   const tags=(j.batched?" · пакетно":"")+(j.resumed?" · продолжена после перезапуска":"");
-   const x=j.status=="running"?"":"<button class=x title='"+(j.status=="queued"?"Снять из очереди":"Убрать из списка (файлы результатов остаются)")+"' onclick=\\"delJob('"+esc(j.id)+"')\\">✕</button>";
+   const tags=(j.batched?" · пакетно":"")+(j.resumed?" · продолжена после перезапуска":"")+(j.reruns?" · запущена снова":"");
+   const id=esc(j.id), btn=(t,ic,on)=>"<button class=x title='"+t+"' onclick=\\""+on+"\\">"+ic+"</button>";
+   const stop=(j.status=="running"||j.status=="queued")?btn(j.status=="running"?"Остановить и выгрузить модель из видеопамяти (потом можно запустить снова)":"Остановить (не запускать, пока не нажмёте ▶)","■","jobAct('"+id+"','stop')"):"";
+   const again=(j.status=="stopped"||j.status=="error")?btn(j.kind=="url"&&j.items_total>1?"Запустить снова: продолжит со следующего непройденного файла":"Запустить снова","▶","jobAct('"+id+"','rerun')"):"";
+   const x=stop+again+(j.status=="running"?"":btn(j.status=="queued"?"Снять из очереди":"Убрать из списка (файлы результатов остаются)","✕","delJob('"+id+"')"));
    return "<tr><td>"+name+info+(tags?" <span class=muted>"+tags+"</span>":"")+"<br>"+links+"</td><td class=st>"+st+"</td><td class=x>"+x+"</td></tr>"}).join("")||"<tr><td class=muted>пока пусто</td></tr>";
  }catch(e){console.error(e)}  // ошибка отрисовки — не «нет связи»
 }

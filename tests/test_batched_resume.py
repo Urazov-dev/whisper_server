@@ -943,7 +943,7 @@ def web(state, _ws_module, monkeypatch):
         return AUDIO
 
     def transcribe(audio, model_name, language=None, task="transcribe", prompt=None, vad_filter=True,
-                   temperature=None, progress=None, label="", hotwords=None, batched=False):
+                   temperature=None, progress=None, label="", hotwords=None, batched=False, should_stop=None):
         rel = next(i["rel"] for i in w.items if label.endswith(i["rel"]))
         if w.crash_on == rel:
             w.crash_on = None
@@ -964,6 +964,7 @@ def web(state, _ws_module, monkeypatch):
     monkeypatch.setattr(ws, "transcribe_audio", transcribe)
     monkeypatch.setattr(ws, "URL_RETRY_DELAY", 30.0)
     monkeypatch.setattr(ws, "time", TimeProxy(sleeps))
+    monkeypatch.setattr(ws, "retry_pause", lambda job, d: sleeps.append(d))  # пауза целиком, без шагов
     w.sleeps = sleeps
     return w
 
