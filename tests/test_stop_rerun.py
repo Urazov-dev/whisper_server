@@ -5,8 +5,11 @@
 недоступен — запросы идут напрямую в ASGI-приложение (хелпер asgi_call, как в test_batched_resume.py).
 Воркер очереди — отдельный поток на собственной очереди (глобальная очередь и воркер не трогаем)."""
 import asyncio
+import copy
 import json
 import queue
+import shutil
+import subprocess
 import threading
 import time
 import zipfile
@@ -949,3 +952,490 @@ def test_page_wires_stop_and_rerun_endpoints(_ws_module):
     assert '"/v1/jobs/"+id+"/"+act' in page
     assert "jobAct('\"+id+\"','stop')" in page
     assert "jobAct('\"+id+\"','rerun')" in page
+
+
+# ================================================================ 8. «Остановить все» (stop-all)
+
+STOP_ALL = "/v1/jobs/stop-all"
+
+
+class CountMgr(MgrFake):
+    """MgrFake с учётом загрузок (acquire) и вызовов unload; unload возвращает список выгруженных."""
+
+    def __init__(self, model=None, unload_result=("large-v3",)):
+        super().__init__(model)
+        self.acquired = []
+        self._unload_result = list(unload_result)
+
+    def acquire(self, name):
+        self.acquired.append(name)
+        return super().acquire(name)
+
+    def unload(self, *a, **kw):
+        self.unloads += 1
+        return list(self._unload_result)
+
+
+def _use_mgr(monkeypatch, ws, model=None, unload_result=("large-v3",)):
+    m = CountMgr(model, unload_result)
+    monkeypatch.setattr(ws, "manager", m)
+    return m
+
+
+def _call(ws, method, path, json_body=None, authorization=None):
+    """Запрос в ASGI-приложение без сервера; можно передать заголовок Authorization."""
+    body = json.dumps(json_body).encode("utf-8") if json_body is not None else b""
+    headers = [(b"host", b"testserver"), (b"content-length", str(len(body)).encode())]
+    if json_body is not None:
+        headers.append((b"content-type", b"application/json"))
+    if authorization is not None:
+        headers.append((b"authorization", authorization.encode("latin-1")))
+    scope = {"type": "http", "asgi": {"version": "3.0"}, "http_version": "1.1", "method": method,
+             "scheme": "http", "path": path, "raw_path": path.encode(), "root_path": "",
+             "query_string": b"", "headers": headers, "client": ("127.0.0.1", 5555),
+             "server": ("testserver", 80)}
+    pending = [{"type": "http.request", "body": body, "more_body": False}]
+
+    async def receive():
+        if pending:
+            return pending.pop(0)
+        return {"type": "http.disconnect"}
+
+    resp = {"status": None, "body": b""}
+
+    async def send(msg):
+        if msg["type"] == "http.response.start":
+            resp["status"] = msg["status"]
+        elif msg["type"] == "http.response.body":
+            resp["body"] += msg.get("body", b"")
+
+    asyncio.run(ws.app(scope, receive, send))
+    try:
+        resp["json"] = json.loads(resp["body"].decode("utf-8"))
+    except (ValueError, UnicodeDecodeError):
+        resp["json"] = None
+    return resp
+
+
+def stop_all(ws, authorization=None):
+    return _call(ws, "POST", STOP_ALL, authorization=authorization)
+
+
+def gate_engine(n=5):
+    """CountingEngine: на сегменте 1 сообщает reached и ждёт gate — задача «идёт», пока тест не отпустит."""
+    reached, gate = threading.Event(), threading.Event()
+
+    def on_yield(i):
+        if i == 1:
+            reached.set()
+            gate.wait(5)
+
+    return CountingEngine(n=n, on_yield=on_yield), reached, gate
+
+
+def _local(tmp, jid, status="queued", **kw):
+    return job_dict(jid, path=str(tmp / f"{jid}.mp3"), output_dir=str(tmp / "out" / jid),
+                    status=status, **kw)
+
+
+def _sentinel_runner(monkeypatch, ws):
+    """Маркер конца очереди: задача 'sentinel' сразу done; остальные — настоящий run_local_job."""
+    def run(job):
+        if job["id"] == "sentinel":
+            job.update(status="done", progress=100)
+            return
+        ORIG_RUN_LOCAL(job)
+
+    monkeypatch.setattr(ws, "run_local_job", run)
+
+
+# ---------------- пустая очередь, только очередь, без повторной загрузки
+
+def test_stop_all_empty_returns_ok_with_empty_lists(state, _ws_module, monkeypatch):
+    m = _use_mgr(monkeypatch, _ws_module, unload_result=[])
+    r = stop_all(_ws_module)
+    assert r["status"] == 200
+    assert r["json"] == {"ok": True, "stopped": [], "stopping": [], "unloaded": []}
+    assert m.unloads == 1 and m.acquired == []  # ничего не шло: выгрузка сразу
+
+
+def test_stop_all_only_queued_stops_each_and_unloads_immediately(state, _ws_module, monkeypatch):
+    ws = _ws_module
+    m = _use_mgr(monkeypatch, ws)
+    for jid in ("q1", "q2", "q3"):
+        ws.JOBS[jid] = job_dict(jid, status="queued")
+    r = stop_all(ws)
+    assert r["status"] == 200
+    assert sorted(r["json"]["stopped"]) == ["q1", "q2", "q3"]
+    assert r["json"]["stopping"] == [] and r["json"]["unloaded"] == ["large-v3"]
+    assert m.unloads == 1 and m.acquired == []
+    for jid in ("q1", "q2", "q3"):
+        j = ws.JOBS[jid]
+        assert j["status"] == "stopped" and j["stage"] == "" and j["finished"]
+        assert "stop_requested" not in j
+
+
+def test_stop_all_running_and_queued_queued_never_start(worker, _ws_module, monkeypatch, tmp_path, wait_for):
+    ws = _ws_module
+    eng, reached, gate = gate_engine()
+    m = _use_mgr(monkeypatch, ws, model=eng)
+    monkeypatch.setattr(ws, "load_audio", lambda p: AUDIO)
+    _sentinel_runner(monkeypatch, ws)
+    ws.JOBS["run1"] = _local(tmp_path, "run1")
+    for jid in ("q1", "q2", "q3"):
+        ws.JOBS[jid] = _local(tmp_path, jid)
+    for jid in ("run1", "q1", "q2", "q3"):
+        worker.queue.put(jid)
+    assert reached.wait(5)
+
+    r = stop_all(ws)
+    assert r["status"] == 200
+    assert r["json"]["stopping"] == ["run1"] and sorted(r["json"]["stopped"]) == ["q1", "q2", "q3"]
+    assert r["json"]["unloaded"] == []  # идущая выгрузит модель сама, когда остановится
+    assert m.unloads == 0  # до остановки идущей модель не трогаем
+    # маркер кладём ПОСЛЕ stop-all: он должен запуститься, а мёртвые записи q1..q3 — нет
+    ws.JOBS["sentinel"] = job_dict("sentinel", status="queued")
+    worker.queue.put("sentinel")
+    gate.set()
+    _wait_status(wait_for, ws, "run1", "stopped")
+    _wait_status(wait_for, ws, "sentinel", "done")  # очередь дошла до конца: все «мёртвые» записи прочитаны
+
+    for jid in ("q1", "q2", "q3"):
+        assert ws.JOBS[jid]["status"] == "stopped" and ws.JOBS[jid]["started"] is None
+    assert m.acquired == ["large-v3"] and len(eng.calls) == 1  # модель грузилась один раз — для run1
+    assert m.unloads == 1  # ровно одна выгрузка — от воркера после остановки
+    assert "stop_requested" not in ws.JOBS["run1"]
+
+
+def test_stop_all_running_twice_is_idempotent_and_unloads_once(worker, _ws_module, monkeypatch, tmp_path,
+                                                               wait_for):
+    ws = _ws_module
+    eng, reached, gate = gate_engine()
+    m = _use_mgr(monkeypatch, ws, model=eng)
+    monkeypatch.setattr(ws, "load_audio", lambda p: AUDIO)
+    ws.JOBS["run1"] = _local(tmp_path, "run1")
+    worker.queue.put("run1")
+    assert reached.wait(5)
+    for _ in range(2):
+        r = stop_all(ws)
+        assert r["status"] == 200
+        assert r["json"]["stopping"] == ["run1"] and r["json"]["stopped"] == []
+        assert r["json"]["unloaded"] == []
+    assert m.unloads == 0
+    gate.set()
+    _wait_status(wait_for, ws, "run1", "stopped")
+    wait_for(lambda: m.unloads == 1, msg="воркер выгрузил модель")
+    assert m.unloads == 1
+
+
+def test_stop_all_done_error_stopped_jobs_untouched(state, _ws_module, monkeypatch):
+    ws = _ws_module
+    _use_mgr(monkeypatch, ws)
+    ws.JOBS["d"] = job_dict("d", status="done", progress=100, finished="2026-12-01T11:00:00",
+                            outputs=["C:\\out\\d.md"])
+    ws.JOBS["e"] = job_dict("e", status="error", error="boom", finished="2026-12-01T11:05:00")
+    ws.JOBS["s"] = job_dict("s", status="stopped", progress=30, finished="2026-12-01T11:10:00")
+    ws.JOBS["q"] = job_dict("q", status="queued")
+    before = {k: copy.deepcopy(ws.JOBS[k]) for k in ("d", "e", "s")}
+    r = stop_all(ws)
+    assert r["json"]["stopped"] == ["q"] and r["json"]["stopping"] == []
+    for k, snap in before.items():
+        assert ws.JOBS[k] == snap
+
+
+def test_stop_all_is_saved_to_state_file(state, _ws_module, monkeypatch):
+    ws = _ws_module
+    _use_mgr(monkeypatch, ws)
+    ws.JOBS["q1"] = job_dict("q1", status="queued")
+    ws.JOBS["d1"] = job_dict("d1", status="done", finished="2026-12-01T11:00:00")
+    assert stop_all(ws)["status"] == 200
+    saved = {j["id"]: j for j in read_state(state.path)["jobs"]}
+    assert saved["q1"]["status"] == "stopped" and saved["q1"]["finished"]
+    assert saved["d1"]["status"] == "done"
+
+
+def test_stop_all_running_then_restart_restores_stopped_and_queues_nothing(state, _ws_module, monkeypatch):
+    ws = _ws_module
+    _use_mgr(monkeypatch, ws)
+    ws.JOBS["r1"] = job_dict("r1", status="running", progress=40, started="2026-12-01T10:30:00")
+    ws.JOBS["q1"] = job_dict("q1", status="queued")
+    r = stop_all(ws)
+    assert r["json"]["stopping"] == ["r1"] and r["json"]["stopped"] == ["q1"]
+    saved = {j["id"]: j for j in read_state(state.path)["jobs"]}
+    assert saved["r1"]["status"] == "running" and saved["r1"]["stop_requested"] is True
+    assert saved["q1"]["status"] == "stopped"
+    # перезапуск до того, как идущая успела остановиться: её не возобновлять, очередь пуста
+    with ws.JOBS_LOCK:
+        ws.JOBS.clear()
+    assert ws.restore_jobs() == 0
+    assert ws.JOBS["r1"]["status"] == "stopped" and ws.JOBS["q1"]["status"] == "stopped"
+    assert state.queue.empty()
+
+
+def test_stop_all_requires_api_key_when_set(state, _ws_module, monkeypatch):
+    ws = _ws_module
+    m = _use_mgr(monkeypatch, ws)
+    monkeypatch.setattr(ws, "API_KEY", "secret")
+    ws.JOBS["q1"] = job_dict("q1", status="queued")
+    assert stop_all(ws)["status"] == 401
+    assert stop_all(ws, authorization="Bearer wrong")["status"] == 401
+    assert stop_all(ws, authorization="secret")["status"] == 401  # без слова Bearer
+    assert ws.JOBS["q1"]["status"] == "queued" and m.unloads == 0  # отказ не меняет очередь и модель
+    r = stop_all(ws, authorization="Bearer secret")
+    assert r["status"] == 200 and r["json"]["stopped"] == ["q1"] and m.unloads == 1
+
+
+def test_stop_all_job_added_after_is_not_stopped(state, _ws_module, monkeypatch, tmp_path):
+    ws = _ws_module
+    _use_mgr(monkeypatch, ws)
+    assert stop_all(ws)["json"]["stopped"] == []
+    f = tmp_path / "late.mp3"
+    f.write_bytes(b"x")
+    r = _call(ws, "POST", "/v1/local/transcribe", json_body={"path": str(f)})
+    assert r["status"] == 200
+    assert r["json"]["jobs"][0]["status"] == "queued"
+
+
+def test_stop_all_running_then_rerun_completes(worker, _ws_module, monkeypatch, tmp_path, wait_for):
+    """После «Остановить все» и очередь, и идущая задача запускаются снова («Запустить снова»)."""
+    ws = _ws_module
+    eng, reached, gate = gate_engine(n=5)
+    m = _use_mgr(monkeypatch, ws, model=eng)
+    monkeypatch.setattr(ws, "load_audio", lambda p: AUDIO)
+    ws.JOBS["run1"] = _local(tmp_path, "run1")
+    ws.JOBS["q1"] = _local(tmp_path, "q1")
+    worker.queue.put("run1")
+    worker.queue.put("q1")
+    assert reached.wait(5)
+    assert stop_all(ws)["json"]["stopped"] == ["q1"]
+    gate.set()
+    _wait_status(wait_for, ws, "run1", "stopped")
+    assert rerun(ws, "q1")["status"] == 200
+    _wait_status(wait_for, ws, "q1", "done")
+    assert rerun(ws, "run1")["status"] == 200
+    _wait_status(wait_for, ws, "run1", "done")
+    assert ws.JOBS["run1"]["outputs"] and ws.JOBS["q1"]["outputs"]
+    assert len(m.acquired) == 3  # run1, q1, run1 снова
+    assert m.unloads == 1  # выгрузка только после первой остановки
+
+
+def test_stop_all_releases_wait_true_clients_queued_and_running(worker, _ws_module, monkeypatch, tmp_path,
+                                                                wait_for):
+    ws = _ws_module
+    eng, reached, gate = gate_engine()
+    _use_mgr(monkeypatch, ws, model=eng)
+    monkeypatch.setattr(ws, "load_audio", lambda p: AUDIO)
+    (tmp_path / "run1.mp3").write_bytes(b"x")
+    (tmp_path / "q1.mp3").write_bytes(b"x")
+    results = {}
+
+    def call(name, f):
+        results[name] = _call(ws, "POST", "/v1/local/transcribe", json_body={"path": str(f), "wait": True})
+
+    t_run = threading.Thread(target=call, args=("run", tmp_path / "run1.mp3"), daemon=True)
+    t_run.start()
+    wait_for(lambda: any(j["path"].endswith("run1.mp3") for j in ws.JOBS.values()), msg="run1 в очереди")
+    assert reached.wait(5)  # run1 уже идёт
+    t_q = threading.Thread(target=call, args=("queued", tmp_path / "q1.mp3"), daemon=True)
+    t_q.start()
+    wait_for(lambda: any(j["path"].endswith("q1.mp3") for j in ws.JOBS.values()), msg="q1 в очереди")
+    run_id = next(j["id"] for j in ws.JOBS.values() if j["path"].endswith("run1.mp3"))
+    q_id = next(j["id"] for j in ws.JOBS.values() if j["path"].endswith("q1.mp3"))
+
+    r = stop_all(ws)
+    assert r["json"]["stopped"] == [q_id] and r["json"]["stopping"] == [run_id]
+    t_q.join(5)
+    assert not t_q.is_alive(), "клиент с wait=true для задачи в очереди не отпущен"
+    assert results["queued"]["json"]["jobs"][0]["status"] == "stopped"
+    assert t_run.is_alive()  # идущая ещё останавливается — её клиент ждёт
+    gate.set()
+    t_run.join(5)
+    assert not t_run.is_alive(), "клиент с wait=true для идущей задачи не отпущен"
+    assert results["run"]["json"]["jobs"][0]["status"] == "stopped"
+
+
+def test_stop_all_concurrent_calls_stop_each_queued_job_once(state, _ws_module, monkeypatch):
+    ws = _ws_module
+    _use_mgr(monkeypatch, ws)
+    ids = [f"c{i}" for i in range(8)]
+    for jid in ids:
+        ws.JOBS[jid] = job_dict(jid, status="queued")
+    results = _hammer(6, lambda: stop_all(ws))
+    assert all(r["status"] == 200 for r in results)
+    stopped = [jid for r in results for jid in r["json"]["stopped"]]
+    assert sorted(stopped) == sorted(ids)  # ни одна задача не потеряна и не учтена дважды
+    assert all(ws.JOBS[j]["status"] == "stopped" for j in ids)
+
+
+# ---------------- BUG: модель не выгружается, если идущая задача успела дойти до конца
+
+def test_stop_all_on_last_segment_still_unloads_model(worker, _ws_module, monkeypatch, tmp_path, wait_for):
+    ws = _ws_module
+    reached, gate = threading.Event(), threading.Event()
+
+    def on_yield(i):
+        if i == 4:  # последний из пяти сегментов
+            reached.set()
+            gate.wait(5)
+
+    eng = CountingEngine(n=5, on_yield=on_yield)
+    m = _use_mgr(monkeypatch, ws, model=eng)
+    monkeypatch.setattr(ws, "load_audio", lambda p: AUDIO)
+    _sentinel_runner(monkeypatch, ws)
+    ws.JOBS["last"] = _local(tmp_path, "last")
+    worker.queue.put("last")
+    assert reached.wait(5)
+    assert stop_all(ws)["json"]["stopping"] == ["last"]
+    ws.JOBS["sentinel"] = job_dict("sentinel", status="queued")
+    worker.queue.put("sentinel")
+    gate.set()
+    _wait_status(wait_for, ws, "sentinel", "done")
+    assert ws.JOBS["last"]["status"] == "done"  # задача дошла до конца
+    assert m.unloads == 1  # ожидаемо: остановку запросили, модель должна уйти
+
+
+# ---------------- авторизация, конкуренция, страница
+
+def _node_body(ws):
+    s = ws.WEB_PAGE
+    script = s[s.index("<script>") + len("<script>"): s.index("</script>")]
+    return script[: script.index("poll(); setInterval(poll,4000);")]
+
+
+NODE = shutil.which("node")
+
+SB_RUNNER = r"""
+const fs = require('fs');
+const input = JSON.parse(fs.readFileSync(0, 'utf8'));
+function makeEl() {
+  const el = { title: '', textContent: '', value: '', innerHTML: '', disabled: false, onclick: null, _cls: {} };
+  el.classList = {
+    toggle(n, f) { const v = f === undefined ? !el._cls[n] : !!f; el._cls[n] = v; return v; },
+    contains(n) { return !!el._cls[n]; }, add(n) { el._cls[n] = true; }, remove(n) { el._cls[n] = false; },
+  };
+  return el;
+}
+function makeEnv(mode) {
+  const els = {};
+  const $ = (id) => (els[id] || (els[id] = makeEl()));
+  const document = { title: 'Whisper', getElementById: $, querySelector: () => makeEl(),
+                     createElement: () => makeEl(), addEventListener() {} };
+  const calls = [], alerts = [];
+  const fetch = async (url, opts = {}) => {
+    calls.push({ url, method: opts.method || 'GET', headers: opts.headers || {} });
+    if (url === '/v1/jobs') {
+      if (mode.poll === 'throw') throw new Error('network down');
+      return { ok: true, status: 200, json: async () => mode.jobs || [], text: async () => '' };
+    }
+    if (mode.stop === 'throw') throw new Error('network down');
+    if (mode.stop === 'ok') return { ok: true, status: 200, json: async () => ({ ok: true }), text: async () => '' };
+    return { ok: false, status: 401, json: async () => ({}), text: async () => 'Invalid API key' };
+  };
+  const alert = (m) => alerts.push(m);
+  return { els, $, document, fetch, calls, alerts, alert };
+}
+function build(env) {
+  return new Function('document', 'fetch', 'setInterval', 'alert', input.body + '\nreturn { live, poll, $ };')(
+    env.document, env.fetch, () => 0, env.alert);
+}
+const out = { live: [], click: [] };
+(async () => {
+  for (const c of input.live) {
+    const env = makeEnv({});
+    const api = build(env);
+    const seq = [];
+    for (const jobs of c.sequence) { api.live(jobs); seq.push(api.$('stopall').disabled); }
+    out.live.push(seq);
+  }
+  for (const c of input.click) {
+    const env = makeEnv(c.mode);
+    const api = build(env);
+    api.$('key').value = c.key || '';
+    const p = api.$('stopall').onclick();
+    const sync = api.$('stopall').disabled;
+    await p;
+    await new Promise((r) => setTimeout(r, 20));  // poll() не ждётся в onclick — дать ему завершиться
+    out.click.push({ sync, calls: env.calls, alerts: env.alerts, after: api.$('stopall').disabled });
+  }
+  process.stdout.write(JSON.stringify(out));
+})();
+"""
+
+
+def _sb_run(payload):
+    res = subprocess.run([NODE, "-e", SB_RUNNER], input=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
+                         capture_output=True, timeout=60)
+    assert res.returncode == 0, res.stderr.decode("utf-8", "replace")
+    return json.loads(res.stdout.decode("utf-8"))
+
+
+def _pj(status, **kw):
+    base = {"kind": "local", "status": status, "progress": 10, "stage": "", "path": "C:\\media\\a.mp3",
+            "items_total": None, "items_done": 0, "errors": [], "title": None}
+    base.update(kw)
+    return base
+
+
+def test_page_has_stopall_button_next_to_go(_ws_module):
+    page = _ws_module.WEB_PAGE
+    assert '<button id="stopall" class="stopall" disabled' in page
+    assert "■ Остановить все" in page
+    assert page.index('id="go"') < page.index('id="stopall"') < page.index('id="up"')
+    assert "button.stopall{" in page
+
+
+def test_page_stopall_posts_to_endpoint_with_hdr_then_polls(_ws_module):
+    page = _ws_module.WEB_PAGE
+    assert '$("stopall").onclick=async()=>{' in page
+    assert 'fetch("/v1/jobs/stop-all",{method:"POST",headers:hdr()})' in page
+    assert 'alert("Ошибка "+r.status+": "+await r.text())' in page
+    assert 'alert("Ошибка сети")' in page
+
+
+@pytest.fixture
+def node_required():
+    if not NODE:
+        pytest.skip("node не найден: JS-проверки кнопки пропущены")
+
+
+@pytest.mark.usefixtures("node_required")
+def test_live_toggles_stopall_button(_ws_module):
+    seqs = [
+        [[], [_pj("running")], [], [_pj("queued"), _pj("queued")], [_pj("done"), _pj("error"), _pj("stopped")],
+         [_pj("running"), _pj("queued")], [_pj("removed")]],
+        [[_pj("queued")], [_pj("running", stage="останавливаю…")]],
+    ]
+    res = _sb_run({"body": _node_body(_ws_module), "live": [{"sequence": s} for s in seqs], "click": []})
+    assert res["live"] == [[True, False, True, False, True, False, True],
+                           [False, False]]
+
+
+@pytest.mark.usefixtures("node_required")
+def test_stopall_click_disables_posts_and_repolls(_ws_module):
+    body = _node_body(_ws_module)
+    cases = [
+        {"mode": {"stop": "ok", "poll": "ok", "jobs": []}, "key": ""},
+        {"mode": {"stop": "ok", "poll": "ok", "jobs": [_pj("running", stage="останавливаю…")]}, "key": "abc"},
+        {"mode": {"stop": "401", "poll": "ok", "jobs": [_pj("queued")]}, "key": ""},
+        {"mode": {"stop": "throw", "poll": "throw"}, "key": ""},
+    ]
+    res = _sb_run({"body": body, "live": [], "click": cases})["click"]
+    ok, with_key, unauth, net = res
+    # сразу после нажатия кнопка заблокирована, POST уходит на stop-all с заголовками hdr()
+    assert ok["sync"] is True
+    assert ok["calls"][0] == {"url": "/v1/jobs/stop-all", "method": "POST", "headers": {}}
+    assert ok["calls"][1]["url"] == "/v1/jobs"  # затем poll
+    assert ok["alerts"] == [] and ok["after"] is True  # нет задач — кнопка остаётся выключенной
+    assert with_key["calls"][0]["headers"] == {"Authorization": "Bearer abc"}
+    assert with_key["calls"][1]["headers"] == {"Authorization": "Bearer abc"}
+    assert with_key["after"] is False  # задача ещё «останавливается» — кнопка снова доступна
+    assert unauth["alerts"] == ["Ошибка 401: Invalid API key"]
+    assert unauth["after"] is False  # poll увидел очередь
+    assert net["alerts"] == ["Ошибка сети"]
+
+
+@pytest.mark.usefixtures("node_required")
+def test_stopall_whitespace_key_sends_no_auth_header(_ws_module):
+    cases = [{"mode": {"stop": "ok", "poll": "ok", "jobs": []}, "key": "  "}]
+    res = _sb_run({"body": _node_body(_ws_module), "live": [], "click": cases})["click"][0]
+    assert res["calls"][0]["headers"] == {}  # пробелы в поле ключа — то же, что пусто
