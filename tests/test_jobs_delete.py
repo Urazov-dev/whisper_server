@@ -51,8 +51,8 @@ def test_route_registered_for_delete_and_get(ws):
 def test_delete_done_job_removes_it(ws, gate, wait_for):
     job, _ = enqueue(ws, "ok.mp3")
     wait_for(lambda: status_of(ws, job["id"]) == "done", msg="job done")
-    res = ws.delete_job(job["id"], None)
-    assert res == {"ok": True, "removed": job["id"], "was": "done"}
+    res = ws.delete_job(job["id"], authorization=None)
+    assert res == {"ok": True, "removed": job["id"], "was": "done", "deleted": 0}
     assert job["id"] not in ws.JOBS
     with pytest.raises(Exception) as e:
         ws.get_job(job["id"], None)
@@ -63,7 +63,7 @@ def test_delete_done_job_removes_it(ws, gate, wait_for):
 def test_delete_error_job(ws, gate, wait_for):
     job, _ = enqueue(ws, "boom.mp3")
     wait_for(lambda: status_of(ws, job["id"]) == "error", msg="job error")
-    assert ws.delete_job(job["id"], None)["was"] == "error"
+    assert ws.delete_job(job["id"], authorization=None)["was"] == "error"
     assert job["id"] not in ws.JOBS
 
 
@@ -74,7 +74,7 @@ def test_delete_queued_job_sets_event_and_never_runs(ws, gate, wait_for):
     assert status_of(ws, queued["id"]) == "queued"
     assert not ev.is_set()
 
-    res = ws.delete_job(queued["id"], None)
+    res = ws.delete_job(queued["id"], authorization=None)
     assert res["was"] == "queued"
     assert ev.is_set(), "threading.Event of a removed job must be set so waiters return"
     assert queued["id"] not in ws.JOB_EVENTS
@@ -87,31 +87,31 @@ def test_delete_queued_job_sets_event_and_never_runs(ws, gate, wait_for):
     assert blocker["id"] in gate.calls and after["id"] in gate.calls
 
 
-def test_delete_running_job_gives_409_and_keeps_it(ws, gate, wait_for):
+def test_delete_running_job_is_pending_then_removed_after_run(ws, gate, wait_for):
+    """Идущую задачу не отказываемся удалять: она останавливается и снимается после остановки."""
     job, _ = enqueue(ws, "block-run.mp3")
     wait_for(lambda: status_of(ws, job["id"]) == "running", msg="job running")
-    with pytest.raises(Exception) as e:
-        ws.delete_job(job["id"], None)
-    assert e.value.status_code == 409
-    assert job["id"] in ws.JOBS and ws.JOBS[job["id"]]["status"] == "running"
+    res = ws.delete_job(job["id"], authorization=None)
+    assert res == {"ok": True, "removed": job["id"], "was": "running", "pending": True}
+    assert job["id"] in ws.JOBS and ws.JOBS[job["id"]]["stop_requested"] is True
 
     gate.release.set()
-    wait_for(lambda: status_of(ws, job["id"]) == "done", msg="job done after release")
-    assert ws.delete_job(job["id"], None)["was"] == "done"
+    wait_for(lambda: job["id"] not in ws.JOBS, msg="job removed after run")
+    assert job["status"] == "removed"
 
 
 def test_delete_unknown_job_404(ws):
     with pytest.raises(Exception) as e:
-        ws.delete_job("nosuchid", None)
+        ws.delete_job("nosuchid", authorization=None)
     assert e.value.status_code == 404
 
 
 def test_second_delete_of_same_job_404(ws, gate, wait_for):
     job, _ = enqueue(ws, "twice.mp3")
     wait_for(lambda: status_of(ws, job["id"]) == "done", msg="job done")
-    assert ws.delete_job(job["id"], None)["ok"] is True
+    assert ws.delete_job(job["id"], authorization=None)["ok"] is True
     with pytest.raises(Exception) as e:
-        ws.delete_job(job["id"], None)
+        ws.delete_job(job["id"], authorization=None)
     assert e.value.status_code == 404
 
 
@@ -119,7 +119,7 @@ def test_delete_one_job_leaves_others(ws, gate, wait_for):
     a, _ = enqueue(ws, "a.mp3")
     b, _ = enqueue(ws, "b.mp3")
     wait_for(lambda: status_of(ws, a["id"]) == "done" and status_of(ws, b["id"]) == "done", msg="both done")
-    ws.delete_job(a["id"], None)
+    ws.delete_job(a["id"], authorization=None)
     assert a["id"] not in ws.JOBS and b["id"] in ws.JOBS
 
 
@@ -129,7 +129,7 @@ def test_delete_keeps_result_files_on_disk(ws, gate, wait_for, tmp_path):
     job, _ = enqueue(ws, "keep.mp3")
     wait_for(lambda: status_of(ws, job["id"]) == "done", msg="job done")
     ws.JOBS[job["id"]]["outputs"] = [str(out)]
-    ws.delete_job(job["id"], None)
+    ws.delete_job(job["id"], authorization=None)
     assert out.read_text(encoding="utf-8") == "текст"
 
 
@@ -143,7 +143,7 @@ def test_concurrent_deletes_of_queued_job_only_one_wins(ws, gate):
     def worker():
         barrier.wait()
         try:
-            results.append(("ok", ws.delete_job(queued["id"], None)))
+            results.append(("ok", ws.delete_job(queued["id"], authorization=None)))
         except Exception as e:  # HTTPException
             results.append(("err", getattr(e, "status_code", None)))
 
@@ -162,34 +162,34 @@ def test_api_key_required_when_set(ws, gate, monkeypatch):
     monkeypatch.setattr(ws, "API_KEY", "secret")
     job, _ = enqueue(ws, "auth.mp3")
     with pytest.raises(Exception) as e:
-        ws.delete_job(job["id"], None)
+        ws.delete_job(job["id"], authorization=None)
     assert e.value.status_code == 401
     assert job["id"] in ws.JOBS
 
     with pytest.raises(Exception) as e:
-        ws.delete_job(job["id"], "Bearer wrong")
+        ws.delete_job(job["id"], authorization="Bearer wrong")
     assert e.value.status_code == 401
 
     with pytest.raises(Exception) as e:
-        ws.delete_job(job["id"], "secret")  # без схемы Bearer
+        ws.delete_job(job["id"], authorization="secret")  # без схемы Bearer
     assert e.value.status_code == 401
     assert job["id"] in ws.JOBS
 
-    assert ws.delete_job(job["id"], "Bearer secret")["ok"] is True
+    assert ws.delete_job(job["id"], authorization="Bearer secret")["ok"] is True
     assert job["id"] not in ws.JOBS
 
 
 def test_auth_checked_before_lookup(ws, monkeypatch):
     monkeypatch.setattr(ws, "API_KEY", "secret")
     with pytest.raises(Exception) as e:
-        ws.delete_job("nosuchid", None)
+        ws.delete_job("nosuchid", authorization=None)
     assert e.value.status_code == 401, "без ключа не должно быть видно, существует ли задача"
 
 
 def test_no_auth_needed_when_api_key_empty(ws, gate, wait_for):
     job, _ = enqueue(ws, "open.mp3")
     wait_for(lambda: status_of(ws, job["id"]) == "done", msg="job done")
-    assert ws.delete_job(job["id"], None)["ok"] is True
+    assert ws.delete_job(job["id"], authorization=None)["ok"] is True
 
 
 def test_removed_queued_job_gets_removed_status_and_health_ignores_it(ws, gate, wait_for):
@@ -198,7 +198,7 @@ def test_removed_queued_job_gets_removed_status_and_health_ignores_it(ws, gate, 
     wait_for(lambda: status_of(ws, blocker["id"]) == "running", msg="blocker running")
     queued, ev = enqueue(ws, "later_h.mp3")
     assert ws.health()["jobs_queued"] == 1
-    res = ws.delete_job(queued["id"], None)
+    res = ws.delete_job(queued["id"], authorization=None)
     assert res["was"] == "queued"
     assert queued["status"] == "removed"  # тот же dict, который держит waiter
     assert ev.is_set()

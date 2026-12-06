@@ -14,7 +14,7 @@ def test_page_has_remove_button_markup(ws):
     page = ws.WEB_PAGE
     assert "<button class=x" in page
     assert "class=x" in page and "td class=x" in page
-    assert "Убрать из списка" in page and "Снять из очереди" in page
+    assert "Удалить…" in page and "Снять из очереди" in page
 
 
 def test_page_remove_button_calls_delete_endpoint(ws):
@@ -22,13 +22,14 @@ def test_page_remove_button_calls_delete_endpoint(ws):
     assert "function delJob(id,running)" in page
     assert 'method:"DELETE"' in page
     assert '"/v1/jobs/"+id' in page
-    assert "delJob('\"+id+\"')" in page  # id (экранированный esc) передаётся в onclick
+    assert "delJob('\"+id+\"'," in page  # id (экранированный esc) и флаг «идёт ли задача» — в onclick
+    assert '(j.status=="running")+")"' in page
     assert "const id=esc(j.id)" in page
-    assert "сначала остановите" in page  # running: кнопки ✕ нет, но alert есть
+    assert "function delDo(files)" in page and "delQRun" in page  # окно подтверждения
 
 
-def test_page_hides_button_for_running_jobs(ws):
-    assert '(j.status=="running"?"":btn(' in ws.WEB_PAGE
+def test_page_shows_delete_button_for_every_status(ws):
+    assert 'const x=stop+again+btn(j.status=="queued"?t("unqueue"):t("remove"),"✕"' in ws.WEB_PAGE
 
 
 def test_page_has_dec_helper_using_decodeURI(ws):
