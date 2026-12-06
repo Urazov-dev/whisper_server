@@ -659,11 +659,13 @@ def test_summarize_single_part_one_request_en(ws, llm_srv):
     assert "[00:00:01] Привет" in msgs[1]["content"]
 
 
-def test_summarize_ru_prompt_and_unknown_lang_falls_back_to_en(ws, llm_srv):
+def test_summarize_ru_prompt_and_other_lang_gets_english_prompt_with_language(ws, llm_srv):
     ws.summarize_md("текст", "ru")
     assert "конспект всегда пиши по-русски" in llm_srv.requests[-1][1]["messages"][0]["content"]
     ws.summarize_md("текст", "fr")
-    assert "always write the summary in English" in llm_srv.requests[-1][1]["messages"][0]["content"]
+    sys_msg = llm_srv.requests[-1][1]["messages"][0]["content"]
+    assert "always write the summary in the transcript's language (ISO code 'fr')" in sys_msg
+    assert "always write the summary in English" not in sys_msg
 
 
 def test_summarize_multi_part_map_then_merge(ws, llm_srv, monkeypatch):
@@ -1465,14 +1467,15 @@ def test_page_sum_with_nothing_picked_shows_message_and_sends_nothing(ws, lang, 
 
 @needs_node
 @pytest.mark.parametrize("lang", ["en", "ru"])
-def test_page_sum_button_sends_summary_fields_for_links(ws, lang):
+def test_page_sum_button_sends_summary_flag_only_for_links(ws, lang):
+    """Язык саммари — язык записи (Whisper), страница его не шлёт — даже при переключении UI."""
     res = run_page(ws, pre="__api.submit(true)", expr="JSON.stringify(null)", storage={"whisperLang": lang},
                    values={"urls": "https://example.com/v/1"})
     posts = [f for f in res["fetches"] if f["url"] == "/v1/url/transcribe"]
     assert len(posts) == 1
     body = json.loads(posts[0]["body"])
     assert body["url"] == "https://example.com/v/1"
-    assert body["summary"] is True and body["summary_lang"] == lang
+    assert body["summary"] is True and "summary_lang" not in body
 
 
 @needs_node
@@ -1484,13 +1487,14 @@ def test_page_go_button_sends_no_summary_fields(ws):
 
 
 @needs_node
-def test_page_sum_upload_formdata_has_summary_fields(ws):
+def test_page_sum_upload_formdata_has_summary_flag_no_lang(ws):
     res = run_page(ws, pre="__api.submit(true)", expr="JSON.stringify(null)", storage={"whisperLang": "ru"},
                    files=["лекция.mp4"])
     assert len(res["xhr"]) == 1
     form = res["xhr"][0]["form"]
     assert ["files", "file:лекция.mp4"] in form
-    assert ["summary", "true"] in form and ["summary_lang", "ru"] in form
+    assert ["summary", "true"] in form
+    assert "summary_lang" not in [k for k, _ in form]
 
 
 @needs_node

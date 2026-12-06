@@ -278,7 +278,7 @@ def test_stop_unknown_job_is_404(state, _ws_module):
 
 # ================================================================ 2. эндпоинт rerun
 
-@pytest.mark.parametrize("status", ["queued", "running", "done"])
+@pytest.mark.parametrize("status", ["queued", "running"])  # done — можно (см. test_summary_progress.py)
 def test_rerun_wrong_status_is_409_and_queue_untouched(state, _ws_module, status):
     ws = _ws_module
     ws.JOBS["w1"] = job_dict("w1", status=status, error=None)
