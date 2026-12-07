@@ -72,7 +72,7 @@ _add_nvidia_dll_dirs()
 
 import ctranslate2  # noqa: E402
 import uvicorn  # noqa: E402
-from fastapi import FastAPI, File, Form, Header, HTTPException, UploadFile  # noqa: E402
+from fastapi import FastAPI, File, Form, Header, HTTPException, Request, UploadFile  # noqa: E402
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, PlainTextResponse  # noqa: E402
 import numpy as np  # noqa: E402
 from faster_whisper import BatchedInferencePipeline, WhisperModel, decode_audio  # noqa: E402
@@ -103,6 +103,11 @@ MAX_JOBS_KEPT = int(os.getenv("MAX_JOBS_KEPT", "200"))
 STATE_FILE = os.getenv("STATE_FILE", str(BASE_DIR / "jobs_state.json"))  # пусто = не сохранять
 MAX_RESUMES = int(os.getenv("MAX_RESUMES", "3"))  # столько раз подряд задача может прерваться, потом — ошибка
 URL_RETRIES = int(os.getenv("URL_RETRIES", "3"))  # повторы при обрыве связи (ссылки, режим C)
+COOKIES_FILE = os.getenv("COOKIES_FILE", str(BASE_DIR / "cookies.txt"))  # cookies YouTube (их шлёт расширение Chrome)
+# YouTube принял сервер за бота: паузы до автоповтора, минут; пусто = сразу ошибка
+YT_BLOCK_DELAYS = [float(x) * 60 for x in os.getenv("YT_BLOCK_DELAYS", "30,60,120,240").split(",") if x.strip()]
+# ID расширения chrome-extension/ (задан полем key в его manifest.json): cookies принимаются только от него
+EXTENSION_ID = os.getenv("EXTENSION_ID", "piofoippdcapfejdhdenldhoocpifhka")
 URL_RETRY_DELAY = float(os.getenv("URL_RETRY_DELAY", "30"))  # пауза перед повтором, растёт: 30, 60, 90 с
 
 
@@ -443,6 +448,21 @@ def render(fmt, segs, info, meta):
 
 class JobStopped(Exception):
     """Пользователь остановил задачу (POST /v1/jobs/{id}/stop) — не ошибка."""
+
+
+class YtBlocked(RuntimeError):
+    """YouTube требует подтвердить, что запрос не от бота: ждать или обновить cookies.
+    need_cookies — cookies ещё не подключены (появятся — задачу можно повторить сразу)."""
+
+    def __init__(self, need_cookies):
+        self.need_cookies = need_cookies
+        super().__init__("YouTube блокирует запросы, cookies не подключены" if need_cookies else
+                         "YouTube блокирует запросы, cookies не помогли: войдите в YouTube заново")
+
+
+def err_text(e):
+    """Текст ошибки без цветовых ANSI-кодов yt-dlp."""
+    return re.sub(r"\x1b\[[0-9;]*m", "", str(e))
 
 
 def _decode_segments(engine, audio, kwargs, progress, label, should_stop=None):
@@ -960,8 +980,9 @@ def restore_jobs():
                     j.pop("resume", None)
                     j.pop("planned_outputs", None)
                 else:
-                    j.update(status="queued", stage="ждёт продолжения после перезапуска"
-                             if j.get("resumed") else "")
+                    if not j.get("retry_at"):  # отложенная из-за YouTube сохраняет время повтора
+                        j["stage"] = "ждёт продолжения после перезапуска" if j.get("resumed") else ""
+                    j["status"] = "queued"
                     resume.append(j)
             JOBS[j["id"]] = j
     # первыми — те, что шли (они раньше всех в очереди), дальше по времени постановки
@@ -1113,6 +1134,9 @@ def job_worker(q=None):
             # снята из очереди, остановлена в очереди или устаревшая запись (задачу уже перезапускали)
             if job is None or job["status"] != "queued":
                 continue
+            if (job.get("retry_at") or 0) > time.time():  # ждёт снятия блокировки YouTube: поставит retry_loop
+                continue
+            job.pop("retry_at", None)
             job["status"] = "running"
             job.pop("stop_requested", None)
         save_jobs()
@@ -1125,10 +1149,24 @@ def job_worker(q=None):
             with JOBS_LOCK:
                 job.update(status="stopped", stage="")
             log.info("Job %s stopped by user at %s%%", job_id, job.get("progress"))
+        except YtBlocked as e:
+            with JOBS_LOCK:
+                n = job.get("block_retries") or 0
+                if job.get("stop_requested"):
+                    stopped = True
+                    job.update(status="stopped", stage="")
+                elif n >= len(YT_BLOCK_DELAYS):
+                    job.update(status="error", error=err_text(e), stage="")
+                else:  # обратно в очередь с отсрочкой: остальные задачи идут дальше
+                    at = time.time() + YT_BLOCK_DELAYS[n]
+                    job.update(status="queued", retry_at=at, block_retries=n + 1,
+                               need_cookies=e.need_cookies,
+                               stage=f"{e} — повтор в {datetime.fromtimestamp(at):%H:%M}")
+            log.warning("Job %s: %s (%s)", job_id, e, job.get("stage") or job["status"])
         except Exception as e:
             log.exception("Job %s failed", job_id)
             with JOBS_LOCK:
-                job.update(status="error", error=str(e))
+                job.update(status="error", error=err_text(e))
         finally:
             with JOBS_LOCK:  # «Запустить снова» мог уже поставить задачу в очередь — её поля не трогать
                 if job["status"] != "queued":
@@ -1161,9 +1199,36 @@ def job_worker(q=None):
 threading.Thread(target=job_worker, daemon=True).start()
 
 
+def release_blocked(pred):
+    """Вернуть в очередь отложенные из-за блокировки YouTube задачи, для которых pred(job)."""
+    with JOBS_LOCK:
+        ids = [j["id"] for j in JOBS.values()
+               if j["status"] == "queued" and j.get("retry_at") and pred(j)]
+        for i in ids:
+            JOBS[i].pop("retry_at")
+            JOBS[i]["stage"] = ""
+    for i in ids:
+        JOB_QUEUE.put(i)
+    if ids:
+        save_jobs()
+    return ids
+
+
+def retry_loop():
+    while True:
+        time.sleep(5)
+        try:
+            release_blocked(lambda j: j["retry_at"] <= time.time())
+        except Exception:
+            log.exception("retry_loop")
+
+
+threading.Thread(target=retry_loop, daemon=True).start()
+
+
 def _more_summary_jobs():
     with JOBS_LOCK:
-        return any(j.get("summary") and j["status"] == "queued" for j in JOBS.values())
+        return any(j.get("summary") and j["status"] == "queued" and not j.get("retry_at") for j in JOBS.values())
 
 
 def prune_jobs():
@@ -1448,7 +1513,8 @@ def rerun_job(job_id: str, authorization: str = Header(None)):
         job = JOBS.get(job_id)
         if not job:
             raise HTTPException(404, "Job not found")
-        if job["status"] not in ("stopped", "error", "done"):
+        waiting = job["status"] == "queued" and job.get("retry_at")  # ждёт YouTube: «запустить сейчас»
+        if job["status"] not in ("stopped", "error", "done") and not waiting:
             raise HTTPException(409, f"Запустить снова можно только завершённую, остановленную задачу "
                                      f"или с ошибкой (статус {job['status']})")
         if job["status"] == "done":  # готовую — заново целиком; прежний результат удалится после успеха
@@ -1469,7 +1535,8 @@ def rerun_job(job_id: str, authorization: str = Header(None)):
                    reruns=(job.get("reruns") or 0) + 1)
         if job.get("kind") != "url":
             job["progress"] = 0
-        job.pop("stop_requested", None)
+        for k in ("stop_requested", "retry_at", "block_retries", "need_cookies"):
+            job.pop(k, None)
     JOB_QUEUE.put(job_id)
     save_jobs()
     log.info("Job %s re-queued by user", job_id)
@@ -1609,11 +1676,66 @@ def decode_url(url, headers=None):
     return _pcm(r.stdout, url)
 
 
-def decode_ytdlp_pipe(url, fmt):
+BOT_CHECK_RE = re.compile(r"confirm you.{1,5}re not a bot", re.I | re.S)
+YOUTUBE_RE = re.compile(r"https?://(?:[\w-]+\.)*(?:youtube\.com|youtu\.be|youtube-nocookie\.com)(?:[:/?#]|$)", re.I)
+_yt_blocked_until = 0.0  # недавно была блокировка: не дразнить YouTube запросами без cookies
+
+
+def is_bot_check(e):
+    return bool(BOT_CHECK_RE.search(err_text(e)))
+
+
+def has_cookies():
+    return bool(COOKIES_FILE) and os.path.isfile(COOKIES_FILE)
+
+
+def clean_cookie_copies():
+    if COOKIES_FILE:
+        src = Path(COOKIES_FILE).resolve()
+        for ext in ("use", "tmp"):
+            for p in src.parent.glob(f"{src.name}.*.{ext}"):
+                with contextlib.suppress(OSError):
+                    p.unlink()
+
+
+def yt_call(url, fn):
+    """fn(cookiefile | None): сначала без cookies, при блокировке YouTube — с ними (аккаунт под
+    автоматические запросы попадает, только когда иначе никак). Не вышло — YtBlocked."""
+    global _yt_blocked_until
+    if not YOUTUBE_RE.match(url):
+        return fn(None)
+    if not (has_cookies() and time.time() < _yt_blocked_until):
+        try:
+            return fn(None)
+        except Exception as e:
+            if not is_bot_check(e):
+                raise
+            if not has_cookies():
+                raise YtBlocked(True) from None
+            _yt_blocked_until = time.time() + 1800
+            log.info("YouTube bot check, retrying with cookies")
+    # yt-dlp дописывает файл cookies при выходе — даём копию, чтобы не спорить с расширением
+    # (рядом с оригиналом, не в общем %TEMP%; остатки после сбоя убирает clean_cookie_copies)
+    src = Path(COOKIES_FILE)
+    fd, tmp = tempfile.mkstemp(prefix=src.name + ".", suffix=".use", dir=src.resolve().parent)
+    os.close(fd)
+    try:
+        shutil.copyfile(COOKIES_FILE, tmp)
+        return fn(tmp)
+    except Exception as e:
+        if is_bot_check(e):
+            raise YtBlocked(False) from None
+        raise
+    finally:
+        with contextlib.suppress(OSError):
+            os.unlink(tmp)
+
+
+def decode_ytdlp_pipe(url, fmt, cookies=None):
     """yt-dlp -o - | ffmpeg -i pipe:0. yt-dlp сам качает кусками/фрагментами (YouTube, HLS, DASH)."""
     ydl = subprocess.Popen(
         [sys.executable, "-m", "yt_dlp", "-f", fmt, "-o", "-", "--no-playlist", "--no-part",
-         "--quiet", "--no-warnings", "--no-progress", url],
+         "--quiet", "--no-warnings", "--no-progress", *(["--cookies", cookies] if cookies else []), url],
         stdout=subprocess.PIPE, stderr=subprocess.PIPE)
     ff = subprocess.Popen(_ffmpeg_cmd("pipe:0"), stdin=ydl.stdout,
                           stdout=subprocess.PIPE, stderr=subprocess.PIPE)
@@ -1626,15 +1748,18 @@ def decode_ytdlp_pipe(url, fmt):
     t.join(5)
     if ydl.returncode != 0 or ff.returncode != 0:
         msg = (b"".join(ydl_err) or ff_err).decode("utf-8", "replace").strip()
+        bot = BOT_CHECK_RE.search(err_text(msg))
+        if bot:  # целиком: обрезка до 500 знаков могла бы срезать признак блокировки
+            raise RuntimeError(f"yt-dlp: {bot.group(0)}")
         raise RuntimeError(f"yt-dlp/ffmpeg: {msg[-500:]}")
     return _pcm(out, url)
 
 
-def decode_ytdlp_direct(url, fmt):
+def decode_ytdlp_direct(url, fmt, cookies=None):
     """Запасной путь: прямой URL выбранного формата -> ffmpeg (умеет seek, если moov в конце mp4)."""
     from yt_dlp import YoutubeDL
     with YoutubeDL({"quiet": True, "no_warnings": True, "format": fmt, "noplaylist": True,
-                    "socket_timeout": 30}) as ydl:
+                    "socket_timeout": 30, **({"cookiefile": cookies} if cookies else {})}) as ydl:
         info = ydl.extract_info(url, download=False)
     fmts = info.get("requested_formats") or [info]
     f = next((x for x in fmts if x.get("acodec") not in (None, "none")), fmts[0])
@@ -1644,13 +1769,18 @@ def decode_ytdlp_direct(url, fmt):
 
 
 def decode_ytdlp(url, fmt=None):
-    fmt = fmt or YTDLP_FORMAT
+    return yt_call(url, lambda cookies: _decode_ytdlp(url, fmt or YTDLP_FORMAT, cookies))
+
+
+def _decode_ytdlp(url, fmt, cookies):
     try:
-        return decode_ytdlp_pipe(url, fmt)
+        return decode_ytdlp_pipe(url, fmt, cookies)
     except Exception as e:
+        if is_bot_check(e):
+            raise
         log.info("pipe failed (%s), trying direct stream URL", str(e)[:200])
         try:
-            return decode_ytdlp_direct(url, fmt)
+            return decode_ytdlp_direct(url, fmt, cookies)
         except Exception as e2:
             raise RuntimeError(f"{e}; direct: {e2}") from None
 
@@ -1812,9 +1942,15 @@ def yadisk_audio(item):
 
 # --- онлайн-видео и плейлисты (всё, что умеет yt-dlp)
 def ytdlp_list(url):
+    return yt_call(url, lambda cookies: _ytdlp_list(url, cookies))
+
+
+def _ytdlp_list(url, cookies):
     from yt_dlp import YoutubeDL
     opts = {"quiet": True, "no_warnings": True, "extract_flat": "in_playlist", "skip_download": True,
             "socket_timeout": 30}
+    if cookies:
+        opts["cookiefile"] = cookies
     with YoutubeDL(opts) as ydl:
         info = ydl.extract_info(url, download=False)
         if info.get("_type") != "playlist":
@@ -1908,7 +2044,7 @@ def with_retries(fn, job, what):
         try:
             return fn()
         except Exception as e:
-            if attempt >= URL_RETRIES or not is_network_error(e):
+            if attempt >= URL_RETRIES or isinstance(e, YtBlocked) or not is_network_error(e):
                 raise
             delay = URL_RETRY_DELAY * (attempt + 1)
             log.warning("job %s: %s failed (%s), retry %d/%d in %.0fs", job["id"], what,
@@ -1942,7 +2078,7 @@ def run_url_job(job):
     job.update(title=title or items[0].get("title") or items[0]["rel"], items_total=n,
                items_done=sum(_item_key(it) in done_keys for it in items), errors=[])
     # продолжение после перезапуска или после «Остановить» → «Запустить снова»: та же папка результатов
-    if job.get("output_dir") and (job.get("resumed") or job.get("reruns") or st):
+    if job.get("output_dir") and (job.get("resumed") or job.get("reruns") or job.get("block_retries") or st):
         root = Path(job["output_dir"])
     else:
         day_dir = Path(INBOX_DIR) / datetime.now().strftime("%Y-%m-%d")
@@ -2037,6 +2173,7 @@ def run_url_job(job):
             for l, v in language_shares(segs).items():
                 shares_acc[l] = shares_acc.get(l, 0) + v * (info.duration or 0)
             job["items_done"] += 1
+            job["block_retries"] = 0
             job["interrupts"] = 0  # продвинулись: счётчик прерываний подряд начинается заново
             done_keys.add(key)
             # расшифровка файла сохранена до саммари: остановка или перезапуск во время саммари
@@ -2050,10 +2187,10 @@ def run_url_job(job):
         except Exception as e:
             if should_stop():  # ошибка из-за остановки (оборванное скачивание) — не ошибка файла
                 raise JobStopped() from e
-            if not multi:
+            if not multi or isinstance(e, YtBlocked):  # блокировка: не перебирать остальные ролики
                 raise
             log.exception("URL job %s: item failed: %s", job["id"], it["rel"])
-            errors.append(f"{it['rel']}: {e}")
+            errors.append(f"{it['rel']}: {err_text(e)}")
             job["errors"] = list(errors)
 
     if job["items_done"] == 0:
@@ -2074,6 +2211,62 @@ def run_url_job(job):
     job.update(status="done", progress=100, outputs=outputs, stage="", errors=errors,
                language=next(iter(shares), None), languages={l: round(v, 3) for l, v in shares.items()},
                duration=round(total_dur, 1))
+
+
+class CookieItem(BaseModel):
+    domain: str
+    name: str
+    value: str
+    path: str = "/"
+    secure: bool = False
+    expires: float = 0
+
+
+class CookiesRequest(BaseModel):
+    cookies: List[CookieItem]
+
+
+@app.post("/v1/cookies")
+def put_cookies(req: CookiesRequest, request: Request, origin: str = Header(None)):
+    """Cookies YouTube от расширения Chrome (chrome-extension/). Только с этого ПК и только от нашего
+    расширения (Origin страница подделать не может). Обратно cookies не отдаются."""
+    if not request.client or request.client.host not in ("127.0.0.1", "::1"):
+        raise HTTPException(403, "Only from this PC")
+    if origin != f"chrome-extension://{EXTENSION_ID}":
+        raise HTTPException(403, "Only from the Whisper extension")
+    if not COOKIES_FILE:
+        raise HTTPException(409, "COOKIES_FILE is empty")
+    lines, names = ["# Netscape HTTP Cookie File"], set()
+    for c in req.cookies:
+        host = c.domain.lstrip(".").lower()
+        if host != "youtube.com" and not host.endswith(".youtube.com"):
+            continue
+        if not c.name or any(ch < " " or ch == "\x7f" for ch in c.domain + c.name + c.value + c.path):
+            continue
+        names.add(c.name)
+        yn = lambda v: "TRUE" if v else "FALSE"
+        lines.append("\t".join([c.domain, yn(c.domain.startswith(".")), c.path, yn(c.secure),
+                                str(int(c.expires) if 0 < c.expires < 1e12 else 0), c.name, c.value]))
+    if not {"LOGIN_INFO", "SAPISID"} & names:  # вышли из аккаунта: прежние cookies не затирать
+        raise HTTPException(422, "Not signed in to YouTube")
+    tmp = f"{COOKIES_FILE}.{uuid.uuid4().hex[:8]}.tmp"
+    try:
+        Path(tmp).write_text("\n".join(lines) + "\n", encoding="utf-8")
+        for attempt in range(5):
+            try:
+                os.replace(tmp, COOKIES_FILE)
+                break
+            except PermissionError:  # Windows: файл как раз копирует yt_call
+                if attempt == 4:
+                    raise HTTPException(503, "cookies file is busy")
+                time.sleep(0.2)
+    finally:
+        with contextlib.suppress(OSError):
+            os.unlink(tmp)
+    # задачи, которые упёрлись в блокировку без cookies, — сразу в работу
+    released = release_blocked(lambda j: j.get("need_cookies"))
+    log.info("YouTube cookies updated (%d), %d job(s) released", len(lines) - 1, len(released))
+    return {"ok": True, "cookies": len(lines) - 1, "released": released}
 
 
 def enqueue_url_job(url, model, formats, language, task, prompt, hotwords, vad_filter=True,
@@ -2320,7 +2513,11 @@ const I18N={
 // этапы задачи приходят с сервера по-русски — для английской страницы переводим начало строки
 const STAGES=[["получаю список файлов по ссылке","getting the file list"],["скачиваю звук:","downloading audio:"],
  ["распознаю:","transcribing:"],["делаю саммари:","summarizing:"],["упаковываю zip","packing zip"],["останавливаю…","stopping…"],
- ["ждёт продолжения после перезапуска","waiting to resume after restart"],["нет связи? повтор","no connection? retry"],["через","in"]];
+ ["ждёт продолжения после перезапуска","waiting to resume after restart"],["нет связи? повтор","no connection? retry"],["через","in"],
+ ["YouTube блокирует запросы, cookies не подключены — повтор в","YouTube is blocking requests, no cookies set up — retry at"],
+ ["YouTube блокирует запросы, cookies не помогли: войдите в YouTube заново — повтор в","YouTube is blocking requests even with cookies: sign in to YouTube again — retry at"],
+ ["YouTube блокирует запросы, cookies не подключены","YouTube is blocking requests, no cookies set up"],
+ ["YouTube блокирует запросы, cookies не помогли: войдите в YouTube заново","YouTube is blocking requests even with cookies: sign in to YouTube again"]];
 let LANG=(()=>{try{return localStorage.getItem("whisperLang")||"en"}catch(e){return "en"}})();
 if(!I18N[LANG])LANG="en";
 function t(k){return (I18N[LANG]&&I18N[LANG][k])||I18N.ru[k]||k}
@@ -2370,9 +2567,9 @@ async function poll(){
    const errs=(j.errors||[]).length?" <span class=err title='"+esc(j.errors.join("\\n"))+"'>"+t("errsN")+j.errors.length+t("errsZip")+"</span>":"";
    const part=j.items_total>1?t("doneFiles")+(j.items_done||0)+t("of")+j.items_total:"";
    const serr=j.summary_error?"<br><span class=err>"+t("sumErr")+esc(j.summary_error)+"</span>":"";
-   let st=j.status=="done"?"<span class=ok>"+t("done")+"</span>"+errs+serr:j.status=="error"?"<span class=err>"+t("error")+": "+esc(j.error)+"</span>":
+   let st=j.status=="done"?"<span class=ok>"+t("done")+"</span>"+errs+serr:j.status=="error"?"<span class=err>"+t("error")+": "+esc(tStage(j.error))+"</span>":
      j.status=="stopped"?"<span class=muted>"+t("stoppedAt")+(j.progress||0)+"%"+part+"</span>":
-     (j.status=="running"?t("running")+j.progress+"%"+(j.stage?"<br><span class=muted>"+esc(tStage(j.stage))+"</span>":""):t("queued"))+"<div class=bar><i style='width:"+j.progress+"%'></i></div>";
+     (j.status=="running"?t("running")+j.progress+"%"+(j.stage?"<br><span class=muted>"+esc(tStage(j.stage))+"</span>":""):t("queued")+(j.retry_at?"<br><span class=muted>"+esc(tStage(j.stage))+"</span>":""))+"<div class=bar><i style='width:"+j.progress+"%'></i></div>";
    const sm=j.summary_outputs||[], ext=o=>o.split(".").pop();
    const links=j.status=="done"?j.outputs.filter(o=>!sm.includes(o)).map(o=>"<a href='/v1/jobs/"+j.id+"/result?fmt="+ext(o)+q+"'>"+ext(o)+"</a>").join("")
      +sm.map(o=>"<a href='/v1/jobs/"+j.id+"/result?summary=1&fmt="+ext(o)+q+"'>"+t("summaryLink")+"."+ext(o)+"</a>").join(""):"";
@@ -2380,7 +2577,7 @@ async function poll(){
    const tags=(j.batched?t("batched"):"")+(j.summary?t("withSum"):"")+(j.resumed?t("resumed"):"")+(j.reruns?t("rerun"):"");
    const id=esc(j.id), btn=(tip,ic,on)=>"<button class=x title='"+tip+"' onclick=\\""+on+"\\">"+ic+"</button>";
    const stop=(j.status=="running"||j.status=="queued")?btn(j.status=="running"?t("stopTip"):t("stopQTip"),"■","jobAct('"+id+"','stop')"):"";
-   const again=j.status=="done"?btn(t("againDone"),"↻","jobAct('"+id+"','rerun')"):(j.status=="stopped"||j.status=="error")?btn(j.kind=="url"&&j.items_total>1?t("againFolder"):t("again"),"▶","jobAct('"+id+"','rerun')"):"";
+   const again=j.status=="done"?btn(t("againDone"),"↻","jobAct('"+id+"','rerun')"):(j.status=="stopped"||j.status=="error"||(j.status=="queued"&&j.retry_at))?btn(j.kind=="url"&&j.items_total>1?t("againFolder"):t("again"),"▶","jobAct('"+id+"','rerun')"):"";
    const x=stop+again+btn(j.status=="queued"?t("unqueue"):t("remove"),"✕","delJob('"+id+"',"+(j.status=="running")+")");
    return "<tr><td>"+name+info+(tags?" <span class=muted>"+tags+"</span>":"")+"<br>"+links+"</td><td class=st>"+st+"</td><td class=x>"+x+"</td></tr>"}).join("")||"<tr><td class=muted>"+t("empty")+"</td></tr>";
  }catch(e){console.error(e)}  // ошибка отрисовки — не «нет связи»
@@ -2453,6 +2650,7 @@ def health():
         "status": "ok", "device": DEVICE, "compute_type": COMPUTE_TYPE, "batch_size": BATCH_SIZE,
         "default_model": DEFAULT_MODEL, "idle_timeout": IDLE_TIMEOUT, "languages": LANGUAGES,
         "allowed_roots": ALLOWED_ROOTS or "any", "decoder": FFMPEG or "PyAV", "models": manager.status(),
+        "youtube_cookies": has_cookies(),
         "jobs_queued": sum(j["status"] == "queued" for j in list(JOBS.values())), "storage": INBOX_DIR,
     }
 
@@ -2466,6 +2664,7 @@ def unload(model: str = None, authorization: str = Header(None)):
 if __name__ == "__main__":
     log.info("Device=%s compute=%s default_model=%s idle=%ss decoder=%s storage=%s",
              DEVICE, COMPUTE_TYPE, DEFAULT_MODEL, IDLE_TIMEOUT, FFMPEG or "PyAV", INBOX_DIR)
+    clean_cookie_copies()
     restore_jobs()  # незаконченная очередь после перезапуска / отключения питания
     # log_config=None: uvicorn не перенастраивает логи, всё идёт в наши обработчики (консоль + файл)
     uvicorn.run(app, host=HOST, port=PORT, log_config=None)

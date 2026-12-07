@@ -12,3 +12,5 @@ REVIEW.md
 .pytest_cache/
 jobs_state.json*
 whisper-summary-profile.md
+# YouTube session (account access)
+cookies.txt*
