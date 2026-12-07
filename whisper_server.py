@@ -1669,11 +1669,62 @@ def _pcm(raw, what):
     return audio
 
 
+_DL = threading.local()  # .job — задача, для которой этот поток сейчас скачивает звук
+
+
+def _kill_tree(p):
+    if p.poll() is not None:
+        return
+    if os.name == "nt":  # yt-dlp мог запустить свои ffmpeg/deno
+        with contextlib.suppress(Exception):
+            subprocess.run(["taskkill", "/F", "/T", "/PID", str(p.pid)], capture_output=True, timeout=10)
+    with contextlib.suppress(OSError):
+        p.kill()
+
+
+@contextlib.contextmanager
+def _killable(*procs):
+    """Пока идёт скачивание: «Остановить» и ✕ убивают процессы сразу (иначе ждали бы конца скачивания),
+    а в этапе задачи растёт время — видно, что она не зависла."""
+    job = getattr(_DL, "job", None)
+    if job is None:
+        yield
+        return
+    done, t0, base = threading.Event(), time.time(), job.get("stage") or ""
+
+    def watch():
+        while not done.wait(0.5):
+            if job.get("stop_requested"):
+                for p in procs:  # не убился — ещё раз на следующем шаге
+                    _kill_tree(p)
+                continue
+            sec = int(time.time() - t0)
+            if sec >= 10:
+                with JOBS_LOCK:  # не затереть «останавливаю…»
+                    if not job.get("stop_requested") and not done.is_set():
+                        job["stage"] = f"{base} · {sec // 60}:{sec % 60:02d}"
+
+    t = threading.Thread(target=watch, daemon=True)
+    t.start()
+    try:
+        yield
+    finally:
+        done.set()
+        t.join(15)
+        with JOBS_LOCK:
+            if not job.get("stop_requested"):
+                job["stage"] = base
+    if job.get("stop_requested"):
+        raise JobStopped()
+
+
 def decode_url(url, headers=None):
-    r = subprocess.run(_ffmpeg_cmd(url, headers), capture_output=True)
-    if r.returncode != 0:
-        raise RuntimeError("ffmpeg: " + r.stderr.decode("utf-8", "replace").strip()[-500:])
-    return _pcm(r.stdout, url)
+    p = subprocess.Popen(_ffmpeg_cmd(url, headers), stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    with _killable(p):
+        out, err = p.communicate()
+    if p.returncode != 0:
+        raise RuntimeError("ffmpeg: " + err.decode("utf-8", "replace").strip()[-500:])
+    return _pcm(out, url)
 
 
 BOT_CHECK_RE = re.compile(r"confirm you.{1,5}re not a bot", re.I | re.S)
@@ -1732,19 +1783,29 @@ def yt_call(url, fn):
 
 
 def decode_ytdlp_pipe(url, fmt, cookies=None):
+    # yt-dlp кладёт фрагменты (--FragN) в текущую папку; убитый не успевает их убрать
+    cwd = tempfile.mkdtemp(prefix="whisper-dl-")
+    try:
+        return _decode_ytdlp_pipe(url, fmt, cookies, cwd)
+    finally:
+        shutil.rmtree(cwd, ignore_errors=True)
+
+
+def _decode_ytdlp_pipe(url, fmt, cookies, cwd):
     """yt-dlp -o - | ffmpeg -i pipe:0. yt-dlp сам качает кусками/фрагментами (YouTube, HLS, DASH)."""
     ydl = subprocess.Popen(
         [sys.executable, "-m", "yt_dlp", "-f", fmt, "-o", "-", "--no-playlist", "--no-part",
          "--quiet", "--no-warnings", "--no-progress", *(["--cookies", cookies] if cookies else []), url],
-        stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        stdout=subprocess.PIPE, stderr=subprocess.PIPE, cwd=cwd)
     ff = subprocess.Popen(_ffmpeg_cmd("pipe:0"), stdin=ydl.stdout,
                           stdout=subprocess.PIPE, stderr=subprocess.PIPE)
     ydl.stdout.close()  # чтобы yt-dlp получил EPIPE, если ffmpeg завершится раньше
     ydl_err = []
     t = threading.Thread(target=lambda: ydl_err.append(ydl.stderr.read()), daemon=True)
     t.start()
-    out, ff_err = ff.communicate()
-    ydl.wait()
+    with _killable(ydl, ff):
+        out, ff_err = ff.communicate()
+        ydl.wait()
     t.join(5)
     if ydl.returncode != 0 or ff.returncode != 0:
         msg = (b"".join(ydl_err) or ff_err).decode("utf-8", "replace").strip()
@@ -1775,12 +1836,16 @@ def decode_ytdlp(url, fmt=None):
 def _decode_ytdlp(url, fmt, cookies):
     try:
         return decode_ytdlp_pipe(url, fmt, cookies)
+    except JobStopped:
+        raise
     except Exception as e:
         if is_bot_check(e):
             raise
         log.info("pipe failed (%s), trying direct stream URL", str(e)[:200])
         try:
             return decode_ytdlp_direct(url, fmt, cookies)
+        except JobStopped:
+            raise
         except Exception as e2:
             raise RuntimeError(f"{e}; direct: {e2}") from None
 
@@ -1871,6 +1936,8 @@ def gdrive_audio(item):
     if not item.get("mime", "").startswith("audio/"):
         try:
             return decode_ytdlp_pipe(item["url"], "bestaudio")
+        except JobStopped:
+            raise
         except Exception as e:
             log.info("Drive audio-only stream unavailable (%s), using source file", str(e)[:200])
     u, _name, hdrs = gdrive_direct(item["id"])
@@ -1956,7 +2023,7 @@ def _ytdlp_list(url, cookies):
         if info.get("_type") != "playlist":
             title = info.get("title") or info.get("id") or "video"
             return None, [{"rel": _part(title), "title": title, "kind": "ytdlp",
-                           "url": info.get("webpage_url") or url}]
+                           "live_status": info.get("live_status"), "url": info.get("webpage_url") or url}]
         items = []
 
         def walk(pl, prefix, depth):
@@ -1973,7 +2040,8 @@ def _ytdlp_list(url, cookies):
                     sub = e if e.get("_type") == "playlist" else ydl.extract_info(eurl, download=False)
                     walk(sub, f"{prefix}{_part(title)}/", depth + 1)
                 elif eurl:
-                    items.append({"rel": prefix + _part(title), "title": title, "kind": "ytdlp", "url": eurl})
+                    items.append({"rel": prefix + _part(title), "title": title, "kind": "ytdlp", "url": eurl,
+                                  "live_status": e.get("live_status")})
                     _too_many(items)
 
         walk(info, "", 0)
@@ -2138,9 +2206,23 @@ def run_url_job(job):
             raise JobStopped()
         rel_dir, stem = _split_rel(it["rel"])
         where = f"{i + 1}/{n} {it['rel']}" if multi else it["rel"]
-        job.update(stage=f"скачиваю звук: {where}", progress=int(i * 100 / n))
+        # post_live: стрим окончен, но YouTube ещё не собрал запись — отдаёт сотнями мелких кусков
+        slow = " недавнего стрима (медленно)" if it.get("live_status") == "post_live" else ""
+        dl_stage = f"скачиваю звук{slow}: {where}"
+        job.update(stage=dl_stage, progress=int(i * 100 / n))
+
+        def download(it=it, dl_stage=dl_stage):
+            with JOBS_LOCK:  # повтор после обрыва: вместо «нет связи? повтор…»
+                if job.get("stop_requested"):
+                    raise JobStopped()
+                job["stage"] = dl_stage
+            _DL.job = job
+            try:
+                return item_audio(it)
+            finally:
+                _DL.job = None
         try:
-            audio = with_retries(lambda it=it: item_audio(it), job, where)
+            audio = with_retries(download, job, where)
             job["stage"] = f"распознаю: {where}"
             segs, info = transcribe_audio(
                 audio, job["model"], job["language"], job["task"], job["prompt"], job["vad_filter"],
@@ -2511,7 +2593,7 @@ const I18N={
   againDone:"Перезапустить заново (прежние файлы останутся на диске)",
   unqueue:"Снять из очереди",remove:"Удалить…",empty:"пока пусто",summaryLink:"саммари"}};
 // этапы задачи приходят с сервера по-русски — для английской страницы переводим начало строки
-const STAGES=[["получаю список файлов по ссылке","getting the file list"],["скачиваю звук:","downloading audio:"],
+const STAGES=[["получаю список файлов по ссылке","getting the file list"],["скачиваю звук:","downloading audio:"],["скачиваю звук недавнего стрима (медленно):","downloading a recent stream (slow):"],
  ["распознаю:","transcribing:"],["делаю саммари:","summarizing:"],["упаковываю zip","packing zip"],["останавливаю…","stopping…"],
  ["ждёт продолжения после перезапуска","waiting to resume after restart"],["нет связи? повтор","no connection? retry"],["через","in"],
  ["YouTube блокирует запросы, cookies не подключены — повтор в","YouTube is blocking requests, no cookies set up — retry at"],
