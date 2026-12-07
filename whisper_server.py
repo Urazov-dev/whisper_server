@@ -26,6 +26,7 @@ import sys
 import tempfile
 import threading
 import time
+import unicodedata
 import urllib.parse
 import urllib.request
 import uuid
@@ -725,15 +726,21 @@ SUMMARY_PROMPTS = {
                   "always write the summary in English.",
         "task": "Write a complete thesis-style summary of the transcript below in Markdown:\n"
                 "## Overview — 2–4 sentences: what it is about, who speaks, the purpose.\n"
-                "## Key points — every substantial thesis in order, one bullet each, with the timecode "
-                "[hh:mm:ss] from the transcript; cover the whole recording, do not skip parts.\n"
+                "Then 2–8 thematic sections in the order of the recording, each with its own short specific "
+                "## heading (2–6 words, not \"Key points\"): every substantial thesis as one bullet with the "
+                "timecode [hh:mm:ss] from the transcript; cover the whole recording, do not skip parts.\n"
                 "## Terms and definitions — if any.\n"
                 "## Conclusions and action items — if any.\n"
+                "Right under every ## heading put one line starting with \"> \": what exactly this section "
+                "says, at most 15 words, so that the reader can decide whether to read it.\n"
                 "Reply with the summary only.",
         "part": "This is part {i} of {n} of one transcript. Summarise only this part, same structure.",
         "merge": "Below are summaries of consecutive parts of one transcript. Merge them into one complete "
-                 "summary with the same structure: one Overview, all key points with timecodes in order "
-                 "(drop only exact duplicates), all terms, all conclusions. Reply with the summary only.",
+                 "summary: one ## Overview, then 3–10 thematic ## sections (join sections on the same topic) with all points and timecodes in order "
+                 "(drop only exact duplicates), all terms, all conclusions. Right under every ## heading keep one "
+                 "line starting with \"> \": what the section says, at most 15 words. Reply with the summary only.",
+        "index": ("Index", "Section", "Lines", "About", "Obsidian",
+                  "Read the index first, then only the lines you need."),
         "title": "Summary",
     },
     "ru": {
@@ -742,15 +749,21 @@ SUMMARY_PROMPTS = {
                   "конспект всегда пиши по-русски.",
         "task": "Сделай полный тезисный конспект расшифровки ниже в Markdown:\n"
                 "## О чём — 2–4 предложения: тема, кто говорит, цель.\n"
-                "## Тезисы — все существенные тезисы по порядку, по пункту на тезис, с таймкодом "
+                "Затем 2–8 тематических разделов в порядке записи, у каждого свой короткий конкретный "
+                "заголовок ## (2–6 слов, не «Тезисы»): все существенные тезисы, по пункту на тезис, с таймкодом "
                 "[чч:мм:сс] из текста; охвати всю запись, не пропускай части.\n"
                 "## Термины и определения — если есть.\n"
                 "## Выводы и задачи — если есть.\n"
+                "Сразу под каждым заголовком ## — одна строка, начинающаяся с «> »: что именно в этом разделе, "
+                "не больше 15 слов, чтобы читатель решил, нужен ли он ему.\n"
                 "Ответь только конспектом.",
         "part": "Это часть {i} из {n} одной расшифровки. Сделай конспект только этой части, та же структура.",
-        "merge": "Ниже конспекты последовательных частей одной расшифровки. Объедини их в один полный конспект "
-                 "той же структуры: одно «О чём», все тезисы с таймкодами по порядку (убери только точные "
-                 "повторы), все термины, все выводы. Ответь только конспектом.",
+        "merge": "Ниже конспекты последовательных частей одной расшифровки. Объедини их в один полный конспект"
+                 ": одно «## О чём», затем 3–10 тематических разделов ## (разделы об одном объедини) со всеми тезисами и таймкодами по порядку "
+                 "(убери только точные повторы), все термины, все выводы. Сразу под каждым заголовком ## — одна "
+                 "строка с «> »: что в разделе, не больше 15 слов. Ответь только конспектом.",
+        "index": ("Индекс", "Раздел", "Строки", "О чём", "Obsidian",
+                  "Сначала прочитай индекс, затем только нужные строки."),
         "title": "Саммари",
     },
 }
@@ -821,6 +834,62 @@ def _summarize(md_text, lang, should_stop, progress=None):
                     should_stop, progress=step(len(chunks)))
 
 
+def _keep(h, extra):
+    """Буквы, цифры и знаки extra; остальное — пробел. Огласовки (иврит и др.) — часть буквы."""
+    return "".join(c if c.isalnum() or c in extra or unicodedata.category(c)[0] == "M" else " " for c in h)
+
+
+def _clean_heading(h):
+    """Заголовок, на который одинаково надёжно ссылаются GitHub/VS Code (slug) и Obsidian (текст)."""
+    return " ".join(_keep(h.replace("\ufe0f", ""), ".,'’()+?!-").split())
+
+
+def _slug(h):
+    return "".join(c for c in h.lower().strip() if c.isalnum() or c in " -_"
+                   or unicodedata.category(c)[0] == "M").replace(" ", "-")
+
+
+def add_index(title, text, lang):
+    """md саммари: заголовок, индекс разделов ## (ссылка, строки, о чём — из строки «> » под
+    заголовком), текст. Номера строк и ссылки считает код. Меньше двух разделов — без индекса."""
+    name, col_s, col_l, col_a, col_o, note = SUMMARY_PROMPTS[_summary_lang(lang)]["index"]
+    title = " ".join(title.split())
+    text = "\n".join(text.splitlines()).strip()  # \r\n, U+2028 и т. п. — в обычный перевод строки
+    lines, secs = text.split("\n"), []
+    seen, fence = {_slug(title), _slug(name)}, ""
+    for i, line in enumerate(lines):
+        f = re.match(r" {0,3}(`{3,}(?=[^`]*$)|~{3,})(.*)", line)
+        if f and not fence:
+            fence = f.group(1)
+        elif f and f.group(1).startswith(fence) and not f.group(2).strip():
+            fence = ""  # закрывает такой же знак не короче открывающего
+        m = None if fence else re.match(r"##\s+(.+?)\s*#*$", line)
+        if not m:
+            continue
+        h = base = _clean_heading(m.group(1))
+        if not _slug(h):  # одни знаки или эмодзи
+            h = base = f"{col_s} {len(secs) + 1}"
+        k = 2
+        while _slug(h) in seen:
+            h, k = f"{base} ({k})", k + 1
+        seen.add(_slug(h))
+        lines[i] = f"## {h}"
+        nxt = next((x.strip() for x in lines[i + 1:i + 4] if x.strip()), "")
+        secs.append((i, h, nxt.lstrip("> ") if nxt.startswith(">") else ""))
+    if len(secs) < 2:
+        return f"# {title}\n\n{text}\n"
+    head = [f"# {title}", "", f"**{name}.** {note}", "",
+            f"| {col_s} | {col_l} | {col_a} | {col_o} |", "|---|---|---|---|"]
+    off = len(head) + len(secs) + 1  # строк перед текстом: шапка, строки таблицы, пустая
+    ends = [s[0] for s in secs[1:]] + [len(lines)]
+    for (i, h, about), end in zip(secs, ends):
+        while end > i + 1 and not lines[end - 1].strip():
+            end -= 1
+        about = about.replace("|", "\\|")
+        head.append(f"| [{h}](#{_slug(h)}) | {off + i + 1}–{off + end} | {about} | [[#{h}]] |")
+    return "\n".join(head + [""] + lines) + "\n"
+
+
 def write_summary(text, out_dir, stem, formats, lang, source):
     """summary_<имя>.<формат>: md и txt — текст, json — {source, language, summary}; для srt/vtt
     саммари нет. Ни одного подходящего формата — md. Возвращает пути."""
@@ -831,7 +900,11 @@ def write_summary(text, out_dir, stem, formats, lang, source):
         if f == "json":
             body = json.dumps({"source": source, "language": lang, "summary": text}, ensure_ascii=False, indent=2)
         elif f == "md":
-            body = f"# {P['title']}: {source}\n\n{text}\n"
+            try:
+                body = add_index(f"{P['title']}: {source}", text, lang)
+            except Exception:  # без индекса, но саммари не терять
+                log.exception("summary index failed for %s", source)
+                body = f"# {P['title']}: {source}\n\n{text}\n"
         else:
             body = text + "\n"
         p.write_text(body, encoding="utf-8")
