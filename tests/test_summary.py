@@ -152,9 +152,10 @@ def llm_srv(ws, monkeypatch):
                         urllib.request.build_opener(urllib.request.ProxyHandler({})))
     scripts = []
 
-    def fake_script(path):
+    def fake_script(path, args=()):
         scripts.append(path)
         if path == llm_mod.LLM_START_SCRIPT:
+            st.start_args.append(list(args))
             if st.start_code == 0 and st.start_loads:
                 st.models = [llm_mod.LLM_MODEL]
             return st.start_code, st.start_text
@@ -166,7 +167,9 @@ def llm_srv(ws, monkeypatch):
 
     monkeypatch.setattr(llm_mod.llm, "_script", fake_script)
     monkeypatch.setattr(llm_mod.llm, "active", 0)
+    monkeypatch.setattr(llm_mod.llm, "full_gpu", False)
     st.scripts = scripts
+    st.start_args = []
     st.START = llm_mod.LLM_START_SCRIPT
     st.STOP = llm_mod.LLM_STOP_SCRIPT
     yield st
@@ -210,6 +213,9 @@ class FakeManager:
     def unload(self, *a, **kw):
         self.unloads += 1
         return []
+
+    def status(self):
+        return {}
 
 
 def make_job(ws, out_dir=None, formats=("md",), lang="en", **kw):
@@ -937,24 +943,65 @@ def test_local_stop_during_summary_stops_unloads_both_models(ws, local_env):
     assert "summary_error" not in job
 
 
-def test_local_unload_only_after_last_pending_summary_job(ws, local_env):
+def _idle_worker(ws):
     # общий воркер может ещё доделывать задачу прошлого теста — её выгрузка сюда не относится
     for _ in range(200):
         if not any(j["status"] in ("running", "queued") for j in ws.JOBS.values()):
             break
         time.sleep(0.05)
+
+
+def test_local_batch_summaries_after_all_transcripts(ws, local_env, wait_for):
+    """Пачка (вариант А): саммари первой задачи ждёт, пока распознается вторая; перед саммари
+    Whisper выгружен, текстовая модель перезапущена целиком на GPU; выгрузка LLM — после последней."""
+    _idle_worker(ws)
     local_env.unloads.clear()
     ev1, ev2 = threading.Event(), threading.Event()
     local_env.gates.update({"first.mp3": ev1, "second.mp3": ev2})
     j1, e1 = enqueue_local(ws, local_env, "first.mp3")
     j2, e2 = enqueue_local(ws, local_env, "second.mp3")
     ev1.set()
-    assert e1.wait(10) and j1["status"] == "done"
-    # вторая задача с саммари уже в очереди (ждёт своего гейта): выгружать рано
-    assert local_env.unloads == []
+    wait_for(lambda: j1.get("summary_deferred") and j1["status"] == "queued", msg="first deferred")
+    assert j1["progress"] == 50 and j1["outputs"] and j1["transcript_done"]
+    assert not e1.is_set() and local_env.llm.requests == []    # саммари ещё не начиналось
+    assert local_env.mgr.unloads == 0                          # Whisper нужен второй задаче
     ev2.set()
-    assert e2.wait(10) and j2["status"] == "done"
+    assert e1.wait(10) and j1["status"] == "done", j1.get("error")
+    assert local_env.unloads == []                              # вторая ещё ждёт саммари
+    assert e2.wait(10) and j2["status"] == "done", j2.get("error")
     assert local_env.unloads == [1]
+    assert local_env.mgr.unloads >= 1                           # Whisper выгружен перед саммари
+    assert local_env.llm.start_args == [llm_mod.LLM_BATCH_ARGS]  # перезапуск целиком на GPU — один раз
+    assert "summary_deferred" not in j1 and "summary_deferred" not in j2
+    assert any(Path(x).name.startswith("summary_") for x in j1["outputs"])
+
+
+def test_local_single_summary_not_deferred_and_no_gpu_restart(ws, local_env):
+    _idle_worker(ws)
+    job, ev = enqueue_local(ws, local_env, "lec.mp3")
+    assert ev.wait(10) and job["status"] == "done", job.get("error")
+    assert "summary_deferred" not in job
+    assert local_env.mgr.unloads == 0 and local_env.llm.start_args == []
+
+
+def test_local_deferred_job_stopped_in_queue_reruns_summary_only(ws, local_env, wait_for):
+    _idle_worker(ws)
+    ev1, ev2 = threading.Event(), threading.Event()
+    local_env.gates.update({"a.mp3": ev1, "b.mp3": ev2})
+    j1, e1 = enqueue_local(ws, local_env, "a.mp3")
+    j2, e2 = enqueue_local(ws, local_env, "b.mp3")
+    ev1.set()
+    wait_for(lambda: j1.get("summary_deferred") and j1["status"] == "queued", msg="first deferred")
+    worker_mod.stop(j1["id"])
+    assert j1["status"] == "stopped"
+    ev2.set()
+    assert e2.wait(10) and j2["status"] == "done", j2.get("error")
+    calls = len(local_env.calls)
+    worker_mod.rerun(j1["id"])
+    wait_for(lambda: j1["status"] in ("done", "error"), timeout=10)
+    assert j1["status"] == "done", j1.get("error")
+    assert len(local_env.calls) == calls                        # заново не распознавали
+    assert any(Path(x).name.startswith("summary_") for x in j1["outputs"])
 
 
 def test_local_failed_summary_still_releases_model_after_job(ws, local_env):
@@ -1605,7 +1652,6 @@ def test_chat_raises_on_stream_error(ws, llm_srv):
     with pytest.raises(RuntimeError, match="ctx full"):
         llm_mod.llm.chat([{"role": "user", "content": "x"}])
 
-
 # ============================================================ ревью: чужие профили и URL-возобновление
 
 def test_ensure_slots_unavailable_does_not_stop_vision(ws, llm_srv):
@@ -1657,3 +1703,142 @@ def test_url_stop_during_summary_then_rerun_does_only_summary(ws, url_env, wait_
     assert transcripts == [n for n in before if not n.startswith("summary_")]  # дубля нет
     assert any(n.startswith("summary_") for n in after)
     assert job["summary_outputs"]
+
+
+# ============================================================ пачка: сначала распознавание, потом саммари (вариант А)
+
+def _order_spy(monkeypatch, env):
+    """Порядок шагов: ("tr", метка) — распознавание, ("sum", файл) — саммари, ("whisper_unload",)."""
+    order = []
+    fake = fake_transcribe()
+
+    def tr(audio, *a, label="", **kw):
+        order.append(("tr", label))
+        return fake(audio, *a, label=label, **kw)
+    monkeypatch.setattr(transcribe_mod, "transcribe_audio", tr)
+    real_js = store.job_summary
+
+    def js(job, md_text, out_dir, stem, where, **kw):
+        order.append(("sum", where))
+        return real_js(job, md_text, out_dir, stem, where, **kw)
+    monkeypatch.setattr(store, "job_summary", js)
+    real_unload = env.mgr.unload
+
+    def unload(*a, **kw):
+        order.append(("whisper_unload",))
+        return real_unload(*a, **kw)
+    monkeypatch.setattr(env.mgr, "unload", unload)
+    return order
+
+
+def test_url_batch_transcribes_all_then_summaries_on_full_gpu(ws, url_env, monkeypatch):
+    order = _order_spy(monkeypatch, url_env)
+    url_env.items = url_items("a.mp4", "b.mp4", "c.mp4")
+    job, ev = ws.enqueue_url_job("https://example.com/list", "large-v3", ["md"], "ru", "transcribe", None,
+                                 None, True, False, summary=True, summary_lang="ru")
+    assert ev.wait(10) and job["status"] == "done", job.get("error")
+    kinds = [o[0] for o in order]
+    assert kinds[:3] == ["tr", "tr", "tr"]                     # сначала все распознавания
+    assert kinds[3] == "whisper_unload"                         # затем Whisper выгружен
+    assert [o[1] for o in order if o[0] == "sum"] == ["a.mp4", "b.mp4", "c.mp4"]
+    assert url_env.llm.start_args == [llm_mod.LLM_BATCH_ARGS]   # модель перезапущена целиком на GPU
+    assert "resume" not in job                                  # готово: состояние возобновления снято
+    names = sorted(zipfile.ZipFile(job["outputs"][0]).namelist())
+    assert sum(n.split("/")[-1].startswith("summary_") for n in names) == 3
+
+
+def test_url_single_item_summary_keeps_whisper_and_mode(ws, url_env, monkeypatch):
+    order = _order_spy(monkeypatch, url_env)
+    url_env.items = url_items("lec.mp4")
+    job, ev = ws.enqueue_url_job("https://example.com/v/0", "large-v3", ["md"], "ru", "transcribe", None,
+                                 None, True, False, summary=True, summary_lang="ru")
+    assert ev.wait(10) and job["status"] == "done", job.get("error")
+    assert [o[0] for o in order] == ["tr", "sum"]               # одиночный файл: как раньше
+    assert url_env.llm.start_args == []
+
+
+def test_url_batch_stop_during_summaries_rerun_does_only_remaining(ws, url_env, monkeypatch, wait_for):
+    order = _order_spy(monkeypatch, url_env)
+    url_env.items = url_items("a.mp4", "b.mp4")
+    bind = stop_when_chatting(url_env.llm)
+    job, ev = ws.enqueue_url_job("https://example.com/list", "large-v3", ["md"], "ru", "transcribe", None,
+                                 None, True, False, summary=True, summary_lang="ru")
+    bind(job)
+    assert ev.wait(10) and job["status"] == "stopped"
+    assert job["resume"]["sum_todo"]                            # саммари ещё нужны — сохранено
+    url_env.llm.before_stream = None
+    order.clear()
+    worker_mod.rerun(job["id"])
+    wait_for(lambda: job["status"] in ("done", "error"), timeout=10)
+    assert job["status"] == "done", job.get("error")
+    assert [o[0] for o in order if o[0] == "tr"] == []          # заново не распознавали
+    assert [o[1] for o in order if o[0] == "sum"] == ["a.mp4", "b.mp4"]
+
+
+def test_url_resume_old_state_sum_pending_still_summarized(ws, url_env, monkeypatch):
+    """Состояние прежней версии (sum_pending) после обновления: саммари всё равно делается."""
+    url_env.items = url_items("a.mp4", "b.mp4")
+    out = url_env.tmp / "inbox" / "old"
+    out.mkdir(parents=True)
+    md = out / "a.md"
+    md.write_text("# a\n\nтекст\n", encoding="utf-8")
+    key = "a.mp4|https://example.com/v/0"
+    job = make_job(ws, out, formats=("md",), lang="ru", kind="url", path="https://example.com/list",
+                   model="large-v3", language="ru", task="transcribe", prompt=None, prompt_source=None,
+                   hotwords=None, hotwords_source=None, vad_filter=True, batched=False, resumed=1)
+    job["output_dir"] = str(out)
+    job["resume"] = {"done": [key], "written": [str(md)], "used": [["", "a"]], "files": {key: [str(md)]},
+                     "stems": {key: ["", "a"]}, "dur": 4.0, "shares": {"ru": 4.0}, "sum_pending": key}
+    order = _order_spy(monkeypatch, url_env)
+    ORIG_RUN_URL(job)
+    assert job["status"] == "done", job.get("error")
+    assert [o[0] for o in order].count("tr") == 1               # распознан только b.mp4
+    assert [o[1] for o in order if o[0] == "sum"] == ["a.mp4", "b.mp4"]
+
+
+# ------------------------------------------------------------ режим «целиком на GPU» у клиента LLM
+
+def test_ensure_full_gpu_restarts_idle_model_once(llm_srv):
+    llm_mod.llm.ensure(full_gpu=True)
+    assert llm_srv.scripts == [llm_srv.STOP, llm_srv.START]
+    assert llm_srv.start_args == [llm_mod.LLM_BATCH_ARGS] and llm_mod.llm.full_gpu
+    llm_mod.llm.ensure(full_gpu=True)
+    llm_mod.llm.ensure()
+    assert llm_srv.scripts == [llm_srv.STOP, llm_srv.START]     # уже в нужном режиме — без перезапусков
+
+
+def test_ensure_full_gpu_does_not_restart_busy_model(llm_srv):
+    llm_srv.busy = True
+    llm_mod.llm.ensure(full_gpu=True)
+    assert llm_srv.scripts == [] and not llm_mod.llm.full_gpu
+
+
+def test_ensure_full_gpu_disabled_by_empty_args(llm_srv, monkeypatch):
+    monkeypatch.setattr(llm_mod, "LLM_BATCH_ARGS", [])
+    llm_mod.llm.ensure(full_gpu=True)
+    assert llm_srv.scripts == []
+
+
+def test_ensure_plain_start_has_no_extra_args(llm_srv):
+    llm_srv.models = None
+    llm_mod.llm.ensure()
+    assert llm_srv.start_args == [[]] and not llm_mod.llm.full_gpu
+
+
+def test_free_vram_for_whisper_unloads_only_full_gpu_model(llm_srv):
+    llm_mod.llm.free_vram_for_whisper()
+    assert llm_srv.scripts == []                                # обычный режим: обе модели помещаются
+    llm_mod.llm.ensure(full_gpu=True)
+    llm_srv.scripts.clear()
+    llm_mod.llm.free_vram_for_whisper()
+    assert llm_srv.scripts == [llm_srv.STOP] and not llm_mod.llm.full_gpu
+
+
+def test_free_vram_for_whisper_busy_model_logs_and_keeps_flag(llm_srv, caplog, monkeypatch):
+    monkeypatch.setattr(llm_mod, "LLM_TIMEOUT", 0.3)  # ждёт освобождения модели не дольше LLM_TIMEOUT
+    llm_mod.llm.ensure(full_gpu=True)
+    llm_srv.scripts.clear()
+    llm_srv.busy = True
+    llm_mod.llm.free_vram_for_whisper()
+    assert llm_srv.scripts == [] and llm_mod.llm.full_gpu
+    assert "may run out of VRAM" in caplog.text

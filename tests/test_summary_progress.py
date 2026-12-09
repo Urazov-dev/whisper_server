@@ -232,7 +232,7 @@ def test_summary_only_rerun_after_stop_starts_at_50_local(ws, llm_srv, monkeypat
 
 
 def test_url_multi_item_summary_progress_slices_per_item(ws, url_env, monkeypatch):
-    """Плейлист из 2 файлов: распознавание файла i — доля i*100/2 .. , саммари — (i*100+50)/2 .. ."""
+    """Плейлист из 2 файлов (пачка): сначала распознаются оба (0..50), затем саммари (50..100)."""
     fine_progress(ws, monkeypatch)
     url_env.llm.reply = ["w"] * 60
     url_env.items = url_items("a.mp4", "b.mp4")
@@ -242,9 +242,9 @@ def test_url_multi_item_summary_progress_slices_per_item(ws, url_env, monkeypatc
     h = rec.hist
     assert h == sorted(h)                                       # монотонно на всём пути
     assert all(p < 100 for p in h)                              # 100 — только по завершении задачи
-    # файл 0: распознавание (fake шлёт 50 → 25), саммари 25..50; файл 1: распознавание 50..100 → 62, саммари 75..100
-    assert h[0] == 12 and 25 in h and 62 in h and 75 in h
-    assert max(h[: h.index(62)]) <= 50                          # до распознавания второго — не дальше 50
+    # распознавание: файл 0 (fake шлёт 50) → 12, файл 1 → 37; саммари: файл 0 — 50..75, файл 1 — 75..100
+    assert h[0] == 12 and 37 in h and 50 in h and 75 in h
+    assert max(h[: h.index(50)]) < 50                           # пока идёт распознавание — меньше половины
 
 
 def test_url_single_summary_only_rerun_after_stop_starts_at_50(ws, url_env, monkeypatch, wait_for):

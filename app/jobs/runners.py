@@ -7,6 +7,9 @@ _UrlRun с короткими методами), item_audio, with_retries/retry_
 Легко сломать: load_audio и transcribe_audio брать как audio_mod.* / transcribe_mod.* (тесты подменяют их
 в тех модулях); item_audio, list_url_items, render, time, retry_pause — в ЭТОМ модуле; save_jobs и
 job_summary — как store.*; порядок шагов и save_resume после каждого файла определяют возобновление.
+Пачка с саммари (вариант А): сначала распознаются все файлы, затем enter_summary_phase выгружает Whisper и
+поднимает текстовую модель целиком на GPU; у локальных файлов саммари откладывается в конец очереди
+(summary_deferred), у ссылки — вторая фаза summarize_todo (resume["sum_todo"]).
 """
 import logging
 import re
@@ -17,7 +20,8 @@ from pathlib import Path
 
 import requests
 
-from app import audio as audio_mod, config, transcribe as transcribe_mod
+import app.summary.llm as llm_mod
+from app import audio as audio_mod, config, models, transcribe as transcribe_mod
 from app.errors import JobStopped, YtBlocked, err_text
 from app.formats import OUTPUT_FORMATS
 from app.jobs import store
@@ -55,15 +59,31 @@ def outputs_exist(out_dir, stem, formats):
     return any((out_dir / f"{stem}{OUTPUT_FORMATS[f]}").exists() for f in formats)
 
 
+def enter_summary_phase(job):
+    """Пачка (вариант А): все файлы распознаны — выгрузить Whisper и поднять текстовую модель целиком
+    на GPU. Не вышло (порт занят другим профилем и т.п.) — саммари само сообщит причину."""
+    job["stage"] = "готовлю саммари пачки"
+    models.manager.unload()
+    # Whisper ещё занят (синхронный запрос /v1/audio/transcriptions) — модель целиком на GPU не поместится
+    full = not any(s.get("loaded") for s in models.manager.status().values())
+    try:
+        llm_mod.llm.ensure(full_gpu=full)
+    except Exception as e:
+        log.warning("job %s: cannot start text model for batch summaries: %s", job["id"], str(e)[:300])
+
+
 def run_local_job(job):
     prev_started = job.get("started") if job.get("resumed") else None
     job.update(status="running", started=now_iso())
     src = Path(job["path"])
     td = job.get("transcript_done")  # расшифровка записана, саммари прервано (стоп, перезапуск)
+    deferred = job.pop("summary_deferred", None)  # саммари пачки: отложено до конца распознаваний
     reuse_stem = None
     if td and all(Path(x).is_file() for x in td.get("outputs", [])):
         md = next((x for x in td["outputs"] if x.endswith(".md")), None)
         if md:  # саммари по готовому .md, без повторного распознавания и без дубля расшифровки
+            if deferred:
+                enter_summary_phase(job)
             job["summary_outputs"] = store.job_summary(job, Path(md).read_text(encoding="utf-8"),
                                                  Path(md).parent, td["stem"], src.name,
                                                  detected=td.get("summary_lang") or (td.get("info") or {}).get("language"))
@@ -117,6 +137,18 @@ def run_local_job(job):
         # расшифровка готова: если саммари прервут, «Запустить снова» / перезапуск сделают только саммари
         job["transcript_done"] = {"outputs": list(outputs), "stem": stem, "info": res,
                                   "summary_lang": main_language(segs, info)}
+        if "md" in job["formats"] and store.summary_jobs_queued(exclude=job["id"]):
+            # пачка: саммари — после распознавания остальных файлов, когда Whisper можно выгрузить
+            # (по записанному .md; без .md отложить нечего — саммари сразу, как раньше)
+            with JOBS_LOCK:
+                stop = bool(job.get("stop_requested"))
+                if not stop:
+                    job.update(status="queued", summary_deferred=True, progress=50, outputs=list(outputs),
+                               stage="расшифровка готова, саммари — после остальных файлов", **res)
+            if stop:
+                raise JobStopped()
+            store.save_jobs()
+            return
         store.save_jobs()
         job["summary_outputs"] = store.job_summary(job, render("md", segs, info, meta), out_dir, stem, src.name,
                                              detected=main_language(segs, info))
@@ -202,8 +234,15 @@ class _UrlRun:
         self._load_written()
         self.total_dur, self.shares_acc = float(st.get("dur", 0.0)), dict(st.get("shares", {}))
         self.errors = []
+        self.langs = {}  # язык распознанного файла — для языка саммари (после перезапуска — по .md)
         self.should_stop = _stop_check(job)
-        self.pending = st.get("sum_pending")
+        # распознанные файлы, которым ещё нужно саммари (вторая фаза); sum_pending — состояние прежних версий
+        self.todo = [k for k in st.get("sum_todo", []) if k in self.done_keys]
+        if st.get("sum_pending") in self.done_keys and st["sum_pending"] not in self.todo:
+            self.todo.append(st["sum_pending"])
+        # пачка с саммари: распознавание — первая половина прогресса, саммари — вторая. Только с форматом md:
+        # саммари второй фазы читается из записанного .md (переживает стоп и перезапуск службы)
+        self.two_phase = self.multi and bool(job.get("summary")) and "md" in job["formats"]
 
     def _drop_lost(self):
         lost = {k for k in self.done_keys if not all(Path(x).is_file() for x in self.files_map.get(k, []))}
@@ -238,19 +277,19 @@ class _UrlRun:
             self.written = [Path(x) for x in st.get("written", []) if Path(x).is_file()]
             self.used = {(u[0], u[1].lower()) for u in st.get("used", [])}
 
-    def save_resume(self, sum_pending=None):
+    def save_resume(self):
         # новый объект целиком (а не правка на месте) — save_jobs сериализует его без гонок
         self.job["resume"] = {"done": sorted(self.done_keys), "written": [str(x) for x in self.written],
                               "used": [list(u) for u in self.used], "files": dict(self.files_map),
                               "stems": dict(self.stems_map), "dur": self.total_dur,
-                              "shares": dict(self.shares_acc), "sum_pending": sum_pending}
+                              "shares": dict(self.shares_acc), "sum_todo": list(self.todo)}
         store.save_jobs()
 
     def summarize_item(self, key, md_text, out_dir, stem, rel, i=0, detected=None):
         job, n = self.job, self.n
-        # доля файла i из n: вторая половина — саммари
-        sm = store.job_summary(job, md_text, out_dir, stem, rel, base=(i * 100 + 50) / n, span=50 / n,
-                               detected=detected)
+        # доля файла i из n: вторая половина — саммари (в пачке — вторая половина всей задачи)
+        base, span = (50 + i * 50 / n, 50 / n) if self.two_phase else ((i * 100 + 50) / n, 50 / n)
+        sm = store.job_summary(job, md_text, out_dir, stem, rel, base=base, span=span, detected=detected)
         if self.multi and job.get("summary_error"):  # ошибка саммари одного файла — в _errors.txt zip
             self.errors.append(f"{rel}: summary: {job.pop('summary_error')}")
             job["errors"] = list(self.errors)
@@ -258,19 +297,35 @@ class _UrlRun:
         self.files_map[key] = list(self.files_map.get(key, [])) + list(sm)
         if not self.multi:
             job["summary_outputs"] = list(sm)
-        self.save_resume(None)
+        self.todo.remove(key)
+        self.save_resume()
 
-    def finish_pending_summary(self, key, i, it):
-        """Саммари прервали: досчитать по готовому .md (файл уже распознан)."""
-        self.pending = None
-        md = next((x for x in self.files_map.get(key, []) if x.endswith(".md")
-                   and not Path(x).name.startswith("summary_")), None)
-        if md:
+    def summarize_todo(self, items):
+        """Вторая фаза: саммари распознанных файлов по готовым .md. В пачке перед ней Whisper
+        выгружается, а текстовая модель встаёт целиком на GPU (вариант А)."""
+        if not self.todo:
+            return
+        if not self.job.get("summary"):
+            self.todo.clear()
+            self.save_resume()
+            return
+        if self.two_phase:
+            enter_summary_phase(self.job)
+        where = {_item_key(it): (i, it) for i, it in enumerate(items)}
+        for key in list(self.todo):
+            if self.should_stop():
+                raise JobStopped()
+            i, it = where.get(key, (None, None))
+            md = next((x for x in self.files_map.get(key, []) if x.endswith(".md")
+                       and not Path(x).name.startswith("summary_")), None)
+            if it is None or not md:  # файла больше нет в списке или .md не заказан (саммари было сразу)
+                self.todo.remove(key)
+                self.save_resume()
+                continue
             self.job["stage"] = f"делаю саммари: {it['rel']}"
             self.summarize_item(key, Path(md).read_text(encoding="utf-8"), Path(md).parent,
-                                self.stems_map.get(key, ["", Path(md).stem])[1], it["rel"], i)
-        else:
-            self.save_resume(None)
+                                self.stems_map.get(key, ["", Path(md).stem])[1], it["rel"], i,
+                                detected=self.langs.get(key))
 
     def download(self, it, dl_stage):
         job = self.job
@@ -291,7 +346,8 @@ class _UrlRun:
         return transcribe_mod.transcribe_audio(
             audio, job["model"], job["language"], job["task"], job["prompt"], job["vad_filter"],
             progress=lambda p, i=i: job.__setitem__(
-                "progress", int((i * 100 + (p / 2 if job.get("summary") else p)) / n)),
+                "progress", int((i * 100 + p) / n / 2) if self.two_phase
+                else int((i * 100 + (p / 2 if job.get("summary") else p)) / n)),
             label=f"job {job['id']} {where}", hotwords=job["hotwords"],
             batched=job.get("batched", False), should_stop=self.should_stop)
 
@@ -330,18 +386,19 @@ class _UrlRun:
         job["interrupts"] = 0  # продвинулись: счётчик прерываний подряд начинается заново
         self.done_keys.add(key)
         # расшифровка файла сохранена до саммари: остановка или перезапуск во время саммари
-        # не заставят распознавать файл заново (sum_pending — саммари ещё нужно)
-        self.save_resume(key if job.get("summary") else None)
+        # не заставят распознавать файл заново (sum_todo — саммари ещё нужно, делается после всех файлов)
         if job.get("summary"):
+            self.todo.append(key)
+            self.langs[key] = main_language(segs, info)
+        self.save_resume()
+        if job.get("summary") and not self.two_phase:  # один файл или без .md — саммари сразу, как раньше
             self.summarize_item(key, render("md", segs, info, meta), out_dir, stem, it["rel"], i,
-                                detected=main_language(segs, info))
+                                detected=self.langs[key])
 
     def process_item(self, i, it):
         job, n = self.job, self.n
         key = _item_key(it)
         if key in self.done_keys:
-            if key == self.pending and job.get("summary"):
-                self.finish_pending_summary(key, i, it)
             return
         if self.should_stop():
             raise JobStopped()
@@ -350,7 +407,7 @@ class _UrlRun:
         # post_live: стрим окончен, но YouTube ещё не собрал запись — отдаёт сотнями мелких кусков
         slow = " недавнего стрима (медленно)" if it.get("live_status") == "post_live" else ""
         dl_stage = f"скачиваю звук{slow}: {where}"
-        job.update(stage=dl_stage, progress=int(i * 100 / n))
+        job.update(stage=dl_stage, progress=int(i * (50 if self.two_phase else 100) / n))
         try:
             segs, info = self.recognize(i, it, where, dl_stage)
             self.save_item(i, it, key, segs, info, rel_dir, stem)
@@ -397,4 +454,5 @@ def run_url_job(job):
     run = _UrlRun(job, items, title)
     for i, it in enumerate(items):
         run.process_item(i, it)
+    run.summarize_todo(items)
     run.finish()

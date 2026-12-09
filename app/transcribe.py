@@ -4,7 +4,8 @@
 prompt, hotwords, temperature, multilingual), _decode_segments (сегменты + прогресс + проверка
 остановки после каждого сегмента), pick_language, _is_oom (нехватка видеопамяти -> откат пакетного
 режима на обычный с исходными kwargs).
-Зависимости: app.models (manager), app.config, app.errors (JobStopped), faster_whisper.
+Зависимости: app.models (manager), app.config, app.errors (JobStopped), app.summary.llm
+(освободить VRAM от текстовой модели в режиме пачки), faster_whisper.
 Легко сломать: manager брать как models.manager, BatchedInferencePipeline/pick_language/gc/time —
 через этот модуль (тесты подменяют их здесь); JobStopped не должен путаться с OOM-откатом.
 """
@@ -14,6 +15,7 @@ import time
 
 from faster_whisper import BatchedInferencePipeline
 
+import app.summary.llm as llm_mod
 from app import config, models
 from app.errors import JobStopped
 
@@ -81,6 +83,7 @@ def transcribe_audio(audio, model_name, language=None, task="transcribe", prompt
     распознаются независимо (без текста предыдущего). Не хватило видеопамяти — обычный режим."""
     if should_stop and should_stop():  # остановили, пока скачивался звук: модель не загружать
         raise JobStopped()
+    llm_mod.llm.free_vram_for_whisper(should_stop)  # текстовая модель целиком на GPU (саммари пачки) — выгрузить
     slot = models.manager.acquire(model_name)
     try:
         with models.manager.infer_lock:
