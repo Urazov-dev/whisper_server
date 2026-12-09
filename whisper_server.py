@@ -80,6 +80,13 @@ from faster_whisper import BatchedInferencePipeline, WhisperModel, decode_audio 
 from pydantic import BaseModel  # noqa: E402
 import requests  # noqa: E402
 
+# Пакет app: импортировать только ПОСЛЕ загрузки whisper.env выше (LLM_* и SUMMARY_* читаются при импорте).
+import app.summary.llm as llm_mod  # noqa: E402
+from app.errors import JobStopped  # noqa: E402
+from app.formats import OUTPUT_FORMATS  # noqa: E402
+from app.summary.llm import LLMTruncated  # noqa: E402,F401
+from app.summary.summarize import _md_lang, _summary_lang, summarize_md, write_summary  # noqa: E402
+
 # ---------------- CONFIG ----------------
 HOST = os.getenv("HOST", "0.0.0.0")
 PORT = int(os.getenv("PORT", "9000"))
@@ -143,8 +150,6 @@ if DEVICE == "auto":
     DEVICE = "cuda" if ctranslate2.get_cuda_device_count() > 0 else "cpu"
 if not COMPUTE_TYPE:
     COMPUTE_TYPE = "float16" if DEVICE == "cuda" else "int8"
-
-OUTPUT_FORMATS = {"md": ".md", "txt": ".txt", "srt": ".srt", "vtt": ".vtt", "json": ".json"}
 
 LOG_FILE = os.getenv("LOG_FILE", str(BASE_DIR / "whisper.log"))  # пусто = только консоль
 _handlers = [logging.StreamHandler()]
@@ -447,10 +452,6 @@ def render(fmt, segs, info, meta):
     raise ValueError(fmt)
 
 
-class JobStopped(Exception):
-    """Пользователь остановил задачу (POST /v1/jobs/{id}/stop) — не ошибка."""
-
-
 class YtBlocked(RuntimeError):
     """YouTube требует подтвердить, что запрос не от бота: ждать или обновить cookies.
     need_cookies — cookies ещё не подключены (появятся — задачу можно повторить сразу)."""
@@ -552,451 +553,8 @@ def transcribe_audio(audio, model_name, language=None, task="transcribe", prompt
     return segs, info
 
 
-# ---------------- SUMMARY: local text LLM (llama-server, profile qwen-text) ----------------
+# ---------------- SUMMARY: связка с задачами (сама логика — в пакете app.summary) ----------------
 # Профиль и порядок работы — whisper-summary-profile.md. На порту одновременно один профиль llama-server.
-LLM_URL = os.getenv("LLM_URL", "http://127.0.0.1:8080").rstrip("/")
-LLM_MODEL = os.getenv("LLM_MODEL", "qwen-text")
-# профили, которые можно остановить ради саммари, если они простаивают
-LLM_SWITCHABLE = [m.strip() for m in os.getenv("LLM_SWITCHABLE", "qwen-vision").split(",") if m.strip()]
-LLM_START_SCRIPT = os.getenv("LLM_START_SCRIPT", r"C:\llama\scripts\start-text-qwen4.ps1")
-LLM_STOP_SCRIPT = os.getenv("LLM_STOP_SCRIPT", r"C:\llama\scripts\stop-llama.ps1")
-LLM_TIMEOUT = float(os.getenv("LLM_TIMEOUT", "600"))      # первый запрос после сна + длинный текст
-LLM_MAX_TOKENS = int(os.getenv("LLM_MAX_TOKENS", "4096"))  # длина ответа (саммари одной части)
-SUMMARY_CHUNK_CHARS = int(os.getenv("SUMMARY_CHUNK_CHARS", "60000"))  # длиннее — делим на части
-SUMMARY_LANGS = ("en", "ru")
-
-
-class LLMTruncated(RuntimeError):
-    """Ответ модели оборван (лимит длины или контекста); text — то, что успело прийти."""
-
-    def __init__(self, text):
-        super().__init__("ответ модели оборван по лимиту длины")
-        self.text = text
-
-
-class TextLLM:
-    """Клиент llama-server: поднять профиль qwen-text, спросить (потоком, с проверкой остановки),
-    выгрузить — только если модель сейчас никто не использует (ни мы, ни другие клиенты)."""
-
-    def __init__(self):
-        self._lock = threading.RLock()  # запуск/остановка профиля
-        self.active = 0                 # наши запросы прямо сейчас
-
-    def _get(self, path, timeout=5):
-        with urllib.request.urlopen(urllib.request.Request(LLM_URL + path), timeout=timeout) as r:
-            return json.loads(r.read().decode("utf-8"))
-
-    def models(self):
-        """id моделей на порту или None, если сервер не отвечает."""
-        try:
-            data = self._get("/v1/models")
-        except Exception:
-            return None
-        return [m.get("id") for m in data.get("data", []) if isinstance(m, dict)]
-
-    def n_ctx(self):
-        try:
-            for m in self._get("/v1/models").get("data", []):
-                if m.get("id") == LLM_MODEL:
-                    return int((m.get("meta") or {}).get("n_ctx") or 0) or None
-        except Exception:
-            pass
-        return None
-
-    def busy(self):
-        """Кто-то (в т.ч. другой клиент) сейчас обрабатывает запрос."""
-        try:
-            return any(s.get("is_processing") for s in self._get("/slots"))
-        except Exception:
-            return True  # занятость неизвестна — считаем занятым: чужой профиль не трогаем
-
-    def _script(self, path):
-        # вывод — во временный файл, не pipe: llama-server наследует хэндлы, и pipe не закроется
-        with tempfile.TemporaryFile() as out:
-            code = subprocess.run(["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", path],
-                                  stdin=subprocess.DEVNULL, stdout=out, stderr=subprocess.STDOUT,
-                                  timeout=900).returncode
-            out.seek(0)
-            raw = out.read()[-2000:]
-        try:  # вывод PowerShell в файл — в кодировке консоли (OEM), не UTF-8
-            text = raw.decode("oem")
-        except (LookupError, UnicodeDecodeError):
-            text = raw.decode("utf-8", "replace")
-        text = text[-500:]
-        return code, text
-
-    def ensure(self):
-        """Профиль qwen-text готов к запросу; иначе RuntimeError с понятной причиной."""
-        with self._lock:
-            ids = self.models()
-            if ids and LLM_MODEL in ids:
-                return
-            if ids:
-                other = [i for i in ids if i not in LLM_SWITCHABLE]
-                if other:  # например qwen-coder для Claude Code — не трогаем
-                    raise RuntimeError(f"порт LLM занят профилем {', '.join(ids)} — саммари не сделано")
-                if self.busy():
-                    raise RuntimeError(f"профиль {', '.join(ids)} сейчас занят работой — саммари не сделано")
-                if self.models() != ids:  # за время проверки профиль сменился — не останавливаем вслепую
-                    raise RuntimeError("профиль LLM сменился во время проверки — саммари не сделано")
-                log.info("LLM: switching %s -> %s", ids, LLM_MODEL)
-                self._script(LLM_STOP_SCRIPT)
-            log.info("LLM: starting %s", LLM_START_SCRIPT)
-            code, text = self._script(LLM_START_SCRIPT)
-            ids = self.models()
-            if code != 0 or not ids or LLM_MODEL not in ids:
-                raise RuntimeError(f"не удалось запустить {LLM_MODEL} (код {code}): {text.strip()[-300:]}")
-            log.info("LLM: %s ready", LLM_MODEL)
-
-    @contextlib.contextmanager
-    def using(self):
-        """Модель занята нами (unload_if_idle её не тронет)."""
-        with self._lock:
-            self.active += 1
-        try:
-            yield
-        finally:
-            with self._lock:
-                self.active -= 1
-
-    def chat(self, messages, should_stop=None, progress=None):
-        """Ответ модели целиком (оборван по лимиту — LLMTruncated). Поток читается по кусочкам: остановка задачи обрывает соединение,
-        и llama-server прекращает генерацию."""
-        body = json.dumps({"model": LLM_MODEL, "temperature": 0.3, "max_tokens": LLM_MAX_TOKENS,
-                           "stream": True, "messages": messages}).encode("utf-8")
-        req = urllib.request.Request(LLM_URL + "/v1/chat/completions", data=body,
-                                     headers={"Content-Type": "application/json"})
-        parts, finish = [], None
-        with self._lock:
-            self.active += 1
-        try:
-            if should_stop and should_stop():
-                raise JobStopped()
-            with urllib.request.urlopen(req, timeout=LLM_TIMEOUT) as r:
-                for raw in r:
-                    if should_stop and should_stop():
-                        raise JobStopped()
-                    line = raw.decode("utf-8", "replace").strip()
-                    if not line.startswith("data:"):
-                        continue
-                    data = line[5:].strip()
-                    if data == "[DONE]":
-                        break
-                    try:
-                        obj = json.loads(data)
-                    except ValueError:
-                        continue
-                    if isinstance(obj, dict) and obj.get("error"):  # ошибка сервера посреди потока
-                        err = obj["error"]
-                        raise RuntimeError("LLM: " + str(err.get("message") if isinstance(err, dict) else err))
-                    try:
-                        ch = obj["choices"][0]
-                    except (KeyError, IndexError, TypeError):
-                        continue
-                    finish = ch.get("finish_reason") or finish
-                    parts.append((ch.get("delta") or {}).get("content") or "")
-                    if progress and len(parts) % 20 == 0:  # кусок потока ~ токен; длина ответа заранее неизвестна
-                        progress(min(0.95, len(parts) / SUMMARY_EXPECTED_TOKENS))
-        finally:
-            with self._lock:
-                self.active -= 1
-        text = "".join(parts).strip()
-        if finish == "length":
-            raise LLMTruncated(text)
-        return text
-
-    def unload_if_idle(self):
-        """Выгрузить qwen-text (stop-llama.ps1), если он запущен и его никто не использует.
-        Чужие профили (vision, coder) не трогаем. True — выгрузили."""
-        with self._lock:
-            if self.active:
-                return False
-            ids = self.models()
-            if not ids or LLM_MODEL not in ids:
-                return False
-            for _ in range(10):  # оборванный нами запрос сервер снимает не мгновенно
-                if not self.busy():
-                    break
-                time.sleep(0.5)
-            else:
-                log.info("LLM: %s is busy with another client, not unloading", LLM_MODEL)
-                return False
-            ids = self.models()  # stop-llama.ps1 гасит любой профиль: убедиться, что это всё ещё наш
-            if not ids or LLM_MODEL not in ids:
-                return False
-            code, _ = self._script(LLM_STOP_SCRIPT)
-            log.info("LLM: %s unloaded (code %s)", LLM_MODEL, code)
-            return code == 0
-
-
-llm = TextLLM()
-
-SUMMARY_PROMPTS = {
-    "en": {
-        "system": "You write thesis-style summaries of transcripts of lectures, talks, meetings and videos. "
-                  "Use only the transcript, invent nothing. The transcript may be in any language; "
-                  "always write the summary in English.",
-        "task": "Write a complete thesis-style summary of the transcript below in Markdown:\n"
-                "## Overview — 2–4 sentences: what it is about, who speaks, the purpose.\n"
-                "Then 2–8 thematic sections in the order of the recording, each with its own short specific "
-                "## heading (2–6 words, not \"Key points\"): every substantial thesis as one bullet with the "
-                "timecode [hh:mm:ss] from the transcript; cover the whole recording, do not skip parts.\n"
-                "## Terms and definitions — if any.\n"
-                "## Conclusions and action items — if any.\n"
-                "Right under every ## heading put one line starting with \"> \": what exactly this section "
-                "says, at most 15 words, so that the reader can decide whether to read it.\n"
-                "Reply with the summary only.",
-        "part": "This is part {i} of {n} of one transcript. Summarise only this part, the whole of it up to its "
-                "last timecode. Instead of the structure above write only 1–5 thematic ## sections: no Overview, no Terms, no Conclusions "
-                "(they are written later for the whole recording).",
-        "merge": "Below are the thematic sections of a summary of one recording; they are already in the final "
-                 "document, do not repeat them. Write only the missing sections:\n"
-                 "## Overview — first; 2–4 sentences: what the whole recording is about, who speaks, the purpose.\n"
-                 "## Terms and definitions — if any.\n"
-                 "## Conclusions and action items — if any.\n"
-                 "Be brief. Right under every ## heading put one line starting with \"> \": what the section "
-                 "says, at most 15 words. Reply with these sections only.",
-        "index": ("Index", "Section", "Lines", "About", "Obsidian",
-                  "Read the index first, then only the lines you need."),
-        "title": "Summary",
-    },
-    "ru": {
-        "system": "Ты делаешь тезисные конспекты расшифровок лекций, докладов, созвонов и видео. "
-                  "Пиши только по тексту, ничего не выдумывай. Расшифровка может быть на любом языке; "
-                  "конспект всегда пиши по-русски.",
-        "task": "Сделай полный тезисный конспект расшифровки ниже в Markdown:\n"
-                "## О чём — 2–4 предложения: тема, кто говорит, цель.\n"
-                "Затем 2–8 тематических разделов в порядке записи, у каждого свой короткий конкретный "
-                "заголовок ## (2–6 слов, не «Тезисы»): все существенные тезисы, по пункту на тезис, с таймкодом "
-                "[чч:мм:сс] из текста; охвати всю запись, не пропускай части.\n"
-                "## Термины и определения — если есть.\n"
-                "## Выводы и задачи — если есть.\n"
-                "Сразу под каждым заголовком ## — одна строка, начинающаяся с «> »: что именно в этом разделе, "
-                "не больше 15 слов, чтобы читатель решил, нужен ли он ему.\n"
-                "Ответь только конспектом.",
-        "part": "Это часть {i} из {n} одной расшифровки. Сделай конспект только этой части, всей, до последнего "
-                "таймкода. Вместо структуры выше напиши только 1–5 тематических разделов ##: без «О чём», терминов и выводов "
-                "(они пишутся потом для всей записи).",
-        "merge": "Ниже тематические разделы конспекта одной записи; они уже в готовом документе, не повторяй их. "
-                 "Напиши только недостающие разделы:\n"
-                 "## О чём — первым; 2–4 предложения: тема всей записи, кто говорит, цель.\n"
-                 "## Термины и определения — если есть.\n"
-                 "## Выводы и задачи — если есть.\n"
-                 "Пиши кратко. Сразу под каждым заголовком ## — одна строка с «> »: что в разделе, не больше "
-                 "15 слов. Ответь только этими разделами.",
-        "index": ("Индекс", "Раздел", "Строки", "О чём", "Obsidian",
-                  "Сначала прочитай индекс, затем только нужные строки."),
-        "title": "Саммари",
-    },
-}
-
-
-def _summary_lang(v):
-    """Набор подсказок: ru — русский, остальные языки — английский с указанием языка ответа."""
-    return v if v in SUMMARY_LANGS else "en"
-
-
-def _summary_system(lang):
-    P = SUMMARY_PROMPTS[_summary_lang(lang)]
-    if lang in SUMMARY_LANGS:
-        return P["system"]
-    return P["system"].replace("always write the summary in English.",
-                               f"always write the summary in the transcript's language (ISO code '{lang}').")
-
-
-def _chunk_text(text, limit):
-    """Делит md по абзацам на части не длиннее limit символов (абзац длиннее limit режется)."""
-    parts, cur = [], ""
-    for para in text.split("\n\n"):
-        while len(para) > limit:
-            if cur:
-                parts.append(cur)
-                cur = ""
-            parts.append(para[:limit])
-            para = para[limit:]
-        if cur and len(cur) + len(para) + 2 > limit:
-            parts.append(cur)
-            cur = ""
-        cur = f"{cur}\n\n{para}" if cur else para
-    if cur:
-        parts.append(cur)
-    return parts
-
-
-SUMMARY_EXPECTED_TOKENS = 2000  # типичная длина ответа — для полосы прогресса саммари
-
-
-def summarize_md(md_text, lang="en", should_stop=None, progress=None):
-    """Тезисное саммари расшифровки (.md). Длинную — частями: их разделы склеивает код,
-    общие разделы (о чём, термины, выводы) — последним запросом."""
-    with llm.using():  # выгрузка не погасит модель между запуском и запросом
-        return _summarize(md_text, lang, should_stop, progress)
-
-
-def _summarize(md_text, lang, should_stop, progress=None):
-    P = SUMMARY_PROMPTS[_summary_lang(lang)]
-    llm.ensure()
-    limit = SUMMARY_CHUNK_CHARS
-    ctx = llm.n_ctx()
-    if ctx:  # ~2.5 символа на токен (кириллица), запас на инструкцию и ответ
-        limit = max(4000, min(limit, int((ctx - LLM_MAX_TOKENS - 1500) * 2.5)))
-    chunks = _chunk_text(md_text, limit)
-    sys_msg = {"role": "system", "content": _summary_system(lang)}
-    calls = 1 if len(chunks) <= 1 else len(chunks) + 1  # части + склейка, доля прогресса поровну
-
-    best = 0.0
-
-    def report(v):  # повтор оборванной части не отматывает прогресс назад
-        nonlocal best
-        best = max(best, v)
-        progress(best)
-
-    def step(k):
-        return (lambda f: report((k + f) / calls)) if progress else None
-    if len(chunks) <= 1:
-        try:
-            return llm.chat([sys_msg, {"role": "user", "content": P["task"] + "\n\n" + md_text}], should_stop,
-                            progress=step(0))
-        except LLMTruncated as e:  # ответ не поместился: тем же путём, что длинная запись
-            chunks = _halves(md_text)
-            if not chunks:
-                return _whole_lines(e.text)
-            log.info("summary: answer truncated, splitting the transcript")
-            calls = len(chunks) + 1
-
-    def part(i, text, depth=0):
-        try:
-            return [_sections(llm.chat([sys_msg, {"role": "user", "content": P["task"] + "\n"
-                                        + P["part"].format(i=i + 1, n=len(chunks)) + "\n\n" + text}],
-                                       should_stop, progress=step(i)))]
-        except LLMTruncated as e:
-            halves = _halves(text) if depth < SUMMARY_MAX_SPLITS else []
-            if not halves:
-                log.warning("summary: part %d/%d is truncated", i + 1, len(chunks))
-                return [_sections(_whole_lines(e.text))]
-            log.info("summary: part %d/%d truncated, splitting it", i + 1, len(chunks))
-            return [x for h in halves for x in part(i, h, depth + 1)]
-
-    body = "\n\n".join(x for i, c in enumerate(chunks) for x in part(i, c) if x)
-    if not body:
-        return ""  # job_summary сообщит об ошибке
-    src = body
-    if len(src) > limit:  # очень длинная запись: для общих разделов хватит заголовков и строк «> »
-        src = "\n".join(x for x in body.split("\n") if x.startswith(("## ", ">")))[:limit]
-    try:
-        common = llm.chat([sys_msg, {"role": "user", "content": P["merge"] + "\n\n" + src}], should_stop,
-                          progress=step(len(chunks)))
-    except LLMTruncated as e:
-        log.warning("summary: overview is truncated")
-        common = _whole_lines(e.text)
-    heads = re.split(r"(?m)^(?=##\s)", _sections(common))  # ["", «О чём», «Термины», «Выводы»]
-    heads = [h.strip() for h in heads if h.strip()]
-    return "\n\n".join(heads[:1] + [body] + heads[1:])
-
-
-SUMMARY_MAX_SPLITS = 3  # сколько раз делить пополам часть, ответ на которую оборван
-
-
-def _halves(text):
-    """Текст двумя половинами по границе абзаца, ближайшей к середине; короткий или из одного абзаца — []."""
-    paras = text.strip().split("\n\n")
-    if len(text) < 4000 or len(paras) < 2:
-        return []
-    pos, cuts = 0, []
-    for k, x in enumerate(paras[:-1], 1):
-        pos += len(x) + 2
-        cuts.append((abs(pos - len(text) / 2), k))
-    k = min(cuts)[1]
-    return ["\n\n".join(paras[:k]), "\n\n".join(paras[k:])]
-
-
-def _whole_lines(text):
-    """Оборванный ответ без последней, недописанной строки."""
-    return text.rpartition("\n")[0].rstrip() or text
-
-
-def _sections(text):
-    """Ответ с первого раздела ## (без общего заголовка # перед ним) и без линий --- по краям."""
-    m = re.search(r"(?m)^##\s", text)
-    return re.sub(r"(?:\s*^-{3,}\s*)+\Z", "", text[m.start():] if m else text, flags=re.M).strip()
-
-
-def _keep(h, extra):
-    """Буквы, цифры и знаки extra; остальное — пробел. Огласовки (иврит и др.) — часть буквы."""
-    return "".join(c if c.isalnum() or c in extra or unicodedata.category(c)[0] == "M" else " " for c in h)
-
-
-def _clean_heading(h):
-    """Заголовок, на который одинаково надёжно ссылаются GitHub/VS Code (slug) и Obsidian (текст)."""
-    return " ".join(_keep(h.replace("\ufe0f", ""), ".,'’()+?!-").split())
-
-
-def _slug(h):
-    return "".join(c for c in h.lower().strip() if c.isalnum() or c in " -_"
-                   or unicodedata.category(c)[0] == "M").replace(" ", "-")
-
-
-def add_index(title, text, lang):
-    """md саммари: заголовок, индекс разделов ## (ссылка, строки, о чём — из строки «> » под
-    заголовком), текст. Номера строк и ссылки считает код. Меньше двух разделов — без индекса."""
-    name, col_s, col_l, col_a, col_o, note = SUMMARY_PROMPTS[_summary_lang(lang)]["index"]
-    title = " ".join(title.split())
-    text = "\n".join(text.splitlines()).strip()  # \r\n, U+2028 и т. п. — в обычный перевод строки
-    lines, secs = text.split("\n"), []
-    seen, fence = {_slug(title), _slug(name)}, ""
-    for i, line in enumerate(lines):
-        f = re.match(r" {0,3}(`{3,}(?=[^`]*$)|~{3,})(.*)", line)
-        if f and not fence:
-            fence = f.group(1)
-        elif f and f.group(1).startswith(fence) and not f.group(2).strip():
-            fence = ""  # закрывает такой же знак не короче открывающего
-        m = None if fence else re.match(r"##\s+(.+?)\s*#*$", line)
-        if not m:
-            continue
-        h = base = _clean_heading(m.group(1))
-        if not _slug(h):  # одни знаки или эмодзи
-            h = base = f"{col_s} {len(secs) + 1}"
-        k = 2
-        while _slug(h) in seen:
-            h, k = f"{base} ({k})", k + 1
-        seen.add(_slug(h))
-        lines[i] = f"## {h}"
-        nxt = next((x.strip() for x in lines[i + 1:i + 4] if x.strip()), "")
-        secs.append((i, h, nxt.lstrip("> ") if nxt.startswith(">") else ""))
-    if len(secs) < 2:
-        return f"# {title}\n\n{text}\n"
-    head = [f"# {title}", "", f"**{name}.** {note}", "",
-            f"| {col_s} | {col_l} | {col_a} | {col_o} |", "|---|---|---|---|"]
-    off = len(head) + len(secs) + 1  # строк перед текстом: шапка, строки таблицы, пустая
-    ends = [s[0] for s in secs[1:]] + [len(lines)]
-    for (i, h, about), end in zip(secs, ends):
-        while end > i + 1 and not lines[end - 1].strip():
-            end -= 1
-        about = about.replace("|", "\\|")
-        head.append(f"| [{h}](#{_slug(h)}) | {off + i + 1}–{off + end} | {about} | [[#{h}]] |")
-    return "\n".join(head + [""] + lines) + "\n"
-
-
-def write_summary(text, out_dir, stem, formats, lang, source):
-    """summary_<имя>.<формат>: md и txt — текст, json — {source, language, summary}; для srt/vtt
-    саммари нет. Ни одного подходящего формата — md. Возвращает пути."""
-    P = SUMMARY_PROMPTS[_summary_lang(lang)]
-    paths = []
-    for f in [f for f in formats if f in ("md", "txt", "json")] or ["md"]:
-        p = Path(out_dir) / f"summary_{stem}{OUTPUT_FORMATS[f]}"
-        if f == "json":
-            body = json.dumps({"source": source, "language": lang, "summary": text}, ensure_ascii=False, indent=2)
-        elif f == "md":
-            try:
-                body = add_index(f"{P['title']}: {source}", text, lang)
-            except Exception:  # без индекса, но саммари не терять
-                log.exception("summary index failed for %s", source)
-                body = f"# {P['title']}: {source}\n\n{text}\n"
-        else:
-            body = text + "\n"
-        p.write_text(body, encoding="utf-8")
-        paths.append(str(p))
-    return paths
 
 
 def summary_lang_for(job, detected=None):
@@ -1007,12 +565,6 @@ def summary_lang_for(job, detected=None):
         if l not in ("auto", "multi") and re.fullmatch(r"[a-z]{2,3}(-[a-z]+)?", l):
             return l
     return "en"
-
-
-def _md_lang(md_text):
-    """language: из frontmatter готового .md — для досчёта саммари, когда Whisper уже не запускали."""
-    m = re.search(r"^language:\s*([A-Za-z-]+)\s*$", md_text[:2000], re.M)
-    return m.group(1) if m else None
 
 
 def job_summary(job, md_text, out_dir, stem, where, base=50, span=50, detected=None):
@@ -1043,7 +595,7 @@ def unload_llm_async():
     """Выгрузка текстовой модели в фоне (stop-llama.ps1 — несколько секунд)."""
     def run():
         try:
-            llm.unload_if_idle()
+            llm_mod.llm.unload_if_idle()
         except Exception:
             log.exception("LLM unload failed")
     threading.Thread(target=run, daemon=True).start()
