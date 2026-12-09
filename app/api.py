@@ -2,7 +2,8 @@
 
 Главное: app, check_auth/resolve_model/parse_formats/check_allowed_path, /v1/local/transcribe, /v1/url/transcribe,
 /v1/upload, /v1/jobs* (тонкие обёртки над app.jobs.worker), /v1/cookies, /v1/audio/transcriptions, /, /health, /unload.
-Зависимости: app.jobs.{store,runners,worker}, app.models, app.audio, app.transcribe, app.render, app.config.
+Новые группы эндпоинтов — в app.routes.* (APIRouter), здесь только include_router.
+Зависимости: app.auth, app.uploads, app.routes, app.jobs.{store,runners,worker}, app.models, app.audio, app.transcribe, app.render, app.config.
 Легко сломать: тесты подменяют check_allowed_path здесь, а load_audio/transcribe_audio в app.audio/app.transcribe
 (вызовы через audio_mod.*/transcribe_mod.*); коды ответов, тексты ошибок и порядок проверок (ключ -> путь -> модель).
 Этот модуль не должен импортировать whisper_server; воркер здесь не стартует (его запускает whisper_server).
@@ -13,7 +14,6 @@ import os
 import re
 import shutil
 import tempfile
-from datetime import datetime
 from pathlib import Path
 from typing import List, Optional
 
@@ -22,20 +22,18 @@ from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, PlainTex
 from pydantic import BaseModel
 
 from app import audio as audio_mod, config, models, transcribe as transcribe_mod
+from app import uploads
+from app.auth import check_auth
 from app.formats import OUTPUT_FORMATS
 from app.jobs import runners, store, worker
 from app.jobs.store import JOBS
+from app.routes import md_summary as md_routes
 from app.render import render
-from app.sources.common import _safe_name
 from app.sources.youtube import NotSignedIn, has_cookies, write_cookies_file
 
 log = logging.getLogger("whisper")
 app = FastAPI(title="Whisper server")
-
-
-def check_auth(authorization):
-    if config.API_KEY and authorization != f"Bearer {config.API_KEY}":
-        raise HTTPException(401, "Invalid API key")
+app.include_router(md_routes.router)  # POST /v1/summary/md — саммари из готовых .md
 
 
 def resolve_model(name):
@@ -198,15 +196,10 @@ def upload(
     check_auth(authorization)
     name = resolve_model(model)
     fmts = parse_formats(formats)
-    day_dir = Path(config.INBOX_DIR) / datetime.now().strftime("%Y-%m-%d")
-    day_dir.mkdir(parents=True, exist_ok=True)
+    day_dir = uploads.day_dir()
     jobs = []
     for uf in files:
-        dst = day_dir / _safe_name(uf.filename)
-        if dst.exists():
-            dst = dst.with_name(f"{dst.stem}_{datetime.now():%H%M%S}{dst.suffix}")
-        with open(dst, "wb") as out:
-            shutil.copyfileobj(uf.file, out, 1024 * 1024)
+        dst = uploads.save_upload(uf, day_dir)
         job, _ = worker.enqueue_job(dst, day_dir, name, fmts, language or None, "transcribe",
                              prompt or None, "request" if prompt else None,
                              hotwords or None, "request" if hotwords else None, source="web",

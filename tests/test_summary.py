@@ -40,6 +40,7 @@ from app.jobs import worker as worker_mod
 _WS = importlib.import_module("whisper_server")
 ORIG_RUN_LOCAL = runners.run_local_job
 ORIG_RUN_URL = runners.run_url_job
+ORIG_RUN_MD = importlib.import_module("app.jobs.md_summary").run_md_job
 
 AUDIO = np.zeros(16000, dtype=np.float32)
 NODE = shutil.which("node")
@@ -299,6 +300,7 @@ def real_runners(ws, monkeypatch):
     """conftest подменяет run_*_job заглушкой; здесь возвращаем настоящие (Whisper/сеть — заглушки ниже)."""
     monkeypatch.setattr(runners, "run_local_job", ORIG_RUN_LOCAL)
     monkeypatch.setattr(runners, "run_url_job", ORIG_RUN_URL)
+    monkeypatch.setattr(importlib.import_module("app.jobs.md_summary"), "run_md_job", ORIG_RUN_MD)
 
     def no_network(*a, **kw):
         raise RuntimeError("сеть в тестах отключена")

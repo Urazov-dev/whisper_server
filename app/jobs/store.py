@@ -1,7 +1,8 @@
 """Хранилище задач: JOBS, замки, очередь, сохранение в STATE_FILE и восстановление после перезапуска.
 
 Главное: JOBS/JOB_EVENTS/JOB_QUEUE/JOBS_LOCK/STATE_LOCK, save_jobs (tmp + replace под STATE_LOCK),
-restore_jobs, prune_jobs, public (ответ API без служебных ключей), job_summary (саммари для задачи),
+add_job (новая задача: список, событие, очередь), summary_jobs_queued, restore_jobs, prune_jobs, public (ответ API
+без служебных ключей), job_summary (саммари для задачи),
 delete_job_files/_job_result_paths/prune_empty_dirs (файлы результатов; нужны restore_jobs).
 Зависимости: app.config, app.render, app.errors, app.summary.summarize. Других модулей app.jobs тут нет (цикл).
 Легко сломать: JOBS/JOBS_LOCK/JOB_EVENTS — по одному объекту на процесс (не пересоздавать); JOB_QUEUE
@@ -136,6 +137,16 @@ def restore_jobs():
     if saved:
         log.info("Restored %d job(s) from %s, %d resumed", len(saved), config.STATE_FILE, len(resume))
     return len(resume)
+
+
+def add_job(job):
+    """Новая задача: в список, событие «готово» (для запроса с wait), в очередь. Возвращает событие."""
+    ev = threading.Event()
+    with JOBS_LOCK:
+        JOBS[job["id"]] = job
+        JOB_EVENTS[job["id"]] = ev
+    JOB_QUEUE.put(job["id"])
+    return ev
 
 
 def summary_jobs_queued(exclude=None):

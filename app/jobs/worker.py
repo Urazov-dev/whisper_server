@@ -1,9 +1,9 @@
 """Очередь и воркер: фоновые потоки, постановка задач, остановка, повторный запуск, удаление.
 
-Главное: job_worker (берёт задачу из store.JOB_QUEUE, вызывает runners.run_*_job, разбирает JobStopped/
+Главное: job_worker (берёт задачу из store.JOB_QUEUE, вызывает runners.run_*_job или md_summary.run_md_job, разбирает JobStopped/
 YtBlocked/ошибки), retry_loop + release_blocked (отложенные из-за блокировки YouTube), enqueue_job/
 enqueue_url_job, stop/stop_all/rerun/delete (логика эндпоинтов; api.py лишь проверяет ключ), start().
-Зависимости: app.jobs.store, app.jobs.runners, app.models, app.summary.llm, app.config, app.errors.
+Зависимости: app.jobs.store, app.jobs.runners, app.jobs.md_summary, app.models, app.summary.llm, app.config, app.errors.
 Легко сломать: потоки стартуют ОДИН раз через start() (его зовёт whisper_server при импорте); run_*_job
 вызывать как runners.run_*_job, очередь — как store.JOB_QUEUE (тесты подменяют их); unload_llm_async и time —
 в этом модуле; замок JOBS_LOCK берётся при взятии задачи и в stop/delete: не вызывать save_jobs под ним.
@@ -20,7 +20,7 @@ from fastapi import HTTPException
 import app.summary.llm as llm_mod
 from app import config, models
 from app.errors import JobStopped, YtBlocked, err_text
-from app.jobs import runners, store
+from app.jobs import md_summary, runners, store
 from app.jobs.store import JOB_EVENTS, JOBS, JOBS_LOCK
 from app.render import now_iso
 from app.summary.summarize import _summary_lang
@@ -74,7 +74,8 @@ def job_worker(q=None):
         store.save_jobs()
         stopped = deferred = False
         try:
-            (runners.run_url_job if job.get("kind") == "url" else runners.run_local_job)(job)
+            run = {"url": runners.run_url_job, "md": md_summary.run_md_job}.get(job.get("kind"), runners.run_local_job)
+            run(job)
             # пачка: расшифровка готова, саммари — после распознавания остальных файлов (в конец очереди)
             deferred = job["status"] == "queued" and bool(job.get("summary_deferred"))
             if not deferred:
@@ -190,11 +191,7 @@ def enqueue_job(f, out_dir, model, formats, language, task, prompt, prompt_src, 
         "batched": bool(batched), "resumed": 0,
         "summary": bool(summary), "summary_lang": _summary_lang(summary_lang), "summary_outputs": [],
     }
-    ev = threading.Event()
-    with JOBS_LOCK:
-        JOBS[job["id"]] = job
-        JOB_EVENTS[job["id"]] = ev
-    store.JOB_QUEUE.put(job["id"])
+    ev = store.add_job(job)
     log.info("Queued job %s: %s", job["id"], job["path"])
     return job, ev
 
@@ -212,11 +209,7 @@ def enqueue_url_job(url, model, formats, language, task, prompt, hotwords, vad_f
         "batched": bool(batched), "resumed": 0,
         "summary": bool(summary), "summary_lang": _summary_lang(summary_lang), "summary_outputs": [],
     }
-    ev = threading.Event()
-    with JOBS_LOCK:
-        JOBS[job["id"]] = job
-        JOB_EVENTS[job["id"]] = ev
-    store.JOB_QUEUE.put(job["id"])
+    ev = store.add_job(job)
     log.info("Queued URL job %s: %s", job["id"], url)
     return job, ev
 

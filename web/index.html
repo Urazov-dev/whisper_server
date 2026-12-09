@@ -4,7 +4,7 @@
 <style>{{INLINE_STYLE_CSS}}</style></head><body>
 <h1><span data-i18n="h1">Whisper — распознавание речи</span> <select id=uilang title="Language / Язык"><option value=en>EN</option><option value=ru>RU</option></select> <span id=live class=live title="Очередь пуста"><i class=dot></i><span id=livetxt></span></span></h1>
 <div class="card">
- <label data-i18n="files">Файлы (аудио или видео, можно несколько)</label><input id="files" type="file" multiple accept="audio/*,video/*">
+ <label data-i18n="files">Файлы (аудио или видео, можно несколько; готовый .md — только для «Саммари»)</label><input id="files" type="file" multiple accept="audio/*,video/*,.md,text/markdown">
  <label data-i18n="links">…или ссылки, по одной в строке: YouTube и другие видеосайты, плейлист, Google Диск, Яндекс Диск (файл или папка)</label>
  <textarea id="urls" rows="3" style="width:100%;box-sizing:border-box;padding:8px;border:1px solid #ccc;border-radius:6px" placeholder="https://disk.yandex.ru/d/...&#10;https://drive.google.com/drive/folders/...&#10;https://www.youtube.com/watch?v=..."></textarea>
  <div class="muted" data-i18n="linksNote">Видео по ссылке не сохраняется на сервере — звук идёт потоком прямо в распознавание. Папка или плейлист → один zip, внутри та же структура папок.</div>
@@ -23,9 +23,9 @@
   <label data-i18n="key">API-ключ (если задан на сервере; запоминается в этом браузере)</label><input id="key" type="text">
  </details>
  <button id="go" data-i18n="go">Распознать</button>
- <button id="sum" class="sum" data-i18n="sum" data-i18n-title="sumTip" title="Распознать и сделать тезисное саммари локальной моделью (на языке страницы)">Саммари</button>
+ <button id="sum" class="sum" data-i18n="sum" data-i18n-title="sumTip" title="Распознать и сделать тезисное саммари локальной моделью (на языке страницы); выбранный .md — сразу саммари">Саммари</button>
  <button id="stopall" class="stopall" disabled data-i18n="stopAll" data-i18n-title="stopAllTip" title="Остановить идущую задачу и все задачи в очереди, выгрузить модель из видеопамяти. Каждую потом можно запустить снова (▶)">■ Остановить все</button>
- <div id="up" class="muted"></div><div id="ul" class="muted"></div>
+ <div id="up" class="muted"></div><div id="um" class="muted"></div><div id="ul" class="muted"></div>
 </div>
 <div class="card"><b data-i18n="jobs">Задачи</b> <span class="muted" data-i18n="jobsNote">(обновляется сама; можно закрыть страницу и вернуться)</span>
  <table id="jobs"></table><div id="pages"></div></div>
