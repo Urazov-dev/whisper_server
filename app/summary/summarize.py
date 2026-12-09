@@ -30,12 +30,15 @@ SUMMARY_PROMPTS = {
                   "Use only the transcript, invent nothing. The transcript may be in any language; "
                   "always write the summary in English.",
         "task": "Write a complete thesis-style summary of the transcript below in Markdown:\n"
-                "## Overview — 2–4 sentences: what it is about, who speaks, the purpose.\n"
+                "First section: the heading \"## Overview\" (exactly this) with 2–4 sentences under it: "
+                "what it is about, who speaks, the purpose.\n"
                 "Then 2–8 thematic sections in the order of the recording, each with its own short specific "
                 "## heading (2–6 words, not \"Key points\"): every substantial thesis as one bullet with the "
                 "timecode [hh:mm:ss] from the transcript; cover the whole recording, do not skip parts.\n"
-                "## Terms and definitions — if any.\n"
-                "## Conclusions and action items — if any.\n"
+                "Then the heading \"## Terms and definitions\" (exactly this) with the terms; write this section "
+                "only if there are any.\n"
+                "Last the heading \"## Conclusions and action items\" (exactly this) with the conclusions; write "
+                "this section only if there are any.\n"
                 "Right under every ## heading put one line starting with \"> \": what exactly this section "
                 "says, at most 15 words, so that the reader can decide whether to read it.\n"
                 "Reply with the summary only.",
@@ -44,9 +47,12 @@ SUMMARY_PROMPTS = {
                 "(they are written later for the whole recording).",
         "merge": "Below are the thematic sections of a summary of one recording; they are already in the final "
                  "document, do not repeat them. Write only the missing sections:\n"
-                 "## Overview — first; 2–4 sentences: what the whole recording is about, who speaks, the purpose.\n"
-                 "## Terms and definitions — if any.\n"
-                 "## Conclusions and action items — if any.\n"
+                 "First the heading \"## Overview\" (exactly this) with 2–4 sentences under it: what the whole "
+                 "recording is about, who speaks, the purpose.\n"
+                 "Then the heading \"## Terms and definitions\" (exactly this) with the terms; write this section "
+                 "only if there are any.\n"
+                 "Last the heading \"## Conclusions and action items\" (exactly this) with the conclusions; write "
+                 "this section only if there are any.\n"
                  "Be brief. Right under every ## heading put one line starting with \"> \": what the section "
                  "says, at most 15 words. Reply with these sections only.",
         "index": ("Index", "Section", "Lines", "About", "Obsidian",
@@ -58,12 +64,15 @@ SUMMARY_PROMPTS = {
                   "Пиши только по тексту, ничего не выдумывай. Расшифровка может быть на любом языке; "
                   "конспект всегда пиши по-русски.",
         "task": "Сделай полный тезисный конспект расшифровки ниже в Markdown:\n"
-                "## О чём — 2–4 предложения: тема, кто говорит, цель.\n"
+                "Первый раздел — с заголовком «## О чём» (ровно так): под ним 2–4 предложения: тема, кто говорит, "
+                "цель.\n"
                 "Затем 2–8 тематических разделов в порядке записи, у каждого свой короткий конкретный "
                 "заголовок ## (2–6 слов, не «Тезисы»): все существенные тезисы, по пункту на тезис, с таймкодом "
                 "[чч:мм:сс] из текста; охвати всю запись, не пропускай части.\n"
-                "## Термины и определения — если есть.\n"
-                "## Выводы и задачи — если есть.\n"
+                "Затем раздел с заголовком «## Термины и определения» (ровно так): сами термины; раздел пиши, "
+                "только если термины есть.\n"
+                "Последним раздел с заголовком «## Выводы и задачи» (ровно так): сами выводы; раздел пиши, "
+                "только если выводы есть.\n"
                 "Сразу под каждым заголовком ## — одна строка, начинающаяся с «> »: что именно в этом разделе, "
                 "не больше 15 слов, чтобы читатель решил, нужен ли он ему.\n"
                 "Ответь только конспектом.",
@@ -72,9 +81,12 @@ SUMMARY_PROMPTS = {
                 "(они пишутся потом для всей записи).",
         "merge": "Ниже тематические разделы конспекта одной записи; они уже в готовом документе, не повторяй их. "
                  "Напиши только недостающие разделы:\n"
-                 "## О чём — первым; 2–4 предложения: тема всей записи, кто говорит, цель.\n"
-                 "## Термины и определения — если есть.\n"
-                 "## Выводы и задачи — если есть.\n"
+                 "Первым раздел с заголовком «## О чём» (ровно так): под ним 2–4 предложения: тема всей записи, "
+                 "кто говорит, цель.\n"
+                 "Затем раздел с заголовком «## Термины и определения» (ровно так): сами термины; раздел пиши, "
+                 "только если термины есть.\n"
+                 "Последним раздел с заголовком «## Выводы и задачи» (ровно так): сами выводы; раздел пиши, "
+                 "только если выводы есть.\n"
                  "Пиши кратко. Сразу под каждым заголовком ## — одна строка с «> »: что в разделе, не больше "
                  "15 слов. Ответь только этими разделами.",
         "index": ("Индекс", "Раздел", "Строки", "О чём", "Obsidian",
