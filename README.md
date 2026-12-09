@@ -25,8 +25,8 @@
 Нужно: Windows 10/11, Python 3.9–3.13, видеокарта NVIDIA с драйвером для CUDA 12 (без неё — на CPU, медленно), ffmpeg в PATH (для ссылок обязателен; для файлов без него декодирует PyAV).
 
 ```powershell
-git clone https://github.com/Urazov-dev/whisper_server.git C:\whisper-server
-cd C:\whisper-server
+git clone https://github.com/Urazov-dev/whisper_server.git C:\Projects\whisper-server
+cd C:\Projects\whisper-server
 pip install faster-whisper fastapi "uvicorn[standard]" python-multipart
 pip install nvidia-cublas-cu12 "nvidia-cudnn-cu12==9.*"
 pip install requests yt-dlp yt-dlp-ejs        # для ссылок
