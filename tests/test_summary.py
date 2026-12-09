@@ -28,6 +28,7 @@ import numpy as np
 import pytest
 import app.summary.llm as llm_mod
 import app.summary.summarize as summ
+from app import config
 
 _WS = importlib.import_module("whisper_server")
 ORIG_RUN_LOCAL = _WS.run_local_job
@@ -313,8 +314,8 @@ def fake_transcribe(gates=None, calls=None):
 @pytest.fixture
 def local_env(ws, real_runners, llm_srv, monkeypatch, tmp_path):
     """Настоящий воркер очереди + локальные задачи; Whisper, аудио и выгрузки — заглушки."""
-    monkeypatch.setattr(ws, "STATE_FILE", str(tmp_path / "state.json"))
-    monkeypatch.setattr(ws, "INBOX_DIR", str(tmp_path / "inbox"))
+    monkeypatch.setattr(config, "STATE_FILE", str(tmp_path / "state.json"))
+    monkeypatch.setattr(config, "INBOX_DIR", str(tmp_path / "inbox"))
     monkeypatch.setattr(ws, "load_audio", lambda p: AUDIO)
     mgr = FakeManager()
     monkeypatch.setattr(ws, "manager", mgr)
@@ -334,8 +335,8 @@ def enqueue_local(ws, env, name, summary=True, lang="en", formats=("md",)):
 @pytest.fixture
 def url_env(ws, real_runners, llm_srv, monkeypatch, tmp_path):
     """Ссылки: список элементов и скачивание — заглушки; Whisper, выгрузки — заглушки."""
-    monkeypatch.setattr(ws, "STATE_FILE", str(tmp_path / "state.json"))
-    monkeypatch.setattr(ws, "INBOX_DIR", str(tmp_path / "inbox"))
+    monkeypatch.setattr(config, "STATE_FILE", str(tmp_path / "state.json"))
+    monkeypatch.setattr(config, "INBOX_DIR", str(tmp_path / "inbox"))
     mgr = FakeManager()
     monkeypatch.setattr(ws, "manager", mgr)
     unloads = []
@@ -353,7 +354,7 @@ def url_env(ws, real_runners, llm_srv, monkeypatch, tmp_path):
 
 
 def day_dir(ws):
-    return Path(ws.INBOX_DIR) / time.strftime("%Y-%m-%d")
+    return Path(config.INBOX_DIR) / time.strftime("%Y-%m-%d")
 
 
 # ============================================================ 1. TextLLM.ensure
@@ -1129,7 +1130,7 @@ def test_local_endpoint_summary_fields(ws, monkeypatch, tmp_path):
 
 
 def test_upload_endpoint_summary_fields_and_cyrillic_name(ws, monkeypatch, tmp_path):
-    monkeypatch.setattr(ws, "INBOX_DIR", str(tmp_path / "inbox"))
+    monkeypatch.setattr(config, "INBOX_DIR", str(tmp_path / "inbox"))
     body, ctype = multipart({"summary": "true", "summary_lang": "ru", "formats": "md"},
                             files=[("files", "Лекция 1.mp3", b"ID3data")])
     r = asgi_call(ws, "POST", "/v1/upload", multipart=(body, ctype))
@@ -1141,7 +1142,7 @@ def test_upload_endpoint_summary_fields_and_cyrillic_name(ws, monkeypatch, tmp_p
 
 
 def test_upload_endpoint_without_summary_fields(ws, monkeypatch, tmp_path):
-    monkeypatch.setattr(ws, "INBOX_DIR", str(tmp_path / "inbox"))
+    monkeypatch.setattr(config, "INBOX_DIR", str(tmp_path / "inbox"))
     body, ctype = multipart({"formats": "md"}, files=[("files", "a.mp3", b"ID3")])
     r = asgi_call(ws, "POST", "/v1/upload", multipart=(body, ctype))
     assert r["status"] == 200
@@ -1210,7 +1211,7 @@ def test_result_summary_file_deleted_from_disk_404(ws, tmp_path):
 
 
 def test_summary_fields_survive_restart(ws, tmp_path, monkeypatch):
-    monkeypatch.setattr(ws, "STATE_FILE", str(tmp_path / "state.json"))
+    monkeypatch.setattr(config, "STATE_FILE", str(tmp_path / "state.json"))
     job = make_done_summary_job(ws, tmp_path)
     ws.save_jobs()
     saved = json.loads((tmp_path / "state.json").read_text(encoding="utf-8"))

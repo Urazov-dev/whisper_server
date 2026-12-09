@@ -31,6 +31,9 @@ os.environ["URL_RETRY_DELAY"] = "0"
 # llama-server на 8080 не трогаем
 os.environ["LLM_URL"] = "http://127.0.0.1:0"
 
+# только после окружения и sys.path: app.config читает настройки при импорте
+from app import config  # noqa: E402
+
 
 @pytest.fixture(scope="session")
 def ws():
@@ -56,7 +59,7 @@ def clean_jobs(ws, monkeypatch):
     before = set(threading.enumerate())
     monkeypatch.setattr(ws, "run_local_job", _noop_job)
     monkeypatch.setattr(ws, "run_url_job", _noop_job)
-    monkeypatch.setattr(ws, "API_KEY", "")
+    monkeypatch.setattr(config, "API_KEY", "")
     # llm_mod — модуль, который реально хранит экземпляр llm (в whisper_server его нет); импорт после env выше
     llm_mod = importlib.import_module("app.summary.llm")
     monkeypatch.setattr(llm_mod.llm, "_script", _no_powershell)  # страховка: без своего фейка не запускать ps1

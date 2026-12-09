@@ -20,6 +20,7 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 import yt_dlp
+from app import config
 
 WS = importlib.import_module("whisper_server")
 REAL_RUN_URL = WS.run_url_job  # до фикстур conftest: conftest подменяет run_url_job заглушкой
@@ -103,10 +104,10 @@ class FakeClock:
 def isolated(tmp_path, monkeypatch):
     """Свой _DL, свои пути (cookies, state, inbox), своя очередь; выгрузка моделей — заглушка."""
     monkeypatch.setattr(WS, "_DL", threading.local())
-    monkeypatch.setattr(WS, "COOKIES_FILE", str(tmp_path / "cookies.txt"))  # боевой cookies.txt не трогаем
-    monkeypatch.setattr(WS, "STATE_FILE", str(tmp_path / "jobs_state.json"))
-    monkeypatch.setattr(WS, "INBOX_DIR", str(tmp_path / "inbox"))
-    monkeypatch.setattr(WS, "URL_RETRY_DELAY", 0.0)
+    monkeypatch.setattr(config, "COOKIES_FILE", str(tmp_path / "cookies.txt"))  # боевой cookies.txt не трогаем
+    monkeypatch.setattr(config, "STATE_FILE", str(tmp_path / "jobs_state.json"))
+    monkeypatch.setattr(config, "INBOX_DIR", str(tmp_path / "inbox"))
+    monkeypatch.setattr(config, "URL_RETRY_DELAY", 0.0)
     monkeypatch.setattr(WS, "_yt_blocked_until", 0.0)
     monkeypatch.setattr(WS, "JOB_QUEUE", queue.Queue())
     monkeypatch.setattr(WS.manager, "unload", lambda *a, **k: [])
@@ -637,7 +638,7 @@ def test_retry_pause_stop_is_quick(monkeypatch):
 
 
 def test_stop_during_retry_pause_is_JobStopped_without_second_attempt(monkeypatch):
-    monkeypatch.setattr(WS, "URL_RETRY_DELAY", 30.0)
+    monkeypatch.setattr(config, "URL_RETRY_DELAY", 30.0)
     job = dl_job()
     calls = []
 
@@ -848,7 +849,7 @@ def test_real_chain_stop_marks_job_stopped_fast(worker, monkeypatch, scripts, pr
     assert wait_status("real1", ("stopped",)) == "stopped"
     assert time.monotonic() - t0 < 8
     assert WS.JOBS["real1"]["stage"] == ""
-    state = json.loads(Path(WS.STATE_FILE).read_text(encoding="utf-8"))
+    state = json.loads(Path(config.STATE_FILE).read_text(encoding="utf-8"))
     saved = next(j for j in state["jobs"] if j["id"] == "real1")
     assert "stop_requested" not in saved and "pending_delete" not in saved
 
@@ -986,7 +987,7 @@ def test_state_file_has_no_stop_flags_after_stop(worker, monkeypatch, scripts):
     wait_until(lambda: "proc" in seen, msg="download started")
     WS.delete_job("sf", files=False)  # pending_delete вместе с stop_requested
     assert written.wait(10), "state was not saved after the job was removed"
-    text = Path(WS.STATE_FILE).read_text(encoding="utf-8")
+    text = Path(config.STATE_FILE).read_text(encoding="utf-8")
     assert '"sf"' not in text
     assert "stop_requested" not in text and "pending_delete" not in text
 

@@ -8,6 +8,7 @@ from types import SimpleNamespace
 
 import pytest
 from fastapi.routing import APIRoute
+from app import config
 
 
 @pytest.fixture
@@ -159,7 +160,7 @@ def test_concurrent_deletes_of_queued_job_only_one_wins(ws, gate):
 
 
 def test_api_key_required_when_set(ws, gate, monkeypatch):
-    monkeypatch.setattr(ws, "API_KEY", "secret")
+    monkeypatch.setattr(config, "API_KEY", "secret")
     job, _ = enqueue(ws, "auth.mp3")
     with pytest.raises(Exception) as e:
         ws.delete_job(job["id"], authorization=None)
@@ -180,7 +181,7 @@ def test_api_key_required_when_set(ws, gate, monkeypatch):
 
 
 def test_auth_checked_before_lookup(ws, monkeypatch):
-    monkeypatch.setattr(ws, "API_KEY", "secret")
+    monkeypatch.setattr(config, "API_KEY", "secret")
     with pytest.raises(Exception) as e:
         ws.delete_job("nosuchid", authorization=None)
     assert e.value.status_code == 401, "без ключа не должно быть видно, существует ли задача"

@@ -81,95 +81,17 @@ from pydantic import BaseModel  # noqa: E402
 import requests  # noqa: E402
 
 # Пакет app: импортировать только ПОСЛЕ загрузки whisper.env выше (LLM_* и SUMMARY_* читаются при импорте).
+from app import config  # noqa: E402  (настройки; log и логирование настраиваются при его импорте)
 import app.summary.llm as llm_mod  # noqa: E402
+from app.audio import _ffmpeg_cmd, _pcm, load_audio  # noqa: E402
 from app.errors import JobStopped  # noqa: E402
 from app.formats import OUTPUT_FORMATS  # noqa: E402
+from app.render import (  # noqa: E402,F401
+    CYRILLIC_LANGS, hms, language_shares, main_language, now_iso, render, render_md, script_lang, ts)
 from app.summary.llm import LLMTruncated  # noqa: E402,F401
 from app.summary.summarize import _md_lang, _summary_lang, summarize_md, write_summary  # noqa: E402
 
-# ---------------- CONFIG ----------------
-HOST = os.getenv("HOST", "0.0.0.0")
-PORT = int(os.getenv("PORT", "9000"))
-DEFAULT_MODEL = os.getenv("WHISPER_MODEL", "large-v3")
-ALLOWED_MODELS = [m.strip() for m in os.getenv(
-    "ALLOWED_MODELS", "large-v3,large-v3-turbo,ivrit-ai/whisper-large-v3-turbo-ct2"
-).split(",") if m.strip()]
-LANGUAGES = [l.strip() for l in os.getenv("LANGUAGES", "ru,en,he").split(",") if l.strip()]
-IDLE_TIMEOUT = int(os.getenv("IDLE_TIMEOUT", "1800"))
-DEVICE = os.getenv("DEVICE", "auto")
-COMPUTE_TYPE = os.getenv("COMPUTE_TYPE", "")
-CPU_THREADS = int(os.getenv("CPU_THREADS", "0"))
-BEAM_SIZE = int(os.getenv("BEAM_SIZE", "5"))
-BATCH_SIZE = max(1, int(os.getenv("BATCH_SIZE", "16")))  # кусков за раз в пакетном режиме (batched=true)
-MODEL_DIR = os.getenv("MODEL_DIR", str(BASE_DIR / "models"))
-API_KEY = os.getenv("API_KEY", "")
-# Папки, из которых режим A может читать аудио и куда писать результат. Через ';'. Пусто = любые.
-ALLOWED_ROOTS = [os.path.normcase(str(Path(p.strip()).resolve()))
-                 for p in os.getenv("ALLOWED_ROOTS", "").split(";") if p.strip()]
-MAX_JOBS_KEPT = int(os.getenv("MAX_JOBS_KEPT", "200"))
-# Очередь на диске: после перезапуска или отключения питания незаконченные задачи продолжаются.
-STATE_FILE = os.getenv("STATE_FILE", str(BASE_DIR / "jobs_state.json"))  # пусто = не сохранять
-MAX_RESUMES = int(os.getenv("MAX_RESUMES", "3"))  # столько раз подряд задача может прерваться, потом — ошибка
-URL_RETRIES = int(os.getenv("URL_RETRIES", "3"))  # повторы при обрыве связи (ссылки, режим C)
-COOKIES_FILE = os.getenv("COOKIES_FILE", str(BASE_DIR / "cookies.txt"))  # cookies YouTube (их шлёт расширение Chrome)
-# YouTube принял сервер за бота: паузы до автоповтора, минут; пусто = сразу ошибка
-YT_BLOCK_DELAYS = [float(x) * 60 for x in os.getenv("YT_BLOCK_DELAYS", "30,60,120,240").split(",") if x.strip()]
-# ID расширения chrome-extension/ (задан полем key в его manifest.json): cookies принимаются только от него
-EXTENSION_ID = os.getenv("EXTENSION_ID", "piofoippdcapfejdhdenldhoocpifhka")
-URL_RETRY_DELAY = float(os.getenv("URL_RETRY_DELAY", "30"))  # пауза перед повтором, растёт: 30, 60, 90 с
-
-
-def _storage_dir():
-    """Всё, что сервер сохраняет сам (загрузки, результаты ссылок, временные файлы):
-    INBOX_DIR, если задан; иначе D:\\Storage\\Whisper; если диска D: нет (или туда нельзя писать) — inbox рядом."""
-    if os.getenv("INBOX_DIR"):
-        return os.getenv("INBOX_DIR")
-    if os.path.isdir("D:\\"):
-        try:
-            Path(r"D:\Storage\Whisper").mkdir(parents=True, exist_ok=True)
-            return r"D:\Storage\Whisper"
-        except OSError:
-            pass
-    return str(BASE_DIR / "inbox")
-
-
-INBOX_DIR = _storage_dir()
-TMP_DIR = Path(INBOX_DIR) / "_tmp"  # временные файлы режима B (удаляются сразу после декодирования)
-URL_MAX_ITEMS = int(os.getenv("URL_MAX_ITEMS", "500"))  # максимум файлов по одной ссылке (папка/плейлист)
-YTDLP_FORMAT = os.getenv("YTDLP_FORMAT", "bestaudio/best")  # формат yt-dlp: только звук, если сайт отдаёт
-DEFAULT_FORMATS = os.getenv("DEFAULT_FORMATS", "md,srt")
-MD_BLOCK_MINUTES = int(os.getenv("MD_BLOCK_MINUTES", "10"))  # размер блока в .md и строки индекса
-MD_PARAGRAPH_GAP = float(os.getenv("MD_PARAGRAPH_GAP", "2.0"))  # пауза (с), после которой новый абзац
-MD_PARAGRAPH_MAX = float(os.getenv("MD_PARAGRAPH_MAX", "60"))  # макс. длина абзаца (с)
-AUDIO_EXTS = {".mp3", ".wav", ".m4a", ".ogg", ".opus", ".flac", ".aac", ".wma", ".webm",
-              ".mp4", ".mkv", ".mov", ".avi", ".m4v", ".amr", ".3gp"}
-
-FFMPEG = os.getenv("FFMPEG_PATH") or shutil.which("ffmpeg")
-
-if DEVICE == "auto":
-    DEVICE = "cuda" if ctranslate2.get_cuda_device_count() > 0 else "cpu"
-if not COMPUTE_TYPE:
-    COMPUTE_TYPE = "float16" if DEVICE == "cuda" else "int8"
-
-LOG_FILE = os.getenv("LOG_FILE", str(BASE_DIR / "whisper.log"))  # пусто = только консоль
-_handlers = [logging.StreamHandler()]
-if LOG_FILE:
-    from logging.handlers import RotatingFileHandler
-    _handlers.append(RotatingFileHandler(LOG_FILE, maxBytes=10 * 1024 * 1024, backupCount=5,
-                                         encoding="utf-8"))
-logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s",
-                    handlers=_handlers)
 log = logging.getLogger("whisper")
-
-
-class _QuietPolling(logging.Filter):
-    """Не писать в лог частые опросы статуса (GET /v1/jobs, /health)."""
-    def filter(self, record):
-        msg = record.getMessage()
-        return not ('"GET /v1/jobs' in msg or '"GET /health' in msg)
-
-
-logging.getLogger("uvicorn.access").addFilter(_QuietPolling())
 
 
 # ---------------- MODEL MANAGER ----------------
@@ -191,11 +113,11 @@ class ModelManager:
         try:
             with slot["load_lock"]:
                 if slot["model"] is None:
-                    log.info("Loading model %s on %s (%s)...", name, DEVICE, COMPUTE_TYPE)
+                    log.info("Loading model %s on %s (%s)...", name, config.DEVICE, config.COMPUTE_TYPE)
                     t0 = time.time()
                     slot["model"] = WhisperModel(
-                        name, device=DEVICE, compute_type=COMPUTE_TYPE,
-                        cpu_threads=CPU_THREADS, download_root=MODEL_DIR,
+                        name, device=config.DEVICE, compute_type=config.COMPUTE_TYPE,
+                        cpu_threads=config.CPU_THREADS, download_root=config.MODEL_DIR,
                     )
                     log.info("Model %s loaded in %.1fs", name, time.time() - t0)
         except Exception:
@@ -216,7 +138,7 @@ class ModelManager:
                     continue
                 if s["model"] is None or s["active"] > 0:
                     continue
-                if only_idle and time.time() - s["last_used"] < IDLE_TIMEOUT:
+                if only_idle and time.time() - s["last_used"] < config.IDLE_TIMEOUT:
                     continue
                 s["model"] = s["batched"] = None
                 unloaded.append(n)
@@ -249,20 +171,20 @@ app = FastAPI(title="Whisper server")
 
 # ---------------- HELPERS ----------------
 def check_auth(authorization):
-    if API_KEY and authorization != f"Bearer {API_KEY}":
+    if config.API_KEY and authorization != f"Bearer {config.API_KEY}":
         raise HTTPException(401, "Invalid API key")
 
 
 def resolve_model(name):
     if not name or name == "whisper-1":
-        return DEFAULT_MODEL
-    if ALLOWED_MODELS and name not in ALLOWED_MODELS and name != DEFAULT_MODEL:
-        raise HTTPException(400, f"Model not allowed. Allowed: {ALLOWED_MODELS}")
+        return config.DEFAULT_MODEL
+    if config.ALLOWED_MODELS and name not in config.ALLOWED_MODELS and name != config.DEFAULT_MODEL:
+        raise HTTPException(400, f"Model not allowed. Allowed: {config.ALLOWED_MODELS}")
     return name
 
 
 def parse_formats(value):
-    value = (value or DEFAULT_FORMATS).lower()
+    value = (value or config.DEFAULT_FORMATS).lower()
     fmts = list(OUTPUT_FORMATS) if value == "all" else [f.strip() for f in value.split(",") if f.strip()]
     bad = [f for f in fmts if f not in OUTPUT_FORMATS]
     if bad or not fmts:
@@ -271,10 +193,10 @@ def parse_formats(value):
 
 
 def check_allowed_path(p: Path):
-    if not ALLOWED_ROOTS:
+    if not config.ALLOWED_ROOTS:
         return
     norm = os.path.normcase(str(p.resolve()))
-    if not any(norm == r or norm.startswith(r.rstrip("\\/") + os.sep) for r in ALLOWED_ROOTS):
+    if not any(norm == r or norm.startswith(r.rstrip("\\/") + os.sep) for r in config.ALLOWED_ROOTS):
         raise HTTPException(403, f"Path is outside ALLOWED_ROOTS: {p}")
 
 
@@ -287,169 +209,8 @@ def pick_language(model, audio, requested):
         lang, _prob, all_probs = model.detect_language(audio=audio)
     except Exception:
         return None
-    allowed = [(l, p) for l, p in all_probs if l in LANGUAGES]
+    allowed = [(l, p) for l, p in all_probs if l in config.LANGUAGES]
     return max(allowed, key=lambda x: x[1])[0] if allowed else lang
-
-
-def load_audio(path):
-    """Декодирует любой аудио/видеофайл в mono 16 kHz float32. ffmpeg, если есть; иначе PyAV."""
-    if FFMPEG:
-        cmd = [FFMPEG, "-nostdin", "-hide_banner", "-loglevel", "error", "-i", str(path),
-               "-vn", "-ac", "1", "-ar", "16000", "-f", "f32le", "-"]
-        r = subprocess.run(cmd, capture_output=True)
-        if r.returncode != 0:
-            raise RuntimeError("ffmpeg: " + r.stderr.decode("utf-8", "replace").strip()[-500:])
-        return np.frombuffer(r.stdout, dtype=np.float32).copy()
-    return decode_audio(str(path))
-
-
-def ts(sec, sep):
-    ms = int(round(sec * 1000))
-    h, ms = divmod(ms, 3_600_000)
-    m, ms = divmod(ms, 60_000)
-    s, ms = divmod(ms, 1000)
-    return f"{h:02d}:{m:02d}:{s:02d}{sep}{ms:03d}"
-
-
-def script_lang(text):
-    """Язык фрагмента по алфавиту: кириллица -> ru, иврит -> he, латиница -> en."""
-    cyr = sum("\u0400" <= c <= "\u04ff" for c in text)
-    heb = sum("\u0590" <= c <= "\u05ff" for c in text)
-    lat = sum(c.isascii() and c.isalpha() for c in text)
-    m = max(cyr, heb, lat)
-    if m == 0:
-        return None
-    return "ru" if m == cyr else ("he" if m == heb else "en")
-
-
-CYRILLIC_LANGS = {"uk", "be", "bg", "sr", "mk", "kk", "ky", "tg", "mn", "ba", "tt"}
-
-
-def main_language(segs, info):
-    """Основной язык записи для саммари. Доли по алфавиту различают только ru/he/латиницу («en»),
-    поэтому для латиницы берётся язык, который определил Whisper (de, fr, ...)."""
-    top = next(iter(language_shares(segs)), None)
-    wl = getattr(info, "language", None)
-    if top in (None, "en") and wl and wl not in {"ru", "he"} | CYRILLIC_LANGS:
-        return wl
-    if top == "ru" and wl in CYRILLIC_LANGS:  # кириллица: uk, bg, sr... — не обязательно русский
-        return wl
-    return top or wl
-
-
-def language_shares(segs):
-    """{lang: доля длительности}, по убыванию."""
-    tot = {}
-    for s in segs:
-        l = script_lang(s.text)
-        if l:
-            tot[l] = tot.get(l, 0) + (s.end - s.start)
-    total = sum(tot.values()) or 1
-    return dict(sorted(((l, v / total) for l, v in tot.items()), key=lambda x: -x[1]))
-
-
-def hms(sec):
-    sec = int(sec)
-    return f"{sec // 3600:02d}:{sec % 3600 // 60:02d}:{sec % 60:02d}"
-
-
-def render_md(segs, info, meta):
-    """Markdown для чтения людьми и LLM: frontmatter, индекс блоков по строкам, абзацы с таймкодами."""
-    block = MD_BLOCK_MINUTES * 60
-    shares = language_shares(segs)
-    main_lang = next(iter(shares), info.language)
-    # абзацы; новый абзац также при смене языка (по алфавиту)
-    paras, cur, cur_lang = [], [], None
-    for s in segs:
-        sl = script_lang(s.text)
-        lang_changed = sl is not None and cur_lang is not None and sl != cur_lang
-        if cur and (lang_changed or s.start - cur[-1].end > MD_PARAGRAPH_GAP
-                    or s.end - cur[0].start > MD_PARAGRAPH_MAX
-                    or int(s.start // block) != int(cur[0].start // block)):
-            paras.append(cur)
-            cur, cur_lang = [], None
-        cur.append(s)
-        cur_lang = cur_lang or sl
-    if cur:
-        paras.append(cur)
-    # тело по блокам
-    body, heads = [], []  # heads: (индекс строки в body, заголовок)
-    current_block = None
-    for p in paras:
-        b = int(p[0].start // block)
-        if b != current_block:
-            current_block = b
-            end = min((b + 1) * block, info.duration or (b + 1) * block)
-            title = f"{hms(b * block)}–{hms(end)}"
-            if body:
-                body.append("")
-            heads.append((len(body), title))
-            body += [f"## {title}", ""]
-        text = " ".join(s.text.strip() for s in p)
-        pl = script_lang(text)
-        tag = f" [{pl}]" if pl and pl != main_lang else ""
-        body += [f"**[{hms(p[0].start)}]{tag}** " + text, ""]
-    src = meta.get("source") or ""
-    head = [
-        "---",
-        f"source: {Path(src).name}" if src else "source: upload",
-        f"source_path: {src}" if src and not meta.get("source_url") else None,
-        f"source_url: {meta['source_url']}" if meta.get("source_url") else None,
-        f"transcribed: {now_iso()}",
-        f"duration: {hms(info.duration or 0)}",
-        f"language: {main_language(segs, info)}",  # настоящий язык, не «латиница» (de, а не en)
-        ("languages: " + ", ".join(f"{l} {v:.0%}" for l, v in shares.items())) if len(shares) > 1 else None,
-        f"language_mode: {meta.get('language_mode')}" if meta.get("language_mode") else None,
-        f"model: {meta.get('model')}",
-        f"task: {meta.get('task')}",
-        f"prompt: {meta['prompt_source']}" if meta.get("prompt_source") else None,
-        f"hotwords: {meta['hotwords_source']}" if meta.get("hotwords_source") else None,
-        "---",
-        "",
-        f"# Транскрипция: {meta.get('title') or (Path(src).stem if src else 'upload')}",
-        "",
-        "<!-- INDEX:START -->",
-        "## Индекс",
-        "",
-        f"Блоки по {MD_BLOCK_MINUTES} мин. Читай только нужные строки, не весь файл.",
-        "Абзацы на языке, отличном от основного, помечены `[en]` / `[he]` / `[ru]`.",
-        "",
-        "| Строки | Время |",
-        "|---|---|",
-    ]
-    head = [h for h in head if h is not None]
-    prefix_len = len(head) + len(heads) + 2  # строки индекса + END + пустая
-    total = prefix_len + len(body)
-    rows = []
-    for i, (pos, title) in enumerate(heads):
-        start = prefix_len + pos + 1
-        end = (prefix_len + heads[i + 1][0]) if i + 1 < len(heads) else total
-        rows.append(f"| {start}–{end} | {title} |")
-    return "\n".join(head + rows + ["<!-- INDEX:END -->", ""] + body) + "\n"
-
-
-def render(fmt, segs, info, meta):
-    model_name, task = meta.get("model"), meta.get("task")
-    if fmt == "md":
-        return render_md(segs, info, meta)
-    if fmt == "txt":
-        return "\n".join(s.text.strip() for s in segs) + "\n"
-    if fmt == "srt":
-        return "\n".join(f"{i}\n{ts(s.start, ',')} --> {ts(s.end, ',')}\n{s.text.strip()}\n"
-                         for i, s in enumerate(segs, 1))
-    if fmt == "vtt":
-        return "WEBVTT\n\n" + "\n".join(f"{ts(s.start, '.')} --> {ts(s.end, '.')}\n{s.text.strip()}\n"
-                                        for s in segs)
-    if fmt == "json":
-        return json.dumps({
-            "task": task, "language": info.language, "duration": info.duration,
-            "model": model_name, "text": " ".join(s.text.strip() for s in segs),
-            "languages": {l: round(v, 3) for l, v in language_shares(segs).items()},
-            "segments": [{"id": i, "start": round(s.start, 2), "end": round(s.end, 2),
-                          "lang": script_lang(s.text), "text": s.text.strip()}
-                         for i, s in enumerate(segs)],
-        }, ensure_ascii=False, indent=2)
-    raise ValueError(fmt)
 
 
 class YtBlocked(RuntimeError):
@@ -520,7 +281,7 @@ def transcribe_audio(audio, model_name, language=None, task="transcribe", prompt
         with manager.infer_lock:
             m = slot["model"]
             lang = pick_language(m, audio, language)
-            kwargs = dict(language=lang, task=task, beam_size=BEAM_SIZE,
+            kwargs = dict(language=lang, task=task, beam_size=config.BEAM_SIZE,
                           vad_filter=vad_filter, initial_prompt=prompt or None)
             if language == "multi":
                 kwargs["multilingual"] = True
@@ -534,7 +295,7 @@ def transcribe_audio(audio, model_name, language=None, task="transcribe", prompt
                     slot["batched"] = BatchedInferencePipeline(model=m)
                 # без VAD пакетный режим не режет запись; without_timestamps=False — иначе один сегмент
                 # на кусок до 30 с и крупные блоки в SRT/VTT
-                bkw = dict(kwargs, vad_filter=True, batch_size=BATCH_SIZE, without_timestamps=False)
+                bkw = dict(kwargs, vad_filter=True, batch_size=config.BATCH_SIZE, without_timestamps=False)
                 try:
                     segs, info = _decode_segments(slot["batched"], audio, bkw, progress, label,
                                                   should_stop)
@@ -542,7 +303,7 @@ def transcribe_audio(audio, model_name, language=None, task="transcribe", prompt
                     if not _is_oom(e):
                         raise
                     log.warning("%s: not enough VRAM for batch_size=%d (%s), retrying sequentially",
-                                label, BATCH_SIZE, str(e)[:200])
+                                label, config.BATCH_SIZE, str(e)[:200])
                     gc.collect()
                     segs, info = _decode_segments(m, audio, kwargs, progress, label, should_stop)
             else:
@@ -608,11 +369,6 @@ JOBS_LOCK = threading.Lock()
 JOB_QUEUE = queue.Queue()
 
 
-def now_iso():
-    return datetime.now().isoformat(timespec="seconds")
-
-
-# ---- очередь на диске (STATE_FILE): переживает перезапуск службы и отключение питания
 STATE_LOCK = threading.Lock()
 PERSIST_STATUSES = ("queued", "running", "done", "error", "stopped")
 
@@ -631,37 +387,37 @@ def public(job):
 
 def save_jobs():
     """Атомарно пишет список задач в STATE_FILE (tmp + replace). Не вызывать под JOBS_LOCK."""
-    if not STATE_FILE:
+    if not config.STATE_FILE:
         return
     with STATE_LOCK:  # снимок и запись под одним замком: более старый снимок не перезапишет новый
         with JOBS_LOCK:
             snap = [dict(j) for j in JOBS.values() if j.get("status") in PERSIST_STATUSES]
         try:
             data = json.dumps({"version": 1, "saved": now_iso(), "jobs": snap}, ensure_ascii=False)
-            tmp = STATE_FILE + ".tmp"
+            tmp = config.STATE_FILE + ".tmp"
             with open(tmp, "w", encoding="utf-8") as f:
                 f.write(data)
                 f.flush()
                 os.fsync(f.fileno())
-            os.replace(tmp, STATE_FILE)
+            os.replace(tmp, config.STATE_FILE)
         except Exception:
-            log.exception("Cannot save job state to %s", STATE_FILE)
+            log.exception("Cannot save job state to %s", config.STATE_FILE)
 
 
 def restore_jobs():
     """При старте: готовые задачи и ошибки — обратно в список (ссылки на результаты работают),
     незаконченные (в очереди / прерванные на ходу) — снова в очередь. Возвращает число возобновлённых."""
-    if not STATE_FILE or not os.path.isfile(STATE_FILE):
+    if not config.STATE_FILE or not os.path.isfile(config.STATE_FILE):
         return 0
     try:
-        with open(STATE_FILE, encoding="utf-8") as f:
+        with open(config.STATE_FILE, encoding="utf-8") as f:
             saved = json.load(f).get("jobs", [])
         if not isinstance(saved, list):
             raise ValueError("jobs is not a list")
     except Exception:
-        log.exception("Cannot read job state %s, renaming it to .bad", STATE_FILE)
+        log.exception("Cannot read job state %s, renaming it to .bad", config.STATE_FILE)
         try:
-            os.replace(STATE_FILE, STATE_FILE + ".bad")
+            os.replace(config.STATE_FILE, config.STATE_FILE + ".bad")
         except OSError:
             pass
         return 0
@@ -686,7 +442,7 @@ def restore_jobs():
                     # у ссылки на папку interrupts обнуляется после каждого готового файла
                     j["interrupts"] = (j.get("interrupts", j.get("resumed")) or 0) + 1
                     j["resumed"] = (j.get("resumed") or 0) + 1
-                if (j.get("interrupts", j.get("resumed")) or 0) > MAX_RESUMES:
+                if (j.get("interrupts", j.get("resumed")) or 0) > config.MAX_RESUMES:
                     j.update(status="error", stage="", finished=now_iso(),
                              error=f"задача прерывалась {j.get('interrupts', j['resumed'])} раз подряд — пропущена")
                     j.pop("resume", None)
@@ -705,7 +461,7 @@ def restore_jobs():
     for j in purge:
         delete_job_files(j)
     if saved:
-        log.info("Restored %d job(s) from %s, %d resumed", len(saved), STATE_FILE, len(resume))
+        log.info("Restored %d job(s) from %s, %d resumed", len(saved), config.STATE_FILE, len(resume))
     return len(resume)
 
 
@@ -802,7 +558,7 @@ def prune_empty_dirs(d):
     """Удалить папку результатов, только если в ней (и в подпапках) не осталось файлов — rmtree не
     используется: в папке могут лежать чужие файлы (загрузки, результаты других задач).
     Хранилище и папки дня (INBOX/<дата>) не удаляются никогда."""
-    inbox = Path(INBOX_DIR).resolve()
+    inbox = Path(config.INBOX_DIR).resolve()
     try:
         root = Path(d).resolve()
         if root == inbox or root.parent == inbox or inbox not in root.parents or not root.is_dir():
@@ -867,10 +623,10 @@ def job_worker(q=None):
                 if job.get("stop_requested"):
                     stopped = True
                     job.update(status="stopped", stage="")
-                elif n >= len(YT_BLOCK_DELAYS):
+                elif n >= len(config.YT_BLOCK_DELAYS):
                     job.update(status="error", error=err_text(e), stage="")
                 else:  # обратно в очередь с отсрочкой: остальные задачи идут дальше
-                    at = time.time() + YT_BLOCK_DELAYS[n]
+                    at = time.time() + config.YT_BLOCK_DELAYS[n]
                     job.update(status="queued", retry_at=at, block_retries=n + 1,
                                need_cookies=e.need_cookies,
                                stage=f"{e} — повтор в {datetime.fromtimestamp(at):%H:%M}")
@@ -947,13 +703,11 @@ def prune_jobs():
     with JOBS_LOCK:
         # остановленные не вычищаются: их ещё запустят снова
         finished = [j for j in JOBS.values() if j["status"] in ("done", "error")]
-        for j in sorted(finished, key=lambda j: j["created"])[:max(0, len(JOBS) - MAX_JOBS_KEPT)]:
+        for j in sorted(finished, key=lambda j: j["created"])[:max(0, len(JOBS) - config.MAX_JOBS_KEPT)]:
             JOBS.pop(j["id"], None)
     save_jobs()
 
 
-PROMPT_FILE = os.getenv("PROMPT_FILE", "whisper_prompt.txt")
-HOTWORDS_FILE = os.getenv("HOTWORDS_FILE", "whisper_hotwords.txt")
 
 
 def find_hint(start_dir, stop_dir, filename):
@@ -1030,7 +784,7 @@ def local_transcribe(req: LocalRequest, authorization: str = Header(None)):
 
     if src.is_dir():
         pattern = "**/*" if req.recursive else "*"
-        files = sorted(p for p in src.glob(pattern) if p.is_file() and p.suffix.lower() in AUDIO_EXTS)
+        files = sorted(p for p in src.glob(pattern) if p.is_file() and p.suffix.lower() in config.AUDIO_EXTS)
         if not files:
             raise HTTPException(404, f"No audio/video files in folder: {req.path}")
         base = src.resolve()
@@ -1050,8 +804,8 @@ def local_transcribe(req: LocalRequest, authorization: str = Header(None)):
         if skip_existing and outputs_exist(out_dir, f.stem, formats):
             skipped.append(str(f))
             continue
-        prompt, prompt_src = (req.prompt, "request") if req.prompt else find_hint(f.parent, base, PROMPT_FILE)
-        hotwords, hot_src = (req.hotwords, "request") if req.hotwords else find_hint(f.parent, base, HOTWORDS_FILE)
+        prompt, prompt_src = (req.prompt, "request") if req.prompt else find_hint(f.parent, base, config.PROMPT_FILE)
+        hotwords, hot_src = (req.hotwords, "request") if req.hotwords else find_hint(f.parent, base, config.HOTWORDS_FILE)
         job, ev = enqueue_job(f, out_dir, model, formats, req.language, req.task, prompt, prompt_src,
                               hotwords, hot_src, req.vad_filter, req.overwrite, batched=req.batched,
                               summary=req.summary, summary_lang=req.summary_lang)
@@ -1094,7 +848,7 @@ def _job_result_paths(job):
     if rep.get("dir"):
         dirs.add(rep["dir"])
     src = str(Path(job.get("path") or "").resolve()).lower() if job.get("kind") != "url" else None
-    inbox = str(Path(INBOX_DIR).resolve()).lower()
+    inbox = str(Path(config.INBOX_DIR).resolve()).lower()
     files = {f for f in files if f and str(Path(f).resolve()).lower() != src}
     dirs = {d for d in dirs if str(Path(d).resolve()).lower().startswith(inbox + os.sep)}
     return files, dirs
@@ -1284,7 +1038,7 @@ def upload(
     check_auth(authorization)
     name = resolve_model(model)
     fmts = parse_formats(formats)
-    day_dir = Path(INBOX_DIR) / datetime.now().strftime("%Y-%m-%d")
+    day_dir = Path(config.INBOX_DIR) / datetime.now().strftime("%Y-%m-%d")
     day_dir.mkdir(parents=True, exist_ok=True)
     jobs = []
     for uf in files:
@@ -1345,40 +1099,20 @@ def _part(name):
 
 
 def _is_media(name, mime=""):
-    return Path(name).suffix.lower() in AUDIO_EXTS or (mime or "").startswith(("audio/", "video/"))
+    return Path(name).suffix.lower() in config.AUDIO_EXTS or (mime or "").startswith(("audio/", "video/"))
 
 
 def _split_rel(rel):
     """'Папка/Подпапка/Доклад.mp4' -> ('Папка/Подпапка', 'Доклад'); расширение срезается, только если это медиа."""
     parts = rel.split("/")
     name = parts[-1]
-    stem = Path(name).stem if Path(name).suffix.lower() in AUDIO_EXTS else name
+    stem = Path(name).stem if Path(name).suffix.lower() in config.AUDIO_EXTS else name
     return "/".join(parts[:-1]), stem or "audio"
 
 
 def _too_many(items):
-    if len(items) > URL_MAX_ITEMS:
-        raise RuntimeError(f"Больше {URL_MAX_ITEMS} файлов по ссылке (URL_MAX_ITEMS)")
-
-
-# --- ffmpeg: вход по URL или из pipe -> mono 16 kHz float32 в памяти
-def _ffmpeg_cmd(inp, headers=None):
-    if not FFMPEG:
-        raise RuntimeError("Для ссылок нужен ffmpeg (FFMPEG_PATH или PATH)")
-    cmd = [FFMPEG, "-nostdin", "-hide_banner", "-loglevel", "error"]
-    if inp.startswith(("http://", "https://")):
-        cmd += ["-reconnect", "1", "-reconnect_streamed", "1", "-reconnect_on_network_error", "1",
-                "-reconnect_delay_max", "30", "-rw_timeout", "120000000"]
-        if headers:
-            cmd += ["-headers", "".join(f"{k}: {v}\r\n" for k, v in headers.items())]
-    return cmd + ["-i", inp, "-vn", "-ac", "1", "-ar", "16000", "-f", "f32le", "-"]
-
-
-def _pcm(raw, what):
-    audio = np.frombuffer(raw, dtype=np.float32).copy()
-    if audio.size < 1600:  # < 0.1 с
-        raise RuntimeError(f"Нет звука: {what}")
-    return audio
+    if len(items) > config.URL_MAX_ITEMS:
+        raise RuntimeError(f"Больше {config.URL_MAX_ITEMS} файлов по ссылке (URL_MAX_ITEMS)")
 
 
 _DL = threading.local()  # .job — задача, для которой этот поток сейчас скачивает звук
@@ -1449,12 +1183,12 @@ def is_bot_check(e):
 
 
 def has_cookies():
-    return bool(COOKIES_FILE) and os.path.isfile(COOKIES_FILE)
+    return bool(config.COOKIES_FILE) and os.path.isfile(config.COOKIES_FILE)
 
 
 def clean_cookie_copies():
-    if COOKIES_FILE:
-        src = Path(COOKIES_FILE).resolve()
+    if config.COOKIES_FILE:
+        src = Path(config.COOKIES_FILE).resolve()
         for ext in ("use", "tmp"):
             for p in src.parent.glob(f"{src.name}.*.{ext}"):
                 with contextlib.suppress(OSError):
@@ -1479,11 +1213,11 @@ def yt_call(url, fn):
             log.info("YouTube bot check, retrying with cookies")
     # yt-dlp дописывает файл cookies при выходе — даём копию, чтобы не спорить с расширением
     # (рядом с оригиналом, не в общем %TEMP%; остатки после сбоя убирает clean_cookie_copies)
-    src = Path(COOKIES_FILE)
+    src = Path(config.COOKIES_FILE)
     fd, tmp = tempfile.mkstemp(prefix=src.name + ".", suffix=".use", dir=src.resolve().parent)
     os.close(fd)
     try:
-        shutil.copyfile(COOKIES_FILE, tmp)
+        shutil.copyfile(config.COOKIES_FILE, tmp)
         return fn(tmp)
     except Exception as e:
         if is_bot_check(e):
@@ -1542,7 +1276,7 @@ def decode_ytdlp_direct(url, fmt, cookies=None):
 
 
 def decode_ytdlp(url, fmt=None):
-    return yt_call(url, lambda cookies: _decode_ytdlp(url, fmt or YTDLP_FORMAT, cookies))
+    return yt_call(url, lambda cookies: _decode_ytdlp(url, fmt or config.YTDLP_FORMAT, cookies))
 
 
 def _decode_ytdlp(url, fmt, cookies):
@@ -1820,16 +1554,16 @@ def retry_pause(job, delay):
 
 def with_retries(fn, job, what):
     """Обрыв связи: повторить fn() до URL_RETRIES раз с растущей паузой (30, 60, 90 с)."""
-    for attempt in range(URL_RETRIES + 1):
+    for attempt in range(config.URL_RETRIES + 1):
         try:
             return fn()
         except Exception as e:
-            if attempt >= URL_RETRIES or isinstance(e, YtBlocked) or not is_network_error(e):
+            if attempt >= config.URL_RETRIES or isinstance(e, YtBlocked) or not is_network_error(e):
                 raise
-            delay = URL_RETRY_DELAY * (attempt + 1)
+            delay = config.URL_RETRY_DELAY * (attempt + 1)
             log.warning("job %s: %s failed (%s), retry %d/%d in %.0fs", job["id"], what,
-                        str(e)[:200], attempt + 1, URL_RETRIES, delay)
-            job["stage"] = (f"нет связи? повтор {attempt + 1}/{URL_RETRIES} через {delay:.0f} с: {what}")
+                        str(e)[:200], attempt + 1, config.URL_RETRIES, delay)
+            job["stage"] = (f"нет связи? повтор {attempt + 1}/{config.URL_RETRIES} через {delay:.0f} с: {what}")
             retry_pause(job, delay)
 
 
@@ -1861,7 +1595,7 @@ def run_url_job(job):
     if job.get("output_dir") and (job.get("resumed") or job.get("reruns") or job.get("block_retries") or st):
         root = Path(job["output_dir"])
     else:
-        day_dir = Path(INBOX_DIR) / datetime.now().strftime("%Y-%m-%d")
+        day_dir = Path(config.INBOX_DIR) / datetime.now().strftime("%Y-%m-%d")
         root = _unique_path(day_dir / _part(job["title"])) if multi else day_dir
     root.mkdir(parents=True, exist_ok=True)
     job["output_dir"] = str(root)
@@ -2026,9 +1760,9 @@ def put_cookies(req: CookiesRequest, request: Request, origin: str = Header(None
     расширения (Origin страница подделать не может). Обратно cookies не отдаются."""
     if not request.client or request.client.host not in ("127.0.0.1", "::1"):
         raise HTTPException(403, "Only from this PC")
-    if origin != f"chrome-extension://{EXTENSION_ID}":
+    if origin != f"chrome-extension://{config.EXTENSION_ID}":
         raise HTTPException(403, "Only from the Whisper extension")
-    if not COOKIES_FILE:
+    if not config.COOKIES_FILE:
         raise HTTPException(409, "COOKIES_FILE is empty")
     lines, names = ["# Netscape HTTP Cookie File"], set()
     for c in req.cookies:
@@ -2043,12 +1777,12 @@ def put_cookies(req: CookiesRequest, request: Request, origin: str = Header(None
                                 str(int(c.expires) if 0 < c.expires < 1e12 else 0), c.name, c.value]))
     if not {"LOGIN_INFO", "SAPISID"} & names:  # вышли из аккаунта: прежние cookies не затирать
         raise HTTPException(422, "Not signed in to YouTube")
-    tmp = f"{COOKIES_FILE}.{uuid.uuid4().hex[:8]}.tmp"
+    tmp = f"{config.COOKIES_FILE}.{uuid.uuid4().hex[:8]}.tmp"
     try:
         Path(tmp).write_text("\n".join(lines) + "\n", encoding="utf-8")
         for attempt in range(5):
             try:
-                os.replace(tmp, COOKIES_FILE)
+                os.replace(tmp, config.COOKIES_FILE)
                 break
             except PermissionError:  # Windows: файл как раз копирует yt_call
                 if attempt == 4:
@@ -2166,8 +1900,8 @@ def transcriptions(
     check_auth(authorization)
     name = resolve_model(model)
     suffix = Path(file.filename or "audio").suffix or ".bin"
-    TMP_DIR.mkdir(parents=True, exist_ok=True)
-    tmp = tempfile.NamedTemporaryFile(delete=False, suffix=suffix, dir=TMP_DIR)
+    config.TMP_DIR.mkdir(parents=True, exist_ok=True)
+    tmp = tempfile.NamedTemporaryFile(delete=False, suffix=suffix, dir=config.TMP_DIR)
     try:
         shutil.copyfileobj(file.file, tmp)
         tmp.close()
@@ -2202,11 +1936,11 @@ def transcriptions(
 @app.get("/health")
 def health():
     return {
-        "status": "ok", "device": DEVICE, "compute_type": COMPUTE_TYPE, "batch_size": BATCH_SIZE,
-        "default_model": DEFAULT_MODEL, "idle_timeout": IDLE_TIMEOUT, "languages": LANGUAGES,
-        "allowed_roots": ALLOWED_ROOTS or "any", "decoder": FFMPEG or "PyAV", "models": manager.status(),
+        "status": "ok", "device": config.DEVICE, "compute_type": config.COMPUTE_TYPE, "batch_size": config.BATCH_SIZE,
+        "default_model": config.DEFAULT_MODEL, "idle_timeout": config.IDLE_TIMEOUT, "languages": config.LANGUAGES,
+        "allowed_roots": config.ALLOWED_ROOTS or "any", "decoder": config.FFMPEG or "PyAV", "models": manager.status(),
         "youtube_cookies": has_cookies(),
-        "jobs_queued": sum(j["status"] == "queued" for j in list(JOBS.values())), "storage": INBOX_DIR,
+        "jobs_queued": sum(j["status"] == "queued" for j in list(JOBS.values())), "storage": config.INBOX_DIR,
     }
 
 
@@ -2218,8 +1952,8 @@ def unload(model: str = None, authorization: str = Header(None)):
 
 if __name__ == "__main__":
     log.info("Device=%s compute=%s default_model=%s idle=%ss decoder=%s storage=%s",
-             DEVICE, COMPUTE_TYPE, DEFAULT_MODEL, IDLE_TIMEOUT, FFMPEG or "PyAV", INBOX_DIR)
+             config.DEVICE, config.COMPUTE_TYPE, config.DEFAULT_MODEL, config.IDLE_TIMEOUT, config.FFMPEG or "PyAV", config.INBOX_DIR)
     clean_cookie_copies()
     restore_jobs()  # незаконченная очередь после перезапуска / отключения питания
     # log_config=None: uvicorn не перенастраивает логи, всё идёт в наши обработчики (консоль + файл)
-    uvicorn.run(app, host=HOST, port=PORT, log_config=None)
+    uvicorn.run(app, host=config.HOST, port=config.PORT, log_config=None)

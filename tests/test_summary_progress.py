@@ -13,6 +13,7 @@ import pytest
 
 import app.summary.llm as llm_mod
 import app.summary.summarize as summ
+from app import config
 from test_summary import (  # фикстуры и хелперы саммари (тот же модуль, те же фейки)
     FakeManager, ORIG_RUN_LOCAL, ORIG_RUN_URL, asgi_call, fake_transcribe, llm_srv, local_env, make_job,  # noqa: F401
     needs_node, put_job, real_runners, run_page, stop_when_chatting, url_env, url_items, _segs, JOB_OK,
@@ -180,7 +181,7 @@ def test_local_job_progress_transcribe_half_then_summary_half(ws, llm_srv, monke
     calls = []
     scripted_transcribe(ws, monkeypatch, calls, steps=(0, 50, 100))
     monkeypatch.setattr(ws, "load_audio", lambda p: None)
-    monkeypatch.setattr(ws, "STATE_FILE", str(tmp_path / "st.json"))
+    monkeypatch.setattr(config, "STATE_FILE", str(tmp_path / "st.json"))
     monkeypatch.setattr(ws, "manager", FakeManager())
     job = local_job(ws, tmp_path)
     ORIG_RUN_LOCAL(job)
@@ -196,7 +197,7 @@ def test_local_job_without_summary_progress_is_untouched(ws, llm_srv, monkeypatc
     calls = []
     scripted_transcribe(ws, monkeypatch, calls, steps=(0, 50, 100))
     monkeypatch.setattr(ws, "load_audio", lambda p: None)
-    monkeypatch.setattr(ws, "STATE_FILE", str(tmp_path / "st.json"))
+    monkeypatch.setattr(config, "STATE_FILE", str(tmp_path / "st.json"))
     monkeypatch.setattr(ws, "manager", FakeManager())
     job = local_job(ws, tmp_path, summary=False)
     ORIG_RUN_LOCAL(job)
@@ -214,7 +215,7 @@ def test_summary_only_rerun_after_stop_starts_at_50_local(ws, llm_srv, monkeypat
     md.write_text("# Расшифровка\n\n[00:00:01] Привет\n", encoding="utf-8")
     calls = []
     scripted_transcribe(ws, monkeypatch, calls)
-    monkeypatch.setattr(ws, "STATE_FILE", str(tmp_path / "st.json"))
+    monkeypatch.setattr(config, "STATE_FILE", str(tmp_path / "st.json"))
     monkeypatch.setattr(ws, "manager", FakeManager())
     job = local_job(ws, tmp_path, transcript_done={"outputs": [str(md)], "stem": "lec",
                                                    "info": {"language": "ru", "languages": {"ru": 1.0},
@@ -323,7 +324,7 @@ def test_local_summary_language_follows_detected_not_page(ws, llm_srv, monkeypat
     """Русская запись с заданным en: саммари по-русски (детект по тексту)."""
     calls = []
     monkeypatch.setattr(ws, "load_audio", lambda p: None)
-    monkeypatch.setattr(ws, "STATE_FILE", str(tmp_path / "st.json"))
+    monkeypatch.setattr(config, "STATE_FILE", str(tmp_path / "st.json"))
     monkeypatch.setattr(ws, "manager", FakeManager())
     scripted_transcribe(ws, monkeypatch, calls, language="ru")
     job = local_job(ws, tmp_path, language="en", summary_lang="en")
@@ -354,7 +355,7 @@ def test_url_endpoint_summary_lang_field_accepted_and_ignored(ws, monkeypatch, l
 @pytest.mark.parametrize("lang", ["fr", "auto"])
 def test_local_endpoint_summary_lang_field_accepted(ws, monkeypatch, tmp_path, lang):
     monkeypatch.setattr(ws, "JOB_QUEUE", queue.Queue())
-    monkeypatch.setattr(ws, "STATE_FILE", str(tmp_path / "st.json"))
+    monkeypatch.setattr(config, "STATE_FILE", str(tmp_path / "st.json"))
     f = tmp_path / "a.mp3"
     f.write_bytes(b"x")
     r = asgi_call(ws, "POST", "/v1/local/transcribe",
@@ -368,7 +369,7 @@ def test_local_summary_german_latin_transcript_asks_for_german(ws, llm_srv, monk
           SimpleNamespace(start=2.0, end=4.0, text="Heute sprechen wir über Geschichte")]
     scripted_transcribe(ws, monkeypatch, calls, segs=de, language="de")
     monkeypatch.setattr(ws, "load_audio", lambda p: None)
-    monkeypatch.setattr(ws, "STATE_FILE", str(tmp_path / "st.json"))
+    monkeypatch.setattr(config, "STATE_FILE", str(tmp_path / "st.json"))
     monkeypatch.setattr(ws, "manager", FakeManager())
     job = local_job(ws, tmp_path, language="auto")
     ORIG_RUN_LOCAL(job)
@@ -378,7 +379,7 @@ def test_local_summary_german_latin_transcript_asks_for_german(ws, llm_srv, monk
 # ============================================================ 4. «Запустить снова» для готовой задачи
 
 def _state(ws, monkeypatch, tmp_path):
-    monkeypatch.setattr(ws, "STATE_FILE", str(tmp_path / "st.json"))
+    monkeypatch.setattr(config, "STATE_FILE", str(tmp_path / "st.json"))
     q = queue.Queue()
     monkeypatch.setattr(ws, "JOB_QUEUE", q)
     return q
@@ -487,7 +488,7 @@ def test_rerun_done_local_retranscribes_no_crash_resume_shortcut(ws, real_runner
                                                                 tmp_path, wait_for):
     """Готовая локальная задача: заново распознаёт файл (не берёт путь «сбой между записью и отметкой»,
     хотя файлы новее started). Пока идёт прогон, прежний .md на месте; после успеха заменён новым."""
-    monkeypatch.setattr(ws, "STATE_FILE", str(tmp_path / "st.json"))
+    monkeypatch.setattr(config, "STATE_FILE", str(tmp_path / "st.json"))
     monkeypatch.setattr(ws, "manager", FakeManager())
     monkeypatch.setattr(ws, "unload_llm_async", lambda: None)
     monkeypatch.setattr(ws, "load_audio", lambda p: None)
@@ -634,7 +635,7 @@ def test_rerun_done_local_restart_mid_rerun_is_not_faked_done(ws, real_runners, 
     восстанавливается как прерванная, но прежний файл (записан после старого started) не должен
     сойти за готовый прогон: распознавание запускается заново."""
     q = queue.Queue()
-    monkeypatch.setattr(ws, "STATE_FILE", str(tmp_path / "st.json"))
+    monkeypatch.setattr(config, "STATE_FILE", str(tmp_path / "st.json"))
     monkeypatch.setattr(ws, "JOB_QUEUE", q)
     monkeypatch.setattr(ws, "manager", FakeManager())
     monkeypatch.setattr(ws, "unload_llm_async", lambda: None)
@@ -645,7 +646,7 @@ def test_rerun_done_local_restart_mid_rerun_is_not_faked_done(ws, real_runners, 
     assert asgi_call(ws, "POST", "/v1/jobs/ld1/rerun")["status"] == 200
     # состояние, которое воркер записал при старте прогона
     saved = dict(job, status="running")
-    Path(ws.STATE_FILE).write_text(json.dumps({"version": 1, "jobs": [saved]}, ensure_ascii=False),
+    Path(config.STATE_FILE).write_text(json.dumps({"version": 1, "jobs": [saved]}, ensure_ascii=False),
                                    encoding="utf-8")
     with ws.JOBS_LOCK:
         ws.JOBS.clear()
@@ -700,7 +701,7 @@ def test_local_ukrainian_summary_asks_for_uk_and_records_it(ws, llm_srv, monkeyp
     calls = []
     scripted_transcribe(ws, monkeypatch, calls, segs=UK_SEGS, language="uk")
     monkeypatch.setattr(ws, "load_audio", lambda p: None)
-    monkeypatch.setattr(ws, "STATE_FILE", str(tmp_path / "st.json"))
+    monkeypatch.setattr(config, "STATE_FILE", str(tmp_path / "st.json"))
     monkeypatch.setattr(ws, "manager", FakeManager())
     job = local_job(ws, tmp_path, language="auto", summary_lang="en")
     ORIG_RUN_LOCAL(job)
@@ -756,7 +757,7 @@ def test_local_german_job_records_summary_lang_de(ws, llm_srv, monkeypatch, tmp_
     calls = []
     scripted_transcribe(ws, monkeypatch, calls, segs=DE_SEGS, language="de")
     monkeypatch.setattr(ws, "load_audio", lambda p: None)
-    monkeypatch.setattr(ws, "STATE_FILE", str(tmp_path / "st.json"))
+    monkeypatch.setattr(config, "STATE_FILE", str(tmp_path / "st.json"))
     monkeypatch.setattr(ws, "manager", FakeManager())
     job = local_job(ws, tmp_path, language="auto", summary_lang="en")
     ORIG_RUN_LOCAL(job)

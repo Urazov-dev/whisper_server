@@ -21,6 +21,7 @@ import numpy as np
 import pytest
 
 import importlib
+from app import config
 
 _WS = importlib.import_module("whisper_server")
 ORIG_RUN_LOCAL = _WS.run_local_job
@@ -184,9 +185,9 @@ def state(_ws_module, monkeypatch, tmp_path):
     ws = _ws_module
     path = tmp_path / "jobs_state.json"
     q = queue.Queue()
-    monkeypatch.setattr(ws, "STATE_FILE", str(path))
+    monkeypatch.setattr(config, "STATE_FILE", str(path))
     monkeypatch.setattr(ws, "JOB_QUEUE", q)
-    monkeypatch.setattr(ws, "INBOX_DIR", str(tmp_path / "inbox"))
+    monkeypatch.setattr(config, "INBOX_DIR", str(tmp_path / "inbox"))
     return SimpleNamespace(path=path, queue=q, inbox=tmp_path / "inbox", tmp=tmp_path)
 
 
@@ -196,8 +197,8 @@ def worker(_ws_module, monkeypatch, tmp_path):
     ws = _ws_module
     q = queue.Queue()
     monkeypatch.setattr(ws, "JOB_QUEUE", q)
-    monkeypatch.setattr(ws, "STATE_FILE", str(tmp_path / "jobs_state.json"))
-    monkeypatch.setattr(ws, "INBOX_DIR", str(tmp_path / "inbox"))
+    monkeypatch.setattr(config, "STATE_FILE", str(tmp_path / "jobs_state.json"))
+    monkeypatch.setattr(config, "INBOX_DIR", str(tmp_path / "inbox"))
     threading.Thread(target=ws.job_worker, args=(q,), daemon=True).start()  # навсегда на своей очереди
     return SimpleNamespace(queue=q, path=tmp_path / "jobs_state.json", inbox=tmp_path / "inbox")
 
@@ -595,8 +596,8 @@ def url_fake(state, _ws_module, monkeypatch):
     monkeypatch.setattr(ws, "list_url_items", list_url_items)
     monkeypatch.setattr(ws, "item_audio", item_audio)
     monkeypatch.setattr(ws, "transcribe_audio", transcribe)
-    monkeypatch.setattr(ws, "INBOX_DIR", str(state.inbox))
-    monkeypatch.setattr(ws, "URL_RETRY_DELAY", 30.0)
+    monkeypatch.setattr(config, "INBOX_DIR", str(state.inbox))
+    monkeypatch.setattr(config, "URL_RETRY_DELAY", 30.0)
     return f
 
 
@@ -1175,7 +1176,7 @@ def test_stop_all_running_then_restart_restores_stopped_and_queues_nothing(state
 def test_stop_all_requires_api_key_when_set(state, _ws_module, monkeypatch):
     ws = _ws_module
     m = _use_mgr(monkeypatch, ws)
-    monkeypatch.setattr(ws, "API_KEY", "secret")
+    monkeypatch.setattr(config, "API_KEY", "secret")
     ws.JOBS["q1"] = job_dict("q1", status="queued")
     assert stop_all(ws)["status"] == 401
     assert stop_all(ws, authorization="Bearer wrong")["status"] == 401

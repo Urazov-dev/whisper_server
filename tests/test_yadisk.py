@@ -3,6 +3,7 @@ import json
 from urllib.parse import quote
 
 import pytest
+from app import config
 
 KEY = "https://disk.yandex.ru/d/KEY"
 KEY360 = "https://disk.360.yandex.ru/d/KEY"
@@ -296,7 +297,7 @@ def test_list_other_http_error_raises_runtime_error(ws, monkeypatch):
 
 
 def test_list_too_many_items_raises(ws, monkeypatch):
-    monkeypatch.setattr(ws, "URL_MAX_ITEMS", 2)
+    monkeypatch.setattr(config, "URL_MAX_ITEMS", 2)
     install_disk(monkeypatch, ws, KEY, {"/": {"type": "dir", "name": "R", "children": [
         F(f"m{i}.mp3", f"/m{i}.mp3", media="audio") for i in range(3)]}})
     with pytest.raises(RuntimeError, match="Больше 2"):

@@ -22,6 +22,7 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 import yt_dlp
+from app import config
 
 REPO = Path(__file__).resolve().parent.parent
 
@@ -43,13 +44,13 @@ def _ws_module():
 @pytest.fixture(autouse=True)
 def _isolate(_ws_module, monkeypatch, tmp_path):
     ws = _ws_module
-    monkeypatch.setattr(ws, "COOKIES_FILE", str(tmp_path / "cookies.txt"))
-    monkeypatch.setattr(ws, "STATE_FILE", str(tmp_path / "jobs_state.json"))
-    monkeypatch.setattr(ws, "INBOX_DIR", str(tmp_path / "inbox"))
+    monkeypatch.setattr(config, "COOKIES_FILE", str(tmp_path / "cookies.txt"))
+    monkeypatch.setattr(config, "STATE_FILE", str(tmp_path / "jobs_state.json"))
+    monkeypatch.setattr(config, "INBOX_DIR", str(tmp_path / "inbox"))
     monkeypatch.setattr(ws, "JOB_QUEUE", queue.Queue())
-    monkeypatch.setattr(ws, "YT_BLOCK_DELAYS", [60.0, 120.0])
+    monkeypatch.setattr(config, "YT_BLOCK_DELAYS", [60.0, 120.0])
     monkeypatch.setattr(ws, "_yt_blocked_until", 0.0)
-    monkeypatch.setattr(ws, "FFMPEG", "ffmpeg")
+    monkeypatch.setattr(config, "FFMPEG", "ffmpeg")
     yield
 
 
@@ -251,15 +252,15 @@ def test_youtube_re_rejects_other_hosts(ws, url):
 
 
 def test_has_cookies_requires_existing_regular_file(ws, monkeypatch, tmp_path):
-    monkeypatch.setattr(ws, "COOKIES_FILE", "")
+    monkeypatch.setattr(config, "COOKIES_FILE", "")
     assert ws.has_cookies() is False
-    monkeypatch.setattr(ws, "COOKIES_FILE", str(tmp_path / "none.txt"))
+    monkeypatch.setattr(config, "COOKIES_FILE", str(tmp_path / "none.txt"))
     assert ws.has_cookies() is False
-    monkeypatch.setattr(ws, "COOKIES_FILE", str(tmp_path))  # папка — не файл cookies
+    monkeypatch.setattr(config, "COOKIES_FILE", str(tmp_path))  # папка — не файл cookies
     assert ws.has_cookies() is False
     f = tmp_path / "c.txt"
     f.write_text("x", encoding="utf-8")
-    monkeypatch.setattr(ws, "COOKIES_FILE", str(f))
+    monkeypatch.setattr(config, "COOKIES_FILE", str(f))
     assert ws.has_cookies() is True
 
 
@@ -268,13 +269,13 @@ def test_extension_id_matches_manifest_key(ws):
     der = base64.b64decode(manifest["key"])
     digest = hashlib.sha256(der).hexdigest()[:32]
     derived = "".join(chr(ord("a") + int(c, 16)) for c in digest)
-    assert derived == ws.EXTENSION_ID
+    assert derived == config.EXTENSION_ID
 
 
 # ---------------------------------------------------------------- yt_call
 
 def _write_cookies(ws, text="# Netscape HTTP Cookie File\n.youtube.com\tTRUE\t/\tTRUE\t0\tLOGIN_INFO\tzz\n"):
-    Path(ws.COOKIES_FILE).write_text(text, encoding="utf-8")
+    Path(config.COOKIES_FILE).write_text(text, encoding="utf-8")
 
 
 def test_yt_call_non_youtube_never_uses_cookies(ws, monkeypatch):
@@ -331,8 +332,8 @@ def test_yt_call_block_retries_with_temp_copy_not_original(ws):
         return "video"
 
     assert ws.yt_call("https://www.youtube.com/watch?v=abc", fn) == "video"
-    assert seen[0] is None and seen[1] != ws.COOKIES_FILE
-    assert Path(ws.COOKIES_FILE).read_text(encoding="utf-8") == "# Netscape HTTP Cookie File\nORIGINAL\n"
+    assert seen[0] is None and seen[1] != config.COOKIES_FILE
+    assert Path(config.COOKIES_FILE).read_text(encoding="utf-8") == "# Netscape HTTP Cookie File\nORIGINAL\n"
     assert not Path(seen[1]).exists()  # временная копия удалена
     assert ws._yt_blocked_until > time.time() + 1700  # окно 30 минут после блокировки
 
@@ -426,7 +427,7 @@ def test_yt_call_blocked_window_tries_cookies_first(ws, monkeypatch):
         return "ok"
 
     assert ws.yt_call("https://www.youtube.com/watch?v=abc", fn) == "ok"
-    assert len(seen) == 1 and seen[0] is not None and seen[0] != ws.COOKIES_FILE
+    assert len(seen) == 1 and seen[0] is not None and seen[0] != config.COOKIES_FILE
 
 
 def test_yt_call_expired_window_goes_without_cookies_first(ws, monkeypatch):
@@ -538,7 +539,7 @@ def test_decode_ytdlp_block_then_cookies_pipe_gets_cookie_copy(ws, monkeypatch):
     monkeypatch.setattr(ws, "decode_ytdlp_pipe", pipe)
     out = ws.decode_ytdlp("https://www.youtube.com/watch?v=abc")
     assert out.size == 16000
-    assert seen[0] is None and seen[1] not in (None, ws.COOKIES_FILE)
+    assert seen[0] is None and seen[1] not in (None, config.COOKIES_FILE)
 
 
 def test_decode_ytdlp_direct_passes_cookiefile_option(ws, monkeypatch):
@@ -600,7 +601,7 @@ def test_ytdlp_list_retries_with_cookie_copy_after_block(ws, monkeypatch):
     title, items = ws.ytdlp_list("https://www.youtube.com/watch?v=abc")
     assert title is None
     assert items[0]["rel"] == "Лекция 1"
-    assert len(made) == 2 and made[1]["cookiefile"] != ws.COOKIES_FILE
+    assert len(made) == 2 and made[1]["cookiefile"] != config.COOKIES_FILE
 
 
 def test_ytdlp_list_block_without_cookies_is_need_cookies(ws, monkeypatch):
@@ -734,7 +735,7 @@ def test_worker_exhausted_delays_become_error_with_text(ws, monkeypatch):
 
 
 def test_worker_empty_delays_error_immediately(ws, monkeypatch):
-    monkeypatch.setattr(ws, "YT_BLOCK_DELAYS", [])
+    monkeypatch.setattr(config, "YT_BLOCK_DELAYS", [])
     monkeypatch.setattr(ws, "run_url_job", _block_run(lambda: YtBlocked(True)))
     put_job(ws, youtube_job("b4"))
     run_worker(ws, "b4")
@@ -839,7 +840,7 @@ def test_release_blocked_by_cookies_only_need_cookies_jobs(ws):
 def test_release_blocked_saves_state_to_disk(ws, tmp_path):
     put_job(ws, youtube_job("s1", retry_at=time.time() + 900))
     ws.release_blocked(lambda j: True)
-    data = json.loads(Path(ws.STATE_FILE).read_text(encoding="utf-8"))
+    data = json.loads(Path(config.STATE_FILE).read_text(encoding="utf-8"))
     saved = {j["id"]: j for j in data["jobs"]}
     assert "retry_at" not in saved["s1"]
 
@@ -1003,7 +1004,7 @@ def _write_state(path, jobs):
 def test_restart_keeps_waiting_job_retry_time_and_stage(ws, tmp_path):
     at = time.time() + 1200
     stage = "YouTube блокирует запросы, cookies не подключены — повтор в 12:00"
-    _write_state(Path(ws.STATE_FILE), [youtube_job("rs1", retry_at=at, block_retries=1,
+    _write_state(Path(config.STATE_FILE), [youtube_job("rs1", retry_at=at, block_retries=1,
                                                    need_cookies=True, stage=stage)])
     assert ws.restore_jobs() == 1
     j = ws.JOBS["rs1"]
@@ -1016,14 +1017,14 @@ def test_restart_keeps_waiting_job_retry_time_and_stage(ws, tmp_path):
 def test_restart_worker_does_not_run_waiting_job_before_due(ws, monkeypatch):
     calls = []
     monkeypatch.setattr(ws, "run_url_job", lambda job: calls.append(job["id"]))
-    _write_state(Path(ws.STATE_FILE), [youtube_job("rs2", retry_at=time.time() + 1200, block_retries=1)])
+    _write_state(Path(config.STATE_FILE), [youtube_job("rs2", retry_at=time.time() + 1200, block_retries=1)])
     ws.restore_jobs()
     run_worker(ws, "rs2")
     assert calls == [] and ws.JOBS["rs2"]["status"] == "queued"
 
 
 def test_restart_interrupted_running_job_is_not_counted_as_block(ws):
-    _write_state(Path(ws.STATE_FILE), [youtube_job("rs3", status="running", block_retries=1, started="x")])
+    _write_state(Path(config.STATE_FILE), [youtube_job("rs3", status="running", block_retries=1, started="x")])
     ws.restore_jobs()
     j = ws.JOBS["rs3"]
     assert j["status"] == "queued" and j["block_retries"] == 1 and j["resumed"] == 1
@@ -1033,7 +1034,7 @@ def test_restart_after_block_persists_retry_fields(ws, monkeypatch):
     monkeypatch.setattr(ws, "run_url_job", _block_run(lambda: YtBlocked(True)))
     put_job(ws, youtube_job("ps1"))
     run_worker(ws, "ps1")
-    data = json.loads(Path(ws.STATE_FILE).read_text(encoding="utf-8"))
+    data = json.loads(Path(config.STATE_FILE).read_text(encoding="utf-8"))
     saved = {j["id"]: j for j in data["jobs"]}["ps1"]
     assert saved["status"] == "queued" and saved["retry_at"] > time.time()
     assert saved["block_retries"] == 1 and saved["need_cookies"] is True
@@ -1136,19 +1137,19 @@ def test_cookies_accepts_ipv6_loopback(ws):
 def test_cookies_rejects_foreign_origin(ws, origin):
     r = post_cookies(ws, [ck()], origin=origin)
     assert r["status"] == 403
-    assert not Path(ws.COOKIES_FILE).exists()
+    assert not Path(config.COOKIES_FILE).exists()
 
 
 def test_cookies_409_when_cookies_file_disabled(ws, monkeypatch):
-    monkeypatch.setattr(ws, "COOKIES_FILE", "")
+    monkeypatch.setattr(config, "COOKIES_FILE", "")
     assert post_cookies(ws, [ck()])["status"] == 409
 
 
 def test_cookies_422_without_sign_in_keeps_previous_file(ws):
-    Path(ws.COOKIES_FILE).write_text("OLD SESSION\n", encoding="utf-8")
+    Path(config.COOKIES_FILE).write_text("OLD SESSION\n", encoding="utf-8")
     r = post_cookies(ws, [ck(name="PREF", value="x")])
     assert r["status"] == 422
-    assert Path(ws.COOKIES_FILE).read_text(encoding="utf-8") == "OLD SESSION\n"
+    assert Path(config.COOKIES_FILE).read_text(encoding="utf-8") == "OLD SESSION\n"
 
 
 def test_cookies_422_for_empty_list(ws):
@@ -1171,7 +1172,7 @@ def test_cookies_keeps_only_youtube_domains(ws):
     ]
     r = post_cookies(ws, cookies)
     assert r["status"] == 200 and r["json"]["cookies"] == 2
-    lines = Path(ws.COOKIES_FILE).read_text(encoding="utf-8").splitlines()
+    lines = Path(config.COOKIES_FILE).read_text(encoding="utf-8").splitlines()
     assert lines[0] == COOKIE_LINE_MARK
     body = "\n".join(lines[1:])
     assert "evil" not in body and "google" not in body and "notyoutube" not in body
@@ -1188,7 +1189,7 @@ def test_cookies_netscape_format_and_flags(ws):
                   expires=1893456000.7),
                ck(domain="www.youtube.com", name="PREF", value="p", secure=False, expires=0)]
     assert post_cookies(ws, cookies)["status"] == 200
-    lines = Path(ws.COOKIES_FILE).read_text(encoding="utf-8").split("\n")
+    lines = Path(config.COOKIES_FILE).read_text(encoding="utf-8").split("\n")
     assert lines[0] == COOKIE_LINE_MARK
     assert lines[1] == ".youtube.com\tTRUE\t/\tTRUE\t1893456000\tLOGIN_INFO\tv"
     assert lines[2] == "www.youtube.com\tFALSE\t/\tFALSE\t0\tPREF\tp"
@@ -1197,13 +1198,13 @@ def test_cookies_netscape_format_and_flags(ws):
 
 def test_cookies_cyrillic_value_round_trips_utf8(ws):
     assert post_cookies(ws, [ck(value="сессия-ёж")])["status"] == 200
-    assert "сессия-ёж" in Path(ws.COOKIES_FILE).read_text(encoding="utf-8")
+    assert "сессия-ёж" in Path(config.COOKIES_FILE).read_text(encoding="utf-8")
 
 
 def test_cookies_very_long_value_is_accepted(ws):
     big = "x" * 20000
     assert post_cookies(ws, [ck(value=big)])["status"] == 200
-    assert big in Path(ws.COOKIES_FILE).read_text(encoding="utf-8")
+    assert big in Path(config.COOKIES_FILE).read_text(encoding="utf-8")
 
 
 @pytest.mark.parametrize("bad", ["a\nb", "a\rb", "a\tb", "a\x00b", "a\x7fb", "a\x1bb"])
@@ -1211,7 +1212,7 @@ def test_cookies_control_characters_do_not_inject_lines(ws, bad):
     injected = ck(domain=".youtube.com", name="JUNK", value=bad)
     r = post_cookies(ws, [ck(), injected])
     assert r["status"] == 200 and r["json"]["cookies"] == 1
-    text = Path(ws.COOKIES_FILE).read_text(encoding="utf-8")
+    text = Path(config.COOKIES_FILE).read_text(encoding="utf-8")
     assert "JUNK" not in text and "evil" not in text
 
 
@@ -1219,7 +1220,7 @@ def test_cookies_control_char_in_name_or_path_is_dropped(ws):
     cookies = [ck(), ck(name="BAD\nNAME", value="v"), ck(path="/x\ny", name="OKN")]
     r = post_cookies(ws, cookies)
     assert r["status"] == 200 and r["json"]["cookies"] == 1
-    assert "BAD" not in Path(ws.COOKIES_FILE).read_text(encoding="utf-8")
+    assert "BAD" not in Path(config.COOKIES_FILE).read_text(encoding="utf-8")
 
 
 def test_cookies_empty_name_is_skipped(ws):
@@ -1232,13 +1233,13 @@ def test_cookies_write_leaves_no_temp_files(ws, tmp_path):
     assert post_cookies(ws, [ck(value="second")])["status"] == 200
     names = sorted(p.name for p in tmp_path.iterdir())
     assert not [n for n in names if n.endswith(".tmp")]
-    assert "second" in Path(ws.COOKIES_FILE).read_text(encoding="utf-8")
+    assert "second" in Path(config.COOKIES_FILE).read_text(encoding="utf-8")
 
 
 def test_cookies_overwrites_previous_file_on_success(ws):
-    Path(ws.COOKIES_FILE).write_text("OLD\n", encoding="utf-8")
+    Path(config.COOKIES_FILE).write_text("OLD\n", encoding="utf-8")
     assert post_cookies(ws, [ck(value="new")])["status"] == 200
-    text = Path(ws.COOKIES_FILE).read_text(encoding="utf-8")
+    text = Path(config.COOKIES_FILE).read_text(encoding="utf-8")
     assert "OLD" not in text and "new" in text
 
 
@@ -1275,7 +1276,7 @@ def test_cookies_not_signed_in_does_not_release_jobs(ws):
 
 def test_health_reports_cookies_presence(ws, monkeypatch, tmp_path):
     assert ws.health()["youtube_cookies"] is False
-    Path(ws.COOKIES_FILE).write_text("x", encoding="utf-8")
+    Path(config.COOKIES_FILE).write_text("x", encoding="utf-8")
     assert ws.health()["youtube_cookies"] is True
 
 
