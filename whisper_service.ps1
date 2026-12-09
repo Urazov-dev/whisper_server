@@ -1,4 +1,5 @@
 # Whisper server as a Windows scheduled task ("service").
+# Layer: operations script (Task Scheduler task and firewall rule for the server; no server logic).
 # Usage (PowerShell in C:\Projects\whisper-server; install / uninstall / firewall need "Run as administrator"):
 #   .\whisper_service.ps1 install        # task: start at boot (+1 min), no login needed, no time limit
 #   .\whisper_service.ps1 install -S4U   # same, but without storing the Windows password

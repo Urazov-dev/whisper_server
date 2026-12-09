@@ -1,4 +1,5 @@
 """ffmpeg calls: decode a file or a stream into mono 16 kHz float32 (the format Whisper needs).
+Layer: adapter (ffmpeg / PyAV).
 
 Main: load_audio (a file on disk; without ffmpeg — PyAV), _ffmpeg_cmd (command line for URL and pipe),
 _pcm (checks the audio is not empty).

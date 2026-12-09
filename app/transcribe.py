@@ -1,4 +1,5 @@
 """Speech recognition: sequential and batched (BatchedInferencePipeline) modes, language choice, segment collection.
+Layer: service (recognition rules: language, kwargs, OOM fallback); the model comes from the models adapter.
 
 Main: transcribe_audio (takes a model slot from models.manager, picks the language, builds kwargs:
 prompt, hotwords, temperature, multilingual), _decode_segments (segments + progress + a stop

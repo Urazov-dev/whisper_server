@@ -1,4 +1,5 @@
 """Result file extensions per format (OUTPUT_FORMATS).
+Layer: service (pure constant, no I/O).
 
 Moved out of the old whisper_server.py so the app package (write_summary) does not import
 whisper_server.py and create cycles. whisper_server.py imports the same dict from here.

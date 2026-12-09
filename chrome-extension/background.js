@@ -1,4 +1,7 @@
 // Sends YouTube cookies of this Chrome profile to the Whisper server on this PC.
+// Layer: adapter (separate client program: Chrome cookies API -> POST /v1/cookies).
+// Main: sync (reads youtube.com cookies, sends them), badge (shows the result on the extension icon).
+// Easy to break: SERVER must point at this PC; the cookie fields must match what /v1/cookies expects.
 const SERVER = "http://127.0.0.1:9000/v1/cookies";
 
 function badge(text, color, title) {

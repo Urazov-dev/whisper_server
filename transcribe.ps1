@@ -1,4 +1,5 @@
 # Whisper client.
+# Layer: client (separate program; parses parameters and calls the server API, no server logic).
 #   Mode A (default): file OR folder on the SERVER disk -> results saved next to each audio on the server.
 #   -Upload: file OR folder on THIS computer -> uploaded over HTTP, result saved next to the local file
 #            (one format per run, default md; uses curl.exe). Use it from other computers.

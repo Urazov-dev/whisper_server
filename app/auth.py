@@ -1,4 +1,5 @@
 """Request API key check (header Authorization: Bearer <API_KEY>).
+Layer: transport (request check shared by app.api and the app.routes.* routers).
 
 Main: check_auth(authorization) — 401 if a key is configured and does not match; without a key everyone passes.
 Depends on: app.config (API_KEY is read on every call — test patches apply).

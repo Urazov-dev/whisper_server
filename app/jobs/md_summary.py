@@ -1,4 +1,5 @@
 """Job "summary from a ready .md": no transcription, Whisper is not needed.
+Layer: service (summary-only job). Known mix: read_md reads the file itself.
 
 Main: read_md(path) — the .md text or MdError (no file, larger than MAX_MD_BYTES, not UTF-8, empty);
 enqueue_md_summary(md_path, out_dir, deferred) — a kind="md" job in the shared queue; run_md_job(job) — its

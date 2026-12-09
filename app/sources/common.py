@@ -1,4 +1,6 @@
 """Shared code for link sources: safe names, ffmpeg from a URL, a "killable" download.
+Layer: mixed (catch-all waiting to be split): pure name rules (service), process control
+and ffmpeg from a URL (adapter), the JOBS_LOCK import (shared state). Add nothing new here.
 
 Main: decode_url (ffmpeg reads the URL directly, the process is held by _killable), _killable (while a
 download runs, "Stop"/✕ kill the process tree at once, and the job stage shows a growing time), _DL

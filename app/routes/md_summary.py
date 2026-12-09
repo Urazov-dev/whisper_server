@@ -1,4 +1,6 @@
 """Endpoint POST /v1/summary/md: upload ready .md files and queue "summary only" jobs.
+Layer: transport (APIRouter). Known mix: deletes the saved files itself (p.unlink) when a
+check fails; it should move into an adapter.
 
 Main: router (APIRouter); summarize_md_files — key check, *.md only, saving to INBOX_DIR/<date>/,
 checking every file (read_md), then the jobs; several files form a batch (Whisper is unloaded).

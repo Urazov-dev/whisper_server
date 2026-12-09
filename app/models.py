@@ -1,4 +1,5 @@
 """Whisper models: load on demand, cache by name, unload idle ones, free GPU memory.
+Layer: adapter (faster-whisper models on the GPU) with its own shared state (manager, infer_lock).
 
 Main: ModelManager (slots {model, batched, last_used, active}; acquire/release count active
 users of a slot; unload unloads only inactive ones, by IDLE_TIMEOUT — the background _reaper) and

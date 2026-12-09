@@ -1,4 +1,5 @@
 """Job execution: transcribing a local file and a link (run_local_job, run_url_job) and retries.
+Layer: service (job steps). Known mix: reads .md and writes result files itself (write_text, unlink).
 
 Main: run_local_job (a file; resume after a failure, summary from a ready .md), run_url_job (a link:
 file list, download, transcription, zip; resume state in job["resume"]; split into

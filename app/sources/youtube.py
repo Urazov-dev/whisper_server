@@ -1,4 +1,5 @@
 """yt-dlp: video list for a link, audio download, YouTube cookies, the "confirm you're not a bot" block.
+Layer: adapter (yt-dlp and the cookies file) with its own shared state (_yt_blocked_until).
 
 Main: ytdlp_list (video/playlist -> items), decode_ytdlp (yt_call + pipe, direct URL as fallback),
 decode_ytdlp_pipe (yt-dlp -o - | ffmpeg), decode_ytdlp_direct, yt_call (first without cookies, when

@@ -1,4 +1,6 @@
 """Queue and worker: background threads, queueing jobs, stop, rerun, delete.
+Layer: service (queue rules, stop / rerun / delete); start() starts the threads and is called
+only by the entry point. Known mix: deletes job files and reads hint files itself.
 
 Main: job_worker (takes a job from store.JOB_QUEUE, calls runners.run_*_job or md_summary.run_md_job, handles JobStopped/
 YtBlocked/errors), retry_loop + release_blocked (jobs deferred by a YouTube block), enqueue_job/

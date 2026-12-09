@@ -1,4 +1,5 @@
 """Building result text: md / txt / srt / vtt / json, timecodes, fragment language by alphabet.
+Layer: service (pure formatting, no I/O).
 
 Main: render(fmt, segs, info, meta), render_md, ts (srt/vtt), hms, main_language, language_shares,
 script_lang, now_iso.
