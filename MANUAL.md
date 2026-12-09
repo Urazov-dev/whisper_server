@@ -55,8 +55,9 @@
 
 | Файл | Назначение |
 |---|---|
-| `whisper_server.py` | сам сервер |
-| `app\` | код сервера, вынесенный из whisper_server.py (саммари: `app\summary\llm.py` клиент модели, `app\summary\summarize.py` промпты и сборка); запускать по-прежнему `whisper_server.py` |
+| `whisper_server.py` | точка запуска сервера (читает `whisper.env`, поднимает очередь и веб-сервер) |
+| `app\` | код сервера: `api.py` эндпоинты; `jobs\` очередь, выполнение и сохранение задач; `sources\` YouTube, Google Drive, Яндекс Диск; `summary\` саммари; `config.py` настройки; `models.py`, `transcribe.py` Whisper; `render.py`, `audio.py` форматы и ffmpeg. Запускать по-прежнему `whisper_server.py` |
+| `web\` | веб-страница (`index.html`, `app.js`, `style.css`) |
 | `whisper.env` | настройки сервера (`КЛЮЧ=значение`) |
 | `whisper_service.ps1` | управление сервером как задачей Планировщика: install / start / stop / restart / status / log / firewall |
 | `start_whisper.bat` | ручной запуск в окне консоли (для отладки) |

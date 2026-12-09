@@ -152,8 +152,6 @@ def retry_loop():
             log.exception("retry_loop")
 
 
-threading.Thread(target=retry_loop, daemon=True).start()
-
 
 def _more_summary_jobs():
     with JOBS_LOCK:
