@@ -11,7 +11,6 @@ import time
 from pathlib import Path
 
 import pytest
-from app import config
 
 REPO = Path(__file__).resolve().parent.parent
 if str(REPO) not in sys.path:
@@ -31,6 +30,9 @@ os.environ["URL_RETRY_DELAY"] = "0"
 # текстовая модель: порт 0 — соединение отказывает сразу (закрытый порт на Windows отказывает за ~2 с);
 # llama-server на 8080 не трогаем
 os.environ["LLM_URL"] = "http://127.0.0.1:0"
+
+# только после окружения и sys.path: app.config читает настройки при импорте
+from app import config  # noqa: E402
 
 
 @pytest.fixture(scope="session")
