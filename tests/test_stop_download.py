@@ -22,6 +22,7 @@ import pytest
 from app import models as models_mod
 import yt_dlp
 from app import config
+from app.sources import cloud, common as src_common, youtube as src_youtube
 
 WS = importlib.import_module("whisper_server")
 REAL_RUN_URL = WS.run_url_job  # до фикстур conftest: conftest подменяет run_url_job заглушкой
@@ -104,12 +105,12 @@ class FakeClock:
 @pytest.fixture(autouse=True)
 def isolated(tmp_path, monkeypatch):
     """Свой _DL, свои пути (cookies, state, inbox), своя очередь; выгрузка моделей — заглушка."""
-    monkeypatch.setattr(WS, "_DL", threading.local())
+    monkeypatch.setattr(src_common, "_DL", threading.local())
     monkeypatch.setattr(config, "COOKIES_FILE", str(tmp_path / "cookies.txt"))  # боевой cookies.txt не трогаем
     monkeypatch.setattr(config, "STATE_FILE", str(tmp_path / "jobs_state.json"))
     monkeypatch.setattr(config, "INBOX_DIR", str(tmp_path / "inbox"))
     monkeypatch.setattr(config, "URL_RETRY_DELAY", 0.0)
-    monkeypatch.setattr(WS, "_yt_blocked_until", 0.0)
+    monkeypatch.setattr(src_youtube, "_yt_blocked_until", 0.0)
     monkeypatch.setattr(WS, "JOB_QUEUE", queue.Queue())
     monkeypatch.setattr(models_mod.manager, "unload", lambda *a, **k: [])
     monkeypatch.setattr(WS, "unload_llm_async", lambda: None)
@@ -142,12 +143,14 @@ def proc_tools(monkeypatch, scripts):
         return args
 
     proxy = SubprocessProxy(subprocess, rewrite)
-    monkeypatch.setattr(WS, "subprocess", proxy)
+    monkeypatch.setattr(src_youtube, "subprocess", proxy)
+    monkeypatch.setattr(src_common, "subprocess", proxy)
     return SimpleNamespace(mode=mode, proxy=proxy)
 
 
 def set_ff(monkeypatch, argv):
-    monkeypatch.setattr(WS, "_ffmpeg_cmd", lambda inp, headers=None: list(argv))
+    monkeypatch.setattr(src_youtube, "_ffmpeg_cmd", lambda inp, headers=None: list(argv))
+    monkeypatch.setattr(src_common, "_ffmpeg_cmd", lambda inp, headers=None: list(argv))
 
 
 def ff_sleep(scripts):
@@ -220,7 +223,7 @@ def sleep_download(monkeypatch, scripts):
     def item_audio(item):
         p = spawn_sleep(60)
         seen["proc"] = p
-        with WS._killable(p):
+        with src_common._killable(p):
             p.wait()
         return AUDIO
     monkeypatch.setattr(WS, "item_audio", item_audio)
@@ -233,12 +236,12 @@ def sleep_download(monkeypatch, scripts):
 
 def test_stop_kills_sleeping_child_quickly():
     job = dl_job()
-    WS._DL.job = job
+    src_common._DL.job = job
     p = spawn_sleep(60)
     stop_later(job, 0.3)
     t0 = time.monotonic()
     with pytest.raises(JobStopped):
-        with WS._killable(p):
+        with src_common._killable(p):
             p.wait()
     assert time.monotonic() - t0 < 5
     assert p.poll() is not None and p.returncode != 0
@@ -247,14 +250,14 @@ def test_stop_kills_sleeping_child_quickly():
 def test_stop_kills_grandchild_too(scripts, tmp_path):
     hb = tmp_path / "heartbeat.txt"
     job = dl_job()
-    WS._DL.job = job
+    src_common._DL.job = job
     parent = subprocess.Popen([sys.executable, scripts["tree"], str(hb), scripts["hb"]],
                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     try:
         wait_until(lambda: hb.exists() and hb.stat().st_size > 3, msg="grandchild heartbeat")
         stop_later(job, 0.2)
         with pytest.raises(JobStopped):
-            with WS._killable(parent):
+            with src_common._killable(parent):
                 parent.wait()
         size1 = hb.stat().st_size
         time.sleep(0.6)
@@ -267,11 +270,11 @@ def test_stop_kills_grandchild_too(scripts, tmp_path):
 
 def test_stop_kills_every_given_process():
     job = dl_job()
-    WS._DL.job = job
+    src_common._DL.job = job
     a, b = spawn_sleep(60), spawn_sleep(60)
     stop_later(job, 0.3)
     with pytest.raises(JobStopped):
-        with WS._killable(a, b):
+        with src_common._killable(a, b):
             a.wait()
             b.wait()
     assert a.poll() is not None and b.poll() is not None
@@ -280,21 +283,21 @@ def test_stop_kills_every_given_process():
 def test_stop_during_process_end_is_JobStopped_not_returncode_error():
     """Процесс убит в момент конца: тело возвращается нормально, но ненулевой код не должен стать ошибкой."""
     job = dl_job()
-    WS._DL.job = job
+    src_common._DL.job = job
     p = spawn_sleep(60)
     stop_later(job, 0.2)
     with pytest.raises(JobStopped):
-        with WS._killable(p):
+        with src_common._killable(p):
             p.wait()
     assert p.returncode != 0  # убит, а не завершился сам
 
 
 def test_stop_after_process_ended_normally_still_JobStopped():
     job = dl_job()
-    WS._DL.job = job
+    src_common._DL.job = job
     p = subprocess.Popen([sys.executable, "-c", "pass"])
     with pytest.raises(JobStopped):
-        with WS._killable(p):
+        with src_common._killable(p):
             p.wait()
             assert p.returncode == 0
             job["stop_requested"] = True  # остановка пришла сразу после конца процесса
@@ -302,11 +305,11 @@ def test_stop_after_process_ended_normally_still_JobStopped():
 
 def test_stop_flag_set_before_entry_kills_within_seconds():
     job = dl_job(stop_requested=True)
-    WS._DL.job = job
+    src_common._DL.job = job
     p = spawn_sleep(60)
     t0 = time.monotonic()
     with pytest.raises(JobStopped):
-        with WS._killable(p):
+        with src_common._killable(p):
             p.wait()
     assert time.monotonic() - t0 < 5
     assert p.poll() is not None
@@ -314,10 +317,10 @@ def test_stop_flag_set_before_entry_kills_within_seconds():
 
 def test_normal_success_restores_stage_and_leaves_no_watcher():
     job = dl_job()
-    WS._DL.job = job
+    src_common._DL.job = job
     base = job["stage"]
     p = subprocess.Popen([sys.executable, "-c", "pass"])
-    with WS._killable(p):
+    with src_common._killable(p):
         p.wait()
     assert p.returncode == 0
     assert job["stage"] == base
@@ -325,18 +328,18 @@ def test_normal_success_restores_stage_and_leaves_no_watcher():
 
 
 def test_without_job_context_is_plain_passthrough():
-    WS._DL.job = None
+    src_common._DL.job = None
     p = subprocess.Popen([sys.executable, "-c", "import sys; sys.exit(3)"])
-    with WS._killable(p):  # не скачивание по ссылке: контекст ничего не делает
+    with src_common._killable(p):  # не скачивание по ссылке: контекст ничего не делает
         p.wait()
     assert p.returncode == 3
 
 
 def test_body_exception_propagates_unchanged_without_stop():
     job = dl_job()
-    WS._DL.job = job
+    src_common._DL.job = job
     with pytest.raises(RuntimeError, match="boom"):
-        with WS._killable(spawn_sleep(0)):
+        with src_common._killable(spawn_sleep(0)):
             raise RuntimeError("boom")
 
 
@@ -345,16 +348,16 @@ def test_body_exception_propagates_unchanged_without_stop():
 @pytest.fixture
 def fake_clock(monkeypatch):
     clock = FakeClock(time)
-    monkeypatch.setattr(WS, "time", clock)
+    monkeypatch.setattr(src_common, "time", clock)
     return clock
 
 
 def test_no_elapsed_suffix_before_ten_seconds(scripts):
     job = dl_job()
-    WS._DL.job = job
+    src_common._DL.job = job
     base = job["stage"]
     p = subprocess.Popen([sys.executable, scripts["sleeper"], "1.5"])
-    with WS._killable(p):
+    with src_common._killable(p):
         time.sleep(1.2)
         assert job["stage"] == base
         p.wait()
@@ -362,11 +365,11 @@ def test_no_elapsed_suffix_before_ten_seconds(scripts):
 
 def test_elapsed_suffix_appears_after_ten_seconds(fake_clock, scripts):
     job = dl_job()
-    WS._DL.job = job
+    src_common._DL.job = job
     base = job["stage"]
     p = subprocess.Popen([sys.executable, scripts["sleeper"], "30"])
     try:
-        with WS._killable(p):
+        with src_common._killable(p):
             fake_clock.offset = 11.0
             wait_until(lambda: job["stage"] != base, msg="elapsed suffix")
             assert job["stage"] == f"{base} · 0:11"
@@ -379,10 +382,10 @@ def test_elapsed_suffix_appears_after_ten_seconds(fake_clock, scripts):
 
 def test_elapsed_suffix_minutes_format(fake_clock):
     job = dl_job()
-    WS._DL.job = job
+    src_common._DL.job = job
     base = job["stage"]
     p = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(2)"])
-    with WS._killable(p):
+    with src_common._killable(p):
         fake_clock.offset = 75.0
         wait_until(lambda: job["stage"] != base, msg="elapsed suffix")
         m = re.search(r" · (\d+):(\d\d)$", job["stage"])
@@ -394,10 +397,10 @@ def test_elapsed_suffix_minutes_format(fake_clock):
 
 def test_stopping_stage_is_not_overwritten_by_elapsed(fake_clock):
     job = dl_job(stage="останавливаю…", stop_requested=True)
-    WS._DL.job = job
+    src_common._DL.job = job
     p = spawn_sleep(60)
     with pytest.raises(JobStopped):
-        with WS._killable(p):
+        with src_common._killable(p):
             fake_clock.offset = 30.0
             p.wait()
     assert job["stage"] == "останавливаю…"
@@ -405,10 +408,10 @@ def test_stopping_stage_is_not_overwritten_by_elapsed(fake_clock):
 
 def test_elapsed_suffix_restored_to_base_after_success(fake_clock):
     job = dl_job()
-    WS._DL.job = job
+    src_common._DL.job = job
     base = job["stage"]
     p = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(1.5)"])
-    with WS._killable(p):
+    with src_common._killable(p):
         fake_clock.offset = 11.0
         wait_until(lambda: " · " in job["stage"], msg="elapsed suffix")
         p.wait()
@@ -418,10 +421,10 @@ def test_elapsed_suffix_restored_to_base_after_success(fake_clock):
 def test_stage_restored_after_body_error(fake_clock):
     """Регрессия: при исключении в теле _killable не восстанавливает этап: «· 0:11» остаётся в статусе ошибки."""
     job = dl_job()
-    WS._DL.job = job
+    src_common._DL.job = job
     base = job["stage"]
     with pytest.raises(RuntimeError):
-        with WS._killable(subprocess.Popen([sys.executable, "-c", "pass"])):
+        with src_common._killable(subprocess.Popen([sys.executable, "-c", "pass"])):
             fake_clock.offset = 11.0
             wait_until(lambda: " · " in job["stage"], msg="elapsed suffix")
             raise RuntimeError("ffmpeg: сбой")
@@ -432,7 +435,7 @@ def test_stage_restored_after_body_error(fake_clock):
 
 def dl_ctx(job=None):
     job = job or dl_job()
-    WS._DL.job = job
+    src_common._DL.job = job
     return job
 
 
@@ -442,23 +445,23 @@ def test_decode_url_stop_kills_ffmpeg_quickly(monkeypatch, scripts):
     stop_later(job, 0.3)
     t0 = time.monotonic()
     with pytest.raises(JobStopped):
-        WS.decode_url("https://example.com/a.mp4")
+        src_common.decode_url("https://example.com/a.mp4")
     assert time.monotonic() - t0 < 5
 
 
 def test_decode_url_success_returns_pcm(monkeypatch):
     dl_ctx()
     set_ff(monkeypatch, ff_pcm())
-    audio = WS.decode_url("https://example.com/a.mp4")
+    audio = src_common.decode_url("https://example.com/a.mp4")
     assert audio.dtype == np.float32 and audio.size == 16000
-    assert WS._DL.job["stage"] == "скачиваю звук: Лекция 1.mp4"
+    assert src_common._DL.job["stage"] == "скачиваю звук: Лекция 1.mp4"
 
 
 def test_decode_url_ffmpeg_error_is_runtime_error(monkeypatch):
     dl_ctx()
     set_ff(monkeypatch, [sys.executable, "-c", "import sys; sys.stderr.write('boom'); sys.exit(1)"])
     with pytest.raises(RuntimeError, match="ffmpeg: boom"):
-        WS.decode_url("https://example.com/a.mp4")
+        src_common.decode_url("https://example.com/a.mp4")
 
 
 def test_decode_url_error_with_stop_is_JobStopped(monkeypatch):
@@ -466,14 +469,14 @@ def test_decode_url_error_with_stop_is_JobStopped(monkeypatch):
     job["stop_requested"] = True
     set_ff(monkeypatch, [sys.executable, "-c", "import sys; sys.exit(1)"])
     with pytest.raises(JobStopped):
-        WS.decode_url("https://example.com/a.mp4")
+        src_common.decode_url("https://example.com/a.mp4")
 
 
 def test_decode_url_tiny_output_is_no_audio(monkeypatch):
     dl_ctx()
     set_ff(monkeypatch, [sys.executable, "-c", "import sys; sys.stdout.buffer.write(bytes(100))"])
     with pytest.raises(RuntimeError, match="Нет звука"):
-        WS.decode_url("https://example.com/a.mp4")
+        src_common.decode_url("https://example.com/a.mp4")
 
 
 def test_stop_before_spawn_gives_JobStopped_and_no_audio(monkeypatch):
@@ -481,7 +484,7 @@ def test_stop_before_spawn_gives_JobStopped_and_no_audio(monkeypatch):
     job["stop_requested"] = True
     set_ff(monkeypatch, ff_pcm())
     with pytest.raises(JobStopped):
-        WS.decode_url("https://example.com/a.mp4")
+        src_common.decode_url("https://example.com/a.mp4")
 
 
 def test_pipe_stop_kills_yt_dlp_and_ffmpeg_and_removes_temp_dir(monkeypatch, scripts, proc_tools):
@@ -491,7 +494,7 @@ def test_pipe_stop_kills_yt_dlp_and_ffmpeg_and_removes_temp_dir(monkeypatch, scr
     stop_later(job, 0.8)  # yt-dlp успевает создать --Frag1 в своей папке
     t0 = time.monotonic()
     with pytest.raises(JobStopped):
-        WS.decode_ytdlp_pipe("https://example.com/v1", "bestaudio")
+        src_youtube.decode_ytdlp_pipe("https://example.com/v1", "bestaudio")
     assert time.monotonic() - t0 < 6
     cwd = proc_tools.proxy.cwds[0]
     assert cwd is not None
@@ -502,7 +505,7 @@ def test_pipe_success_returns_audio_and_removes_temp_dir(monkeypatch, scripts, p
     dl_ctx()
     set_ff(monkeypatch, ff_pass())
     proc_tools.mode["m"] = "ok"
-    audio = WS.decode_ytdlp_pipe("https://example.com/v1", "bestaudio")
+    audio = src_youtube.decode_ytdlp_pipe("https://example.com/v1", "bestaudio")
     assert audio.size == 16000
     assert not Path(proc_tools.proxy.cwds[0]).exists()
 
@@ -512,7 +515,7 @@ def test_pipe_error_removes_temp_dir_and_reports_stderr(monkeypatch, scripts, pr
     set_ff(monkeypatch, ff_pass())
     proc_tools.mode["m"] = "fail"
     with pytest.raises(RuntimeError, match="boom"):
-        WS.decode_ytdlp_pipe("https://example.com/v1", "bestaudio")
+        src_youtube.decode_ytdlp_pipe("https://example.com/v1", "bestaudio")
     assert not Path(proc_tools.proxy.cwds[0]).exists()
 
 
@@ -520,8 +523,8 @@ def test_pipe_each_call_gets_own_temp_dir(monkeypatch, proc_tools):
     dl_ctx()
     set_ff(monkeypatch, ff_pass())
     proc_tools.mode["m"] = "ok"
-    WS.decode_ytdlp_pipe("https://example.com/v1", "bestaudio")
-    WS.decode_ytdlp_pipe("https://example.com/v1", "bestaudio")
+    src_youtube.decode_ytdlp_pipe("https://example.com/v1", "bestaudio")
+    src_youtube.decode_ytdlp_pipe("https://example.com/v1", "bestaudio")
     a, b = proc_tools.proxy.cwds
     assert a and b and a != b
 
@@ -532,7 +535,7 @@ def test_pipe_stop_already_set_gives_JobStopped_after_success(monkeypatch, proc_
     set_ff(monkeypatch, ff_pass())
     proc_tools.mode["m"] = "ok"
     with pytest.raises(JobStopped):
-        WS.decode_ytdlp_pipe("https://example.com/v1", "bestaudio")
+        src_youtube.decode_ytdlp_pipe("https://example.com/v1", "bestaudio")
     assert not Path(proc_tools.proxy.cwds[0]).exists()
 
 
@@ -544,10 +547,10 @@ def test_pipe_JobStopped_skips_direct_fallback(monkeypatch):
 
     def pipe(url, fmt, cookies=None):
         raise JobStopped()
-    monkeypatch.setattr(WS, "decode_ytdlp_pipe", pipe)
-    monkeypatch.setattr(WS, "decode_ytdlp_direct", lambda *a, **k: calls.append(a) or AUDIO)
+    monkeypatch.setattr(src_youtube, "decode_ytdlp_pipe", pipe)
+    monkeypatch.setattr(src_youtube, "decode_ytdlp_direct", lambda *a, **k: calls.append(a) or AUDIO)
     with pytest.raises(JobStopped):
-        WS._decode_ytdlp("https://example.com/v1", "bestaudio", None)
+        src_youtube._decode_ytdlp("https://example.com/v1", "bestaudio", None)
     assert calls == []
 
 
@@ -559,10 +562,10 @@ def test_direct_JobStopped_is_not_wrapped_in_runtime_error(monkeypatch):
 
     def direct(url, fmt, cookies=None):
         raise JobStopped()
-    monkeypatch.setattr(WS, "decode_ytdlp_pipe", pipe)
-    monkeypatch.setattr(WS, "decode_ytdlp_direct", direct)
+    monkeypatch.setattr(src_youtube, "decode_ytdlp_pipe", pipe)
+    monkeypatch.setattr(src_youtube, "decode_ytdlp_direct", direct)
     with pytest.raises(JobStopped):
-        WS._decode_ytdlp("https://example.com/v1", "bestaudio", None)
+        src_youtube._decode_ytdlp("https://example.com/v1", "bestaudio", None)
 
 
 def test_plain_pipe_error_still_falls_back_to_direct(monkeypatch):
@@ -570,24 +573,24 @@ def test_plain_pipe_error_still_falls_back_to_direct(monkeypatch):
 
     def pipe(url, fmt, cookies=None):
         raise RuntimeError("pipe broke")
-    monkeypatch.setattr(WS, "decode_ytdlp_pipe", pipe)
-    monkeypatch.setattr(WS, "decode_ytdlp_direct", lambda *a, **k: AUDIO)
-    assert WS._decode_ytdlp("https://example.com/v1", "bestaudio", None) is AUDIO
+    monkeypatch.setattr(src_youtube, "decode_ytdlp_pipe", pipe)
+    monkeypatch.setattr(src_youtube, "decode_ytdlp_direct", lambda *a, **k: AUDIO)
+    assert src_youtube._decode_ytdlp("https://example.com/v1", "bestaudio", None) is AUDIO
 
 
 def test_both_paths_failing_reports_both_messages(monkeypatch):
     dl_ctx()
-    monkeypatch.setattr(WS, "decode_ytdlp_pipe", lambda *a, **k: (_ for _ in ()).throw(RuntimeError("P")))
-    monkeypatch.setattr(WS, "decode_ytdlp_direct", lambda *a, **k: (_ for _ in ()).throw(RuntimeError("D")))
+    monkeypatch.setattr(src_youtube, "decode_ytdlp_pipe", lambda *a, **k: (_ for _ in ()).throw(RuntimeError("P")))
+    monkeypatch.setattr(src_youtube, "decode_ytdlp_direct", lambda *a, **k: (_ for _ in ()).throw(RuntimeError("D")))
     with pytest.raises(RuntimeError, match=r"P; direct: D"):
-        WS._decode_ytdlp("https://example.com/v1", "bestaudio", None)
+        src_youtube._decode_ytdlp("https://example.com/v1", "bestaudio", None)
 
 
 def test_gdrive_video_JobStopped_not_swallowed(monkeypatch):
     dl_ctx()
     direct_called = []
-    monkeypatch.setattr(WS, "decode_ytdlp_pipe", lambda *a, **k: (_ for _ in ()).throw(JobStopped()))
-    monkeypatch.setattr(WS, "gdrive_direct", lambda fid: direct_called.append(fid))
+    monkeypatch.setattr(src_youtube, "decode_ytdlp_pipe", lambda *a, **k: (_ for _ in ()).throw(JobStopped()))
+    monkeypatch.setattr(cloud, "gdrive_direct", lambda fid: direct_called.append(fid))
     with pytest.raises(JobStopped):
         WS.gdrive_audio({"id": "f1", "mime": "video/mp4", "url": "https://drive.google.com/file/d/f1"})
     assert direct_called == []
@@ -595,9 +598,9 @@ def test_gdrive_video_JobStopped_not_swallowed(monkeypatch):
 
 def test_gdrive_video_plain_error_uses_source_file(monkeypatch):
     dl_ctx()
-    monkeypatch.setattr(WS, "decode_ytdlp_pipe", lambda *a, **k: (_ for _ in ()).throw(RuntimeError("no")))
-    monkeypatch.setattr(WS, "gdrive_direct", lambda fid: ("https://x/direct", "f.mp4", {}))
-    monkeypatch.setattr(WS, "decode_url", lambda u, h=None: AUDIO)
+    monkeypatch.setattr(src_youtube, "decode_ytdlp_pipe", lambda *a, **k: (_ for _ in ()).throw(RuntimeError("no")))
+    monkeypatch.setattr(cloud, "gdrive_direct", lambda fid: ("https://x/direct", "f.mp4", {}))
+    monkeypatch.setattr(src_common, "decode_url", lambda u, h=None: AUDIO)
     assert WS.gdrive_audio({"id": "f1", "mime": "video/mp4", "url": "u"}) is AUDIO
 
 
@@ -661,14 +664,14 @@ def test_download_sets_and_clears_DL_job(monkeypatch):
     monkeypatch.setattr(WS, "list_url_items", lambda url: ("Курс", [dict(ITEM)]))
 
     def item_audio(item):
-        seen["dl"] = getattr(WS._DL, "job", None)
+        seen["dl"] = getattr(src_common._DL, "job", None)
         return AUDIO
     monkeypatch.setattr(WS, "item_audio", item_audio)
     monkeypatch.setattr(WS, "transcribe_audio", fake_transcribe())
     job = make_url_job()
     REAL_RUN_URL(job)
     assert seen["dl"] is job
-    assert WS._DL.job is None
+    assert src_common._DL.job is None
     assert job["status"] == "done"
 
 
@@ -678,7 +681,7 @@ def test_DL_cleared_after_download_error(monkeypatch):
     job = make_url_job()
     with pytest.raises(RuntimeError, match="видео удалено"):
         REAL_RUN_URL(job)
-    assert WS._DL.job is None
+    assert src_common._DL.job is None
 
 
 def test_stop_during_download_raises_JobStopped_and_clears_DL(monkeypatch, scripts):
@@ -689,20 +692,20 @@ def test_stop_during_download_raises_JobStopped_and_clears_DL(monkeypatch, scrip
     with pytest.raises(JobStopped):
         REAL_RUN_URL(job)
     assert time.monotonic() - t0 < 6
-    assert WS._DL.job is None
+    assert src_common._DL.job is None
 
 
 def test_error_while_stop_requested_becomes_JobStopped(monkeypatch):
     monkeypatch.setattr(WS, "list_url_items", lambda url: ("Курс", [dict(ITEM)]))
 
     def item_audio(item):
-        WS._DL.job["stop_requested"] = True  # оборвалось из-за остановки
+        src_common._DL.job["stop_requested"] = True  # оборвалось из-за остановки
         raise RuntimeError("read error")
     monkeypatch.setattr(WS, "item_audio", item_audio)
     job = make_url_job()
     with pytest.raises(JobStopped):
         REAL_RUN_URL(job)
-    assert WS._DL.job is None
+    assert src_common._DL.job is None
 
 
 def test_stop_before_download_never_calls_item_audio(monkeypatch):
@@ -779,7 +782,7 @@ def test_multi_item_one_error_other_success_is_done_with_errors(monkeypatch):
     REAL_RUN_URL(job)
     assert job["status"] == "done"
     assert any("A.mp4" in e for e in job["errors"])
-    assert WS._DL.job is None
+    assert src_common._DL.job is None
 
 
 # ================================================================ 7. cookies: копия удаляется при остановке
@@ -788,7 +791,7 @@ def test_multi_item_one_error_other_success_is_done_with_errors(monkeypatch):
 def yt_cookies(tmp_path, monkeypatch):
     src = tmp_path / "cookies.txt"
     src.write_text("# Netscape HTTP Cookie File\n", encoding="utf-8")
-    monkeypatch.setattr(WS, "_yt_blocked_until", time.time() + 600)  # сразу с cookies
+    monkeypatch.setattr(src_youtube, "_yt_blocked_until", time.time() + 600)  # сразу с cookies
     return src
 
 
@@ -800,7 +803,7 @@ def test_cookie_copy_removed_after_stop(yt_cookies, tmp_path):
     def fn2(cookies):
         seen["cookie"] = cookies
         p = spawn_sleep(60)
-        with WS._killable(p):
+        with src_common._killable(p):
             p.wait()
     t0 = time.monotonic()
     with pytest.raises(JobStopped):
@@ -1011,7 +1014,7 @@ def test_ytdlp_list_single_video_keeps_live_status(monkeypatch):
         def extract_info(self, url, download=False):
             return info
     monkeypatch.setattr(yt_dlp, "YoutubeDL", FakeYDL)
-    _title, items = WS._ytdlp_list("https://www.youtube.com/watch?v=v1", None)
+    _title, items = src_youtube._ytdlp_list("https://www.youtube.com/watch?v=v1", None)
     assert items[0]["live_status"] == "post_live"
     assert items[0]["url"] == "https://www.youtube.com/watch?v=v1"
 
@@ -1036,7 +1039,7 @@ def test_ytdlp_list_playlist_entries_keep_live_status(monkeypatch):
         def extract_info(self, url, download=False):
             return info
     monkeypatch.setattr(yt_dlp, "YoutubeDL", FakeYDL)
-    _title, items = WS._ytdlp_list("https://www.youtube.com/playlist?list=pl", None)
+    _title, items = src_youtube._ytdlp_list("https://www.youtube.com/playlist?list=pl", None)
     assert items[0].get("live_status") == "post_live"
 
 
