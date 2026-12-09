@@ -428,6 +428,7 @@ def test_free_vram_stop_while_waiting_raises_jobstopped(llm_srv, monkeypatch):
 
 
 def test_free_vram_silent_server_resets_flag_after_retries(llm_srv, monkeypatch):
+    monkeypatch.setattr(llm_mod, "LLM_SILENT_SECONDS", 0.6)
     llm_mod.llm.ensure(full_gpu=True)
     llm_srv.scripts.clear()
     llm_srv.models = None                                        # сервер не отвечает
@@ -477,3 +478,14 @@ def test_url_batch_without_md_summarises_each_item_right_away(ws, url_env, monke
     assert ev.wait(10) and job["status"] == "done", job.get("error")
     assert [o[0] for o in order] == ["tr", "sum", "tr", "sum"]   # без .md — как раньше, без второй фазы
     assert url_env.llm.start_args == []
+
+
+def test_free_vram_short_silence_is_not_treated_as_stopped(llm_srv, monkeypatch):
+    """Модель могла ещё грузиться после неудачного старта: короткое молчание — ждать, не отдавать VRAM."""
+    monkeypatch.setattr(llm_mod, "LLM_SILENT_SECONDS", 5)
+    llm_mod.llm.ensure(full_gpu=True)
+    llm_srv.scripts.clear()
+    llm_srv.models = None
+    threading.Timer(0.8, lambda: setattr(llm_srv, "models", [llm_mod.LLM_MODEL])).start()
+    llm_mod.llm.free_vram_for_whisper()
+    assert llm_srv.scripts == [llm_srv.STOP] and not llm_mod.llm.full_gpu  # дождался ответа и выгрузил

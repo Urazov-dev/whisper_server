@@ -34,6 +34,7 @@ LLM_MAX_TOKENS = int(os.getenv("LLM_MAX_TOKENS", "4096"))  # длина отве
 # пачка с саммари (вариант А): Whisper выгружен, модель целиком на GPU — быстрее ~×1,4, но 20,5 ГБ:
 # рядом с Whisper не помещается. Аргументы для LLM_START_SCRIPT; пусто — не перезапускать модель.
 LLM_BATCH_ARGS = os.getenv("LLM_BATCH_ARGS", "-CpuMoeLayers 0").split()
+LLM_SILENT_SECONDS = 30  # сервер молчит дольше — процесса нет (загрузка модели ~10–12 с)
 SUMMARY_EXPECTED_TOKENS = 2000  # типичная длина ответа — для полосы прогресса саммари
 
 
@@ -216,7 +217,7 @@ class TextLLM:
         """Перед загрузкой Whisper: модель целиком на GPU (саммари пачки) не оставит ему места —
         выгрузить её; занята — ждать, пока освободится (до LLM_TIMEOUT). В обычном режиме обе
         модели помещаются, и здесь ничего не делается."""
-        deadline, silent = time.time() + LLM_TIMEOUT, 0
+        deadline, silent_since = time.time() + LLM_TIMEOUT, None
         while True:
             with self._lock:  # ensure() держит замок, пока запускает модель: флаг здесь уже верный
                 if not self.full_gpu or self.unload_if_idle():
@@ -225,8 +226,8 @@ class TextLLM:
                 if ids is not None and LLM_MODEL not in ids:
                     self.full_gpu = False  # модель остановили снаружи (или на порту другой профиль)
                     return
-            silent = silent + 1 if ids is None else 0
-            if silent >= 3:  # сервер не отвечает ~1,5 с подряд — процесса нет
+            silent_since = (silent_since or time.time()) if ids is None else None
+            if silent_since and time.time() - silent_since >= LLM_SILENT_SECONDS:  # не грузится — процесса нет
                 self.full_gpu = False
                 log.warning("LLM: %s does not answer, assuming it is stopped", LLM_MODEL)
                 return
