@@ -207,7 +207,7 @@ def test_live_called_with_full_list_before_slice(ws):
     page = ws.WEB_PAGE
     assert "function live(all){" in page
     assert "if(r.ok){try{all=await r.json()}" in page
-    assert "live(all); const js=all.slice(0,30);" in page
+    assert "live(all); const js=pageJobs(all);" in page
 
 
 def test_live_sets_text_class_title_and_document_title(ws):
