@@ -857,8 +857,15 @@ def test_real_chain_stop_marks_job_stopped_fast(worker, monkeypatch, scripts, pr
     assert wait_status("real1", ("stopped",)) == "stopped"
     assert time.monotonic() - t0 < 8
     assert WS.JOBS["real1"]["stage"] == ""
-    state = json.loads(Path(config.STATE_FILE).read_text(encoding="utf-8"))
-    saved = next(j for j in state["jobs"] if j["id"] == "real1")
+    # статус «stopped» ставится раньше последнего сохранения: ждём, пока воркер запишет файл
+    def saved_job():
+        try:
+            state = json.loads(Path(config.STATE_FILE).read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return None
+        return next((j for j in state["jobs"] if j["id"] == "real1"), None)
+    wait_until(lambda: (saved_job() or {}).get("status") == "stopped", msg="stopped saved")
+    saved = saved_job()
     assert "stop_requested" not in saved and "pending_delete" not in saved
 
 
