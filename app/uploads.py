@@ -5,7 +5,7 @@ Main: day_dir() — today's folder (created); save_upload(uf, folder, max_bytes,
 an UploadFile in 1 MB chunks, the name through _safe_name (+ suffix if missing), on a clash — a time suffix
 (and a number); over max_bytes — the file
 is deleted, UploadTooLarge. Used by: /v1/upload (audio and video) and /v1/summary/md (ready .md files).
-Depends on: app.config (INBOX_DIR — on every call), app.sources.common._safe_name.
+Depends on: app.config (INBOX_DIR — on every call), app.sources.link_items._safe_name.
 Easy to break: the file name comes from the client — only through _safe_name (no paths or forbidden characters).
 """
 import shutil
@@ -13,7 +13,7 @@ from datetime import datetime
 from pathlib import Path
 
 from app import config
-from app.sources.common import _safe_name
+from app.sources.link_items import _safe_name
 
 CHUNK = 1024 * 1024
 
