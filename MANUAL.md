@@ -10,26 +10,26 @@ Rebuild the index with `python update_manual_index.py MANUAL.md` after edits.
 
 | Lines | Section | About |
 |---|---|---|
-| 35–72 | 1. Overview and files | What it is, the three modes (disk, HTTP, link), storage, the files in C:\Projects\whisper-server. |
-| 73–95 | 2. Installation | Python packages, CUDA libraries for NVIDIA, checking the GPU is visible. |
-| 96–134 | 3. Settings | The whisper.env file: model, port, timeout, languages, key, allowed folders, log. |
-| 135–185 | 4. Start and autostart | The server as a Task Scheduler task: install, start/stop/status/log, manual start for debugging, PC sleep. |
-| 186–249 | 5. Network access and remote work | Firewall, server address, working from a laptop or phone, the /docs page, access from outside home via Tailscale. |
-| 250–303 | 6. Mode A — a file or folder on disk, result next to it | transcribe.bat (drag-and-drop), transcribe.ps1: file, folder, subfolders, formats, naming and skipping finished files. |
-| 304–325 | 7. Mode B — HTTP upload | curl examples, saving the response to a file, use as an OpenAI API. |
-| 326–399 | 8. API | All endpoints and their parameters. |
-| 400–432 | 9. Models and languages | Which model to choose for ru/en/he, language auto-detection, hints. |
-| 433–443 | 10. Memory and model unloading | How lazy loading works, the idle timeout, manual unload, saving VRAM. |
-| 444–480 | 11. Long recordings | Advice for recordings of several hours: mode A, processing time, progress. |
-| 481–501 | 12. Troubleshooting | Typical errors and what to do. |
-| 502–510 | 13. Security | What is open on the network and how to restrict it. |
-| 511–547 | 14. The .md format for analysis | Structure of a markdown transcript: frontmatter, block index by lines, paragraphs with timecodes. |
-| 548–563 | 15. Alternatives: whisper.cpp | A lighter server than the Python one, and what it would lack. |
-| 564–582 | 16. Burn-in — first start step by step | A checklist to verify the server from scratch: dependencies, GPU, a short file, a folder, a long recording, network, autostart. |
-| 583–614 | 17. Hints: prompt, hotwords, glossaries | How to tell Whisper about terms and names: parameters, glossary files in folders, limits. |
-| 615–685 | 18. Mode C — transcription by link | YouTube and other sites, playlists, Google Drive and Yandex Disk (files and folders with subfolders); video is not saved; a zip with the folder structure. |
-| 686–753 | 19. Summaries and page language | The "Summary" button: transcribe and write a bullet summary with the local model (llama-server, qwen-text); the EN/RU switch. |
-| 754–760 | 20. Developer tools | Index rebuild, stale doc references, review quote checks, tests. |
+| 35–70 | 1. Overview and files | What it is, the three modes (disk, HTTP, link), storage, the files in C:\Projects\whisper-server. |
+| 71–93 | 2. Installation | Python packages, CUDA libraries for NVIDIA, checking the GPU is visible. |
+| 94–132 | 3. Settings | The whisper.env file: model, port, timeout, languages, key, allowed folders, log. |
+| 133–183 | 4. Start and autostart | The server as a Task Scheduler task: install, start/stop/status/log, manual start for debugging, PC sleep. |
+| 184–247 | 5. Network access and remote work | Firewall, server address, working from a laptop or phone, the /docs page, access from outside home via Tailscale. |
+| 248–301 | 6. Mode A — a file or folder on disk, result next to it | transcribe.bat (drag-and-drop), transcribe.ps1: file, folder, subfolders, formats, naming and skipping finished files. |
+| 302–323 | 7. Mode B — HTTP upload | curl examples, saving the response to a file, use as an OpenAI API. |
+| 324–397 | 8. API | All endpoints and their parameters. |
+| 398–430 | 9. Models and languages | Which model to choose for ru/en/he, language auto-detection, hints. |
+| 431–441 | 10. Memory and model unloading | How lazy loading works, the idle timeout, manual unload, saving VRAM. |
+| 442–478 | 11. Long recordings | Advice for recordings of several hours: mode A, processing time, progress. |
+| 479–499 | 12. Troubleshooting | Typical errors and what to do. |
+| 500–508 | 13. Security | What is open on the network and how to restrict it. |
+| 509–545 | 14. The .md format for analysis | Structure of a markdown transcript: frontmatter, block index by lines, paragraphs with timecodes. |
+| 546–561 | 15. Alternatives: whisper.cpp | A lighter server than the Python one, and what it would lack. |
+| 562–580 | 16. Burn-in — first start step by step | A checklist to verify the server from scratch: dependencies, GPU, a short file, a folder, a long recording, network, autostart. |
+| 581–612 | 17. Hints: prompt, hotwords, glossaries | How to tell Whisper about terms and names: parameters, glossary files in folders, limits. |
+| 613–683 | 18. Mode C — transcription by link | YouTube and other sites, playlists, Google Drive and Yandex Disk (files and folders with subfolders); video is not saved; a zip with the folder structure. |
+| 684–751 | 19. Summaries and page language | The "Summary" button: transcribe and write a bullet summary with the local model (llama-server, qwen-text); the EN/RU switch. |
+| 752–760 | 20. Developer tools | Index rebuild, stale doc references, review quote checks, tests. |
 <!-- INDEX:END -->
 
 ## 1. Overview and files
@@ -65,8 +65,6 @@ Files in `C:\Projects\whisper-server\`:
 | `transcribe.ps1` | client: mode A (file/folder on the server) or `-Upload` (file/folder on this computer) |
 | `transcribe.bat` | drop files or folders onto it with the mouse → mode A |
 | `MANUAL.md` | this manual |
-| `update_manual_index.py` | rebuilds the index at the top of the manual |
-| `check_doc_refs.py`, `verify_quotes.py` | developer checks (section 20) |
 | `models\` | downloaded models (created automatically) |
 | `whisper.log` | server log (rotation: 10 MB × 5 files) |
 
@@ -754,7 +752,9 @@ the text model is not unloaded.
 ## 20. Developer tools
 > Index rebuild, stale doc references, review quote checks, tests.
 
-- `python update_manual_index.py MANUAL.md` — rebuilds the line index at the top of a `.md` from its `## ` headings and the `> ` line under each; run after every edit of the manual.
-- `python check_doc_refs.py` — finds names in backticks in `MANUAL.md` / `README.md` (and `PROJECT_CONTEXT.md` if present) that look like code (files, `snake_case`, `UPPER_CASE`, `CamelCase`, `name()`) but no longer exist in the repo. JSON output, exit code 1 if something is missing. History can be excluded with `<!-- docrefs:off -->` … `<!-- docrefs:on -->`; external names go into `.docrefs-ignore`.
-- `python verify_quotes.py REVIEW.md` — checks that every review finding carries `Quote: <path> | <verbatim code line>` and that the line really is in the file. JSON output with a hint (closest line) on a miss.
+The doc scripts come from the `dev-workflow` plugin (https://github.com/Urazov-dev/dev-workflow), not from this repo; `<scripts>` below is the plugin's scripts folder, `C:/Users/<user>/.claude/plugins/cache/dev-workflow/dev-workflow/<version>/scripts` (the plugin names it at session start). The command in the index header above is written by the plugin script itself and assumes that folder.
+
+- `python "<scripts>/update_manual_index.py" MANUAL.md` — rebuilds the line index at the top of a `.md` from its `## ` headings and the `> ` line under each; run after every edit of the manual (the plugin's hook does it after Claude edits a `.md` with INDEX markers).
+- `python "<scripts>/check_doc_refs.py" --root .` — finds names in backticks in `MANUAL.md` / `README.md` (and `PROJECT_CONTEXT.md` if present) that look like code (files, `snake_case`, `UPPER_CASE`, `CamelCase`, `name()`) but no longer exist in the repo. JSON output, exit code 1 if something is missing. History can be excluded with `<!-- docrefs:off -->` … `<!-- docrefs:on -->`; external names go into `.docrefs-ignore`.
+- `python "<scripts>/verify_quotes.py" REVIEW.md --root .` — checks that every review finding carries `Quote: <path> | <verbatim code line>` and that the line really is in the file. JSON output with a hint (closest line) on a miss.
 - Tests (offline, no GPU or network): `$env:PYTHONIOENCODING='utf-8'; python -m pytest -q tests`.
