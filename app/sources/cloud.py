@@ -4,8 +4,8 @@ Layer: adapter (Google Drive and Yandex Disk HTTP APIs; list_url_items picks the
 Main: list_url_items (link -> title and items: Drive, Yandex Disk or yt-dlp), gdrive_direct
 (direct URL, bypassing the "could not scan for viruses" page), gdrive_folder/_gdrive_listing, gdrive_audio,
 yadisk_list/_ya_split/_ya_get, yadisk_audio. Public APIs without keys.
-Depends on: app.sources.common, app.sources.youtube, app.errors, requests.
-Easy to break: decode_url and decode_ytdlp_pipe are called as common.decode_url / youtube.decode_ytdlp_pipe
+Depends on: app.sources.download, app.sources.link_items, app.sources.youtube, app.errors, requests.
+Easy to break: decode_url and decode_ytdlp_pipe are called as download.decode_url / youtube.decode_ytdlp_pipe
 (tests patch them in those modules); gdrive_direct and ytdlp_list — here/in youtube, patch in the owner module.
 """
 import html as htmllib
@@ -16,8 +16,9 @@ import urllib.parse
 import requests
 
 from app.errors import JobStopped
-from app.sources import common, youtube
-from app.sources.common import BROWSER_UA, HTTP_TIMEOUT, _is_media, _part, _too_many
+from app.sources import download, youtube
+from app.sources.download import BROWSER_UA, HTTP_TIMEOUT
+from app.sources.link_items import _is_media, _part, _too_many
 
 log = logging.getLogger("whisper")
 
@@ -123,7 +124,7 @@ def gdrive_audio(item):
         except Exception as e:
             log.info("Drive audio-only stream unavailable (%s), using source file", str(e)[:200])
     u, _name, hdrs = gdrive_direct(item["id"])
-    return common.decode_url(u, hdrs)
+    return download.decode_url(u, hdrs)
 
 
 # --- Yandex Disk (public API, no key)
@@ -186,7 +187,7 @@ def yadisk_list(url):
 def yadisk_audio(item):
     # the download link lives for a limited time, so it is fetched right before processing
     href = _ya_get("/download", item["public_key"], item["path"])["href"]
-    return common.decode_url(href, {"User-Agent": BROWSER_UA})
+    return download.decode_url(href, {"User-Agent": BROWSER_UA})
 
 
 def list_url_items(url):

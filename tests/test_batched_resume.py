@@ -1233,7 +1233,7 @@ def test_BUG_title_with_slash_keeps_its_text(_ws_module):
 
 
 @pytest.mark.xfail(reason="BUG: зарезервированные имена Windows (CON, NUL, COM1) не экранируются "
-                          "в _safe_name/_part (app/sources/common.py)", strict=True)
+                          "в _safe_name/_part (app/sources/link_items.py)", strict=True)
 def test_BUG_windows_reserved_device_names_not_sanitized(_ws_module):
     """A folder "CON" or "NUL" cannot be created on Windows (reserved device names)."""
     for reserved in ("CON", "nul", "COM1"):

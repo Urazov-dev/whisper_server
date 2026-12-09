@@ -5,7 +5,7 @@ Main: ytdlp_list (video/playlist -> items), decode_ytdlp (yt_call + pipe, direct
 decode_ytdlp_pipe (yt-dlp -o - | ffmpeg), decode_ytdlp_direct, yt_call (first without cookies, when
 blocked — with a copy of the cookies; _yt_blocked_until remembers a block for 30 minutes), has_cookies,
 clean_cookie_copies, write_cookies_file (writes the file for a /v1/cookies request; the endpoint itself is in app/api.py).
-Depends on: app.config, app.errors, app.audio, app.sources.common, yt_dlp (run and imported).
+Depends on: app.config, app.errors, app.audio, app.sources.download, app.sources.link_items, yt_dlp (run and imported).
 Easy to break: _yt_blocked_until is reassigned (global) — read/patch it only as
 youtube._yt_blocked_until; tests patch decode_ytdlp_pipe/direct, subprocess, time and _ffmpeg_cmd in this module.
 """
@@ -25,8 +25,9 @@ from pathlib import Path
 from app import config
 from app.audio import _ffmpeg_cmd, _pcm
 from app.errors import JobStopped, YtBlocked, err_text
-from app.sources import common
-from app.sources.common import _killable, _part, _too_many
+from app.sources import download
+from app.sources.download import _killable
+from app.sources.link_items import _part, _too_many
 
 log = logging.getLogger("whisper")
 
@@ -167,7 +168,7 @@ def decode_ytdlp_direct(url, fmt, cookies=None):
     f = next((x for x in fmts if x.get("acodec") not in (None, "none")), fmts[0])
     if not f.get("url"):
         raise RuntimeError("yt-dlp не вернул URL потока")
-    return common.decode_url(f["url"], f.get("http_headers"))
+    return download.decode_url(f["url"], f.get("http_headers"))
 
 
 def decode_ytdlp(url, fmt=None):

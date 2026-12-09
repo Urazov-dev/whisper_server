@@ -28,9 +28,9 @@ from app.formats import OUTPUT_FORMATS
 from app.jobs import store
 from app.jobs.store import JOBS_LOCK, _stop_check
 from app.render import language_shares, main_language, now_iso, render
-from app.sources import common as src_common
+from app.sources import download as src_download
 from app.sources.cloud import gdrive_audio, list_url_items, yadisk_audio
-from app.sources.common import _part, _split_rel
+from app.sources.link_items import _part, _split_rel
 from app.sources.youtube import decode_ytdlp
 
 log = logging.getLogger("whisper")
@@ -334,11 +334,11 @@ class _UrlRun:
             if job.get("stop_requested"):
                 raise JobStopped()
             job["stage"] = dl_stage
-        src_common._DL.job = job
+        src_download._DL.job = job
         try:
             return item_audio(it)
         finally:
-            src_common._DL.job = None
+            src_download._DL.job = None
 
     def recognize(self, i, it, where, dl_stage):
         job, n = self.job, self.n
