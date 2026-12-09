@@ -60,6 +60,7 @@ def clean_jobs(ws, monkeypatch):
     before = set(threading.enumerate())
     monkeypatch.setattr(runners, "run_local_job", _noop_job)
     monkeypatch.setattr(runners, "run_url_job", _noop_job)
+    monkeypatch.setattr(importlib.import_module("app.jobs.md_summary"), "run_md_job", _noop_job)
     monkeypatch.setattr(config, "API_KEY", "")
     # llm_mod — модуль, который реально хранит экземпляр llm (в whisper_server его нет); импорт после env выше
     llm_mod = importlib.import_module("app.summary.llm")

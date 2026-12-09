@@ -10,13 +10,18 @@ $("stopall").onclick=async()=>{
  catch(e){alert(t("netErr"))}
  poll();
 };
+const isMd=f=>/\.md$/i.test(f.name);
 function submit(summary){
- const fs=$("files").files, links=$("urls").value.trim();
+ const all=Array.from($("files").files), links=$("urls").value.trim();
+ const md=all.filter(isMd), media=all.filter(f=>!isMd(f));
  $("up").textContent="";$("ul").textContent="";
- if(!fs.length&&!links){$("up").textContent=t("pick");return}
+ if(!all.length&&!links){$("up").textContent=t("pick");return}
+ if(md.length&&!summary){$("up").textContent=t("mdNeedsSum");return}  // .md нечего распознавать
  try{localStorage.setItem("whisperKey",$("key").value.trim())}catch(e){}
  if(links) sendUrls(links,summary);
- if(fs.length) upload(fs,summary);
+ // .md — сразу саммари (POST /v1/summary/md), аудио и видео — распознавание; по очереди, одна полоса загрузки
+ const mediaUp=()=>{if(media.length)upload(media,summary)};
+ if(md.length) postFiles("/v1/summary/md",md,{summary_lang:LANG},mediaUp); else mediaUp();
 }
 $("go").onclick=()=>submit(false);
 $("sum").onclick=()=>submit(true);  // распознать + саммари на языке страницы
@@ -35,19 +40,26 @@ async function sendUrls(links,summary){
  poll();
 }
 function upload(fs,summary){
+ const f={formats:$("fmt").value};
+ if($("lang").value) f.language=$("lang").value;
+ if($("hot").value.trim()) f.hotwords=$("hot").value.trim();
+ if($("prompt").value.trim()) f.prompt=$("prompt").value.trim();
+ if($("mode").value=="batch") f.batched="true";
+ if(summary) f.summary="true";
+ postFiles("/v1/upload",fs,f);
+}
+// загрузка файлов с полосой прогресса: url, файлы, поля формы, next — после успешной загрузки
+function postFiles(url,fs,fields,next){
  const fd=new FormData(); for(const f of fs) fd.append("files",f);
- if($("lang").value) fd.append("language",$("lang").value);
- fd.append("formats",$("fmt").value);
- if($("hot").value.trim()) fd.append("hotwords",$("hot").value.trim());
- if($("prompt").value.trim()) fd.append("prompt",$("prompt").value.trim());
- if($("mode").value=="batch") fd.append("batched","true");
- if(summary){fd.append("summary","true")}
- const x=new XMLHttpRequest(); x.open("POST","/v1/upload");
+ for(const [k,v] of Object.entries(fields||{})) fd.append(k,v);
+ const x=new XMLHttpRequest(); x.open("POST",url);
  for(const [k,v] of Object.entries(hdr())) x.setRequestHeader(k,v);
+ const busy=b=>{$("go").disabled=$("sum").disabled=b};
  x.upload.onprogress=e=>{if(e.lengthComputable)$("up").textContent=t("uploading")+": "+Math.round(e.loaded/e.total*100)+"%"};
- x.onload=()=>{$("go").disabled=$("sum").disabled=false;$("up").textContent=x.status==200?t("uploaded"):t("err")+" "+x.status+": "+x.responseText;$("files").value="";poll()};
- x.onerror=()=>{$("go").disabled=$("sum").disabled=false;$("up").textContent=t("netErr")};
- $("go").disabled=$("sum").disabled=true; x.send(fd);
+ x.onload=()=>{busy(false);const ok=x.status==200;$("up").textContent=ok?t("uploaded"):t("err")+" "+x.status+": "+x.responseText;
+  if(ok&&next)next(); else $("files").value=""; poll()};
+ x.onerror=()=>{busy(false);$("up").textContent=t("netErr")};
+ busy(true); x.send(fd);
 }
 function esc(s){return String(s).replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]))}
 function dec(u){try{return decodeURI(u)}catch(e){return u}}  // %D0%97... -> читаемая кириллица
@@ -74,7 +86,7 @@ async function jobAct(id,act){
 const TITLE=document.title;
 // ---- язык страницы (по умолчанию английский): словарь + перерисовка подписей, без второй версии страницы
 const I18N={
- en:{h1:"Whisper — speech to text",files:"Files (audio or video, several allowed)",
+ en:{h1:"Whisper — speech to text",files:"Files (audio or video, several allowed; a ready .md — for Summary only)",mdNeedsSum:".md files are not transcribed: press “Summary” to summarize them",
   links:"…or links, one per line: YouTube and other video sites, playlists, Google Drive, Yandex Disk (file or folder)",
   linksNote:"Linked video is not stored on the server — audio is streamed straight into recognition. A folder or playlist → one zip with the same folder structure.",
   lang:"Language",langAuto:"auto (ru/en/he)",langMulti:"mixed languages",langRu:"Russian",langEn:"English",langHe:"Hebrew",
@@ -82,7 +94,7 @@ const I18N={
   modeTip:"Sequential: each chunk uses the previous text — steadier punctuation and terms. Batched: the GPU processes many chunks at once — 3–4× faster, chunks are independent.",
   hot:"Terms (hotwords), comma-separated — optional",more:"More",prompt:"Context hint (prompt)",promptPh:"A talk about AI agents.",
   key:"API key (if set on the server; remembered in this browser)",go:"Transcribe",sum:"Summary",
-  sumTip:"Transcribe and make a thesis-style summary with the local model (in the page language)",
+  sumTip:"Transcribe and make a thesis-style summary with the local model (in the page language); a selected .md is summarized as is",
   stopAll:"■ Stop all",stopAllTip:"Stop the running job and all queued jobs, unload the models from GPU memory. Each job can be run again later (▶)",
   jobs:"Jobs",jobsNote:"(updates itself; you can close the page and come back)",
   err:"Error",netErr:"Network error",pick:"Choose files or paste links",linksOk:"Links accepted, jobs queued",
@@ -100,7 +112,7 @@ const I18N={
   againFolder:"Run again: continues from the next unfinished file",again:"Run again",
   againDone:"Run again from scratch (previous files stay on disk)",
   unqueue:"Remove from queue",remove:"Delete…",empty:"nothing yet",summaryLink:"summary"},
- ru:{h1:"Whisper — распознавание речи",files:"Файлы (аудио или видео, можно несколько)",
+ ru:{h1:"Whisper — распознавание речи",files:"Файлы (аудио или видео, можно несколько; готовый .md — только для «Саммари»)",mdNeedsSum:"Файлы .md не распознаются: нажмите «Саммари», чтобы сделать по ним саммари",
   links:"…или ссылки, по одной в строке: YouTube и другие видеосайты, плейлист, Google Диск, Яндекс Диск (файл или папка)",
   linksNote:"Видео по ссылке не сохраняется на сервере — звук идёт потоком прямо в распознавание. Папка или плейлист → один zip, внутри та же структура папок.",
   lang:"Язык",langAuto:"авто (ru/en/he)",langMulti:"смешанные языки",langRu:"русский",langEn:"английский",langHe:"иврит",
@@ -108,7 +120,7 @@ const I18N={
   modeTip:"Пофайлово: каждый кусок распознаётся с учётом предыдущего текста — ровнее пунктуация и термины. Пакетно: видеокарта считает много кусков разом — в 3–4 раза быстрее, куски независимы.",
   hot:"Термины (hotwords), через запятую — необязательно",more:"Ещё",prompt:"Подсказка-контекст (prompt)",promptPh:"Доклад про ИИ-агентов.",
   key:"API-ключ (если задан на сервере; запоминается в этом браузере)",go:"Распознать",sum:"Саммари",
-  sumTip:"Распознать и сделать тезисное саммари локальной моделью (на языке страницы)",
+  sumTip:"Распознать и сделать тезисное саммари локальной моделью (на языке страницы); выбранный .md — сразу саммари",
   stopAll:"■ Остановить все",stopAllTip:"Остановить идущую задачу и все задачи в очереди, выгрузить модели из видеопамяти. Каждую потом можно запустить снова (▶)",
   jobs:"Задачи",jobsNote:"(обновляется сама; можно закрыть страницу и вернуться)",
   err:"Ошибка",netErr:"Ошибка сети",pick:"Выберите файлы или вставьте ссылки",linksOk:"Ссылки приняты, задачи в очереди",
@@ -198,7 +210,7 @@ async function poll(){
    const sm=j.summary_outputs||[], ext=o=>o.split(".").pop();
    const links=j.status=="done"?j.outputs.filter(o=>!sm.includes(o)).map(o=>"<a href='/v1/jobs/"+j.id+"/result?fmt="+ext(o)+q+"'>"+ext(o)+"</a>").join("")
      +sm.map(o=>"<a href='/v1/jobs/"+j.id+"/result?summary=1&fmt="+ext(o)+q+"'>"+t("summaryLink")+"."+ext(o)+"</a>").join(""):"";
-   const info=j.status=="done"?" <span class=muted>"+esc(j.language||"")+", "+Math.round((j.duration||0)/60)+" "+t("min")+"</span>":"";
+   const info=j.status=="done"&&j.kind!="md"?" <span class=muted>"+esc(j.language||"")+", "+Math.round((j.duration||0)/60)+" "+t("min")+"</span>":"";
    const tags=(j.batched?t("batched"):"")+(j.summary?t("withSum"):"")+(j.resumed?t("resumed"):"")+(j.reruns?t("rerun"):"");
    const id=esc(j.id), btn=(tip,ic,on)=>"<button class=x title='"+tip+"' onclick=\""+on+"\">"+ic+"</button>";
    const stop=(j.status=="running"||j.status=="queued")?btn(j.status=="running"?t("stopTip"):t("stopQTip"),"■","jobAct('"+id+"','stop')"):"";

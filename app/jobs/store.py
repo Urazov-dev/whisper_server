@@ -138,6 +138,16 @@ def restore_jobs():
     return len(resume)
 
 
+def add_job(job):
+    """Новая задача: в список, событие «готово» (для запроса с wait), в очередь. Возвращает событие."""
+    ev = threading.Event()
+    with JOBS_LOCK:
+        JOBS[job["id"]] = job
+        JOB_EVENTS[job["id"]] = ev
+    JOB_QUEUE.put(job["id"])
+    return ev
+
+
 def summary_jobs_queued(exclude=None):
     """В очереди есть задачи с саммари (кроме exclude), не ждущие снятия блокировки YouTube."""
     with JOBS_LOCK:
