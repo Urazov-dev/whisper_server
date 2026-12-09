@@ -740,7 +740,7 @@ error. "Delete with result files" deletes the summary, the uploaded `.md` stays.
 (without `summary=1` — 404: the job has no transcript).
 
 Settings (`whisper.env`): `LLM_URL`, `LLM_MODEL` (`qwen-text`), `LLM_SWITCHABLE` (`qwen-vision`),
-`LLAMA_HOME` (`C:\Projects\llama`, the llama.cpp folder with `scripts\`), `LLM_START_SCRIPT`, `LLM_STOP_SCRIPT`, `LLM_TIMEOUT` (600 s), `LLM_MAX_TOKENS` (4096), `SUMMARY_CHUNK_CHARS` (60000),
+`LLAMA_HOME` (`C:\Projects\llama`, the llama.cpp folder with `scripts\`; read at start: restart the server after changing it), `LLM_START_SCRIPT`, `LLM_STOP_SCRIPT`, `LLM_TIMEOUT` (600 s), `LLM_MAX_TOKENS` (4096), `SUMMARY_CHUNK_CHARS` (60000),
 `LLM_BATCH_ARGS` (`-CpuMoeLayers 0`; `LLM_START_SCRIPT` arguments for a batch summary, empty — do not restart).
 
 **Page language.** The EN/RU switch in the header, English by default; the choice is remembered in the browser

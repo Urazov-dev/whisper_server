@@ -27,7 +27,7 @@ LLM_URL = os.getenv("LLM_URL", "http://127.0.0.1:8080").rstrip("/")
 LLM_MODEL = os.getenv("LLM_MODEL", "qwen-text")
 # profiles that may be stopped for a summary if they are idle
 LLM_SWITCHABLE = [m.strip() for m in os.getenv("LLM_SWITCHABLE", "qwen-vision").split(",") if m.strip()]
-LLAMA_HOME = os.getenv("LLAMA_HOME", r"C:\Projects\llama")  # llama.cpp folder with scripts\ (user environment variable)
+LLAMA_HOME = os.getenv("LLAMA_HOME", "").strip() or r"C:\Projects\llama"  # llama.cpp folder with scripts\ (user env var; blank = default)
 LLM_START_SCRIPT = os.getenv("LLM_START_SCRIPT", os.path.join(LLAMA_HOME, "scripts", "start-text-qwen4.ps1"))
 LLM_STOP_SCRIPT = os.getenv("LLM_STOP_SCRIPT", os.path.join(LLAMA_HOME, "scripts", "stop-llama.ps1"))
 LLM_TIMEOUT = float(os.getenv("LLM_TIMEOUT", "600"))      # first request after sleep + long text
