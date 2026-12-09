@@ -19,6 +19,7 @@ from types import SimpleNamespace
 
 import numpy as np
 import pytest
+from app import models as models_mod, transcribe as transcribe_mod
 
 import importlib
 from app import config
@@ -421,7 +422,7 @@ def test_sequential_transcribe_stops_and_releases_slot(_ws_module, monkeypatch):
     ws = _ws_module
     model = CountingEngine(n=5)
     mgr = MgrFake(model)
-    monkeypatch.setattr(ws, "manager", mgr)
+    monkeypatch.setattr(models_mod, "manager", mgr)
     seen = {"n": 0}
 
     def stop_after_two():
@@ -439,8 +440,8 @@ def test_batched_stop_does_not_fall_back_to_sequential(_ws_module, monkeypatch):
     model = CountingEngine(n=5)
     pipe = CountingEngine(n=5)
     mgr = MgrFake(model)
-    monkeypatch.setattr(ws, "manager", mgr)
-    monkeypatch.setattr(ws, "BatchedInferencePipeline", lambda model: pipe)
+    monkeypatch.setattr(models_mod, "manager", mgr)
+    monkeypatch.setattr(transcribe_mod, "BatchedInferencePipeline", lambda model: pipe)
     seen = {"n": 0}
 
     def stop_after_one():
@@ -457,8 +458,8 @@ def test_batched_stop_before_start_skips_pipeline(_ws_module, monkeypatch):
     ws = _ws_module
     model = CountingEngine()
     pipe = CountingEngine()
-    monkeypatch.setattr(ws, "manager", MgrFake(model))
-    monkeypatch.setattr(ws, "BatchedInferencePipeline", lambda model: pipe)
+    monkeypatch.setattr(models_mod, "manager", MgrFake(model))
+    monkeypatch.setattr(transcribe_mod, "BatchedInferencePipeline", lambda model: pipe)
     with pytest.raises(ws.JobStopped):
         ws.transcribe_audio(AUDIO, "large-v3", "ru", batched=True, should_stop=lambda: True)
     assert pipe.calls == [] and model.calls == []
@@ -476,9 +477,9 @@ def test_oom_then_stop_during_sequential_retry_is_stop(_ws_module, monkeypatch):
 
     model = CountingEngine(n=5)
     pipe = OomEngine(n=5)
-    monkeypatch.setattr(ws, "manager", MgrFake(model))
-    monkeypatch.setattr(ws, "BatchedInferencePipeline", lambda model: pipe)
-    monkeypatch.setattr(ws, "gc", SimpleNamespace(collect=lambda: 0))
+    monkeypatch.setattr(models_mod, "manager", MgrFake(model))
+    monkeypatch.setattr(transcribe_mod, "BatchedInferencePipeline", lambda model: pipe)
+    monkeypatch.setattr(transcribe_mod, "gc", SimpleNamespace(collect=lambda: 0))
     seen = {"n": 0}
 
     def stop_on_second_check():
@@ -755,7 +756,7 @@ def test_running_local_job_stopped_mid_transcription_by_endpoint(worker, _ws_mod
     unloads = {}
     eng = CountingEngine(n=5, on_yield=lambda i: stop(ws, "loc") if i == 1 else None)
     mgr = MgrFake(eng)
-    monkeypatch.setattr(ws, "manager", mgr)
+    monkeypatch.setattr(models_mod, "manager", mgr)
     ws.JOBS["loc"] = job_dict("loc", path=str(tmp_path / "lec.mp3"), output_dir=str(out), status="queued")
     worker.queue.put("loc")
     _wait_status(wait_for, ws, "loc", "stopped")
@@ -780,7 +781,7 @@ def test_stopped_local_job_can_be_rerun_and_completes(worker, _ws_module, monkey
 
     eng = CountingEngine(n=3, on_yield=on_yield)
     mgr = MgrFake(eng)
-    monkeypatch.setattr(ws, "manager", mgr)
+    monkeypatch.setattr(models_mod, "manager", mgr)
     ws.JOBS["re1"] = job_dict("re1", path=str(tmp_path / "lec.mp3"), output_dir=str(out), status="queued")
     worker.queue.put("re1")
     _wait_status(wait_for, ws, "re1", "stopped")
@@ -979,7 +980,7 @@ class CountMgr(MgrFake):
 
 def _use_mgr(monkeypatch, ws, model=None, unload_result=("large-v3",)):
     m = CountMgr(model, unload_result)
-    monkeypatch.setattr(ws, "manager", m)
+    monkeypatch.setattr(models_mod, "manager", m)
     return m
 
 

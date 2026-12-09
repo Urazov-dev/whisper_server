@@ -19,6 +19,7 @@ from types import SimpleNamespace
 
 import numpy as np
 import pytest
+from app import models as models_mod
 import yt_dlp
 from app import config
 
@@ -110,7 +111,7 @@ def isolated(tmp_path, monkeypatch):
     monkeypatch.setattr(config, "URL_RETRY_DELAY", 0.0)
     monkeypatch.setattr(WS, "_yt_blocked_until", 0.0)
     monkeypatch.setattr(WS, "JOB_QUEUE", queue.Queue())
-    monkeypatch.setattr(WS.manager, "unload", lambda *a, **k: [])
+    monkeypatch.setattr(models_mod.manager, "unload", lambda *a, **k: [])
     monkeypatch.setattr(WS, "unload_llm_async", lambda: None)
     monkeypatch.setattr(WS, "run_url_job", WS.run_url_job)  # настоящий (conftest подменяет заглушкой)
     return tmp_path
