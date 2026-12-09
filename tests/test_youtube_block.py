@@ -23,6 +23,7 @@ import numpy as np
 import pytest
 import yt_dlp
 from app import config
+from app.sources import youtube as src_youtube
 
 REPO = Path(__file__).resolve().parent.parent
 
@@ -49,7 +50,7 @@ def _isolate(_ws_module, monkeypatch, tmp_path):
     monkeypatch.setattr(config, "INBOX_DIR", str(tmp_path / "inbox"))
     monkeypatch.setattr(ws, "JOB_QUEUE", queue.Queue())
     monkeypatch.setattr(config, "YT_BLOCK_DELAYS", [60.0, 120.0])
-    monkeypatch.setattr(ws, "_yt_blocked_until", 0.0)
+    monkeypatch.setattr(src_youtube, "_yt_blocked_until", 0.0)
     monkeypatch.setattr(config, "FFMPEG", "ffmpeg")
     yield
 
@@ -216,7 +217,7 @@ def test_pipe_bot_check_with_ansi_inside_phrase_is_block(ws, monkeypatch):
     _pipe(ws, monkeypatch, ydl_rc=1,
           ydl_err="ERROR: Sign in to confirm you[1;31m're not a bot".encode("utf-8"))
     with pytest.raises(RuntimeError) as ei:
-        ws.decode_ytdlp_pipe("https://www.youtube.com/watch?v=abc", "bestaudio")
+        src_youtube.decode_ytdlp_pipe("https://www.youtube.com/watch?v=abc", "bestaudio")
     assert ws.is_bot_check(ei.value)
     assert "" not in str(ei.value)
 
@@ -233,7 +234,7 @@ def test_pipe_bot_check_with_ansi_inside_phrase_is_block(ws, monkeypatch):
     "https://www.youtube.com/results?search_query=лекция",
 ])
 def test_youtube_re_matches_youtube_urls(ws, url):
-    assert ws.YOUTUBE_RE.match(url)
+    assert src_youtube.YOUTUBE_RE.match(url)
 
 
 @pytest.mark.parametrize("url", [
@@ -248,7 +249,7 @@ def test_youtube_re_matches_youtube_urls(ws, url):
     " https://www.youtube.com/watch?v=abc",  # пробел до адреса: не YouTube (строка не обрезается)
 ])
 def test_youtube_re_rejects_other_hosts(ws, url):
-    assert not ws.YOUTUBE_RE.match(url)
+    assert not src_youtube.YOUTUBE_RE.match(url)
 
 
 def test_has_cookies_requires_existing_regular_file(ws, monkeypatch, tmp_path):
@@ -280,7 +281,7 @@ def _write_cookies(ws, text="# Netscape HTTP Cookie File\n.youtube.com\tTRUE\t/\
 
 def test_yt_call_non_youtube_never_uses_cookies(ws, monkeypatch):
     _write_cookies(ws)
-    monkeypatch.setattr(ws, "_yt_blocked_until", time_future())
+    monkeypatch.setattr(src_youtube, "_yt_blocked_until", time_future())
     seen = []
 
     def fn(cookies):
@@ -302,7 +303,7 @@ def test_yt_call_success_without_cookies_does_not_touch_file(ws):
     seen = []
     assert ws.yt_call("https://youtu.be/abc", lambda c: seen.append(c) or "ok") == "ok"
     assert seen == [None]
-    assert ws._yt_blocked_until == 0.0
+    assert src_youtube._yt_blocked_until == 0.0
 
 
 def test_yt_call_block_without_cookies_file_raises_need_cookies(ws):
@@ -316,7 +317,7 @@ def test_yt_call_block_without_cookies_file_raises_need_cookies(ws):
         ws.yt_call("https://www.youtube.com/watch?v=abc", fn)
     assert ei.value.need_cookies is True
     assert seen == [None]  # одна попытка, без повторов
-    assert ws._yt_blocked_until == 0.0  # окно «cookies первыми» не открываем без cookies
+    assert src_youtube._yt_blocked_until == 0.0  # окно «cookies первыми» не открываем без cookies
 
 
 def test_yt_call_block_retries_with_temp_copy_not_original(ws):
@@ -335,7 +336,7 @@ def test_yt_call_block_retries_with_temp_copy_not_original(ws):
     assert seen[0] is None and seen[1] != config.COOKIES_FILE
     assert Path(config.COOKIES_FILE).read_text(encoding="utf-8") == "# Netscape HTTP Cookie File\nORIGINAL\n"
     assert not Path(seen[1]).exists()  # временная копия удалена
-    assert ws._yt_blocked_until > time.time() + 1700  # окно 30 минут после блокировки
+    assert src_youtube._yt_blocked_until > time.time() + 1700  # окно 30 минут после блокировки
 
 
 def test_yt_call_temp_copy_has_same_content_as_cookies(ws):
@@ -419,7 +420,7 @@ def test_yt_call_no_direct_retry_loop_on_bot_check(ws):
 
 def test_yt_call_blocked_window_tries_cookies_first(ws, monkeypatch):
     _write_cookies(ws)
-    monkeypatch.setattr(ws, "_yt_blocked_until", time_future())
+    monkeypatch.setattr(src_youtube, "_yt_blocked_until", time_future())
     seen = []
 
     def fn(cookies):
@@ -432,7 +433,7 @@ def test_yt_call_blocked_window_tries_cookies_first(ws, monkeypatch):
 
 def test_yt_call_expired_window_goes_without_cookies_first(ws, monkeypatch):
     _write_cookies(ws)
-    monkeypatch.setattr(ws, "_yt_blocked_until", time.time() - 1)
+    monkeypatch.setattr(src_youtube, "_yt_blocked_until", time.time() - 1)
     seen = []
 
     def fn(cookies):
@@ -444,7 +445,7 @@ def test_yt_call_expired_window_goes_without_cookies_first(ws, monkeypatch):
 
 
 def test_yt_call_blocked_window_without_cookies_file_uses_plain_call(ws, monkeypatch, tmp_path):
-    monkeypatch.setattr(ws, "_yt_blocked_until", time_future())
+    monkeypatch.setattr(src_youtube, "_yt_blocked_until", time_future())
     seen = []
 
     def fn(cookies):
@@ -459,7 +460,7 @@ def test_yt_call_blocked_window_without_cookies_file_uses_plain_call(ws, monkeyp
 def test_yt_call_blocked_window_bot_with_cookies_is_not_helping(ws, monkeypatch):
     """В окне «cookies первыми» блокировка сразу означает: cookies не помогли (повтора без них нет)."""
     _write_cookies(ws)
-    monkeypatch.setattr(ws, "_yt_blocked_until", time_future())
+    monkeypatch.setattr(src_youtube, "_yt_blocked_until", time_future())
 
     def fn(cookies):
         raise RuntimeError(BOT_MSG)
@@ -496,8 +497,8 @@ def test_decode_ytdlp_no_direct_fallback_on_bot_check(ws, monkeypatch):
         calls["direct"].append(cookies)
         return np.zeros(16000, np.float32)
 
-    monkeypatch.setattr(ws, "decode_ytdlp_pipe", pipe)
-    monkeypatch.setattr(ws, "decode_ytdlp_direct", direct)
+    monkeypatch.setattr(src_youtube, "decode_ytdlp_pipe", pipe)
+    monkeypatch.setattr(src_youtube, "decode_ytdlp_direct", direct)
     with pytest.raises(YtBlocked):
         ws.decode_ytdlp("https://www.youtube.com/watch?v=abc")
     assert calls["direct"] == []
@@ -508,8 +509,8 @@ def test_decode_ytdlp_non_bot_pipe_error_still_falls_back_to_direct(ws, monkeypa
     def pipe(url, fmt, cookies=None):
         raise RuntimeError("yt-dlp/ffmpeg: broken pipe")
 
-    monkeypatch.setattr(ws, "decode_ytdlp_pipe", pipe)
-    monkeypatch.setattr(ws, "decode_ytdlp_direct", lambda url, fmt, cookies=None: "direct-audio")
+    monkeypatch.setattr(src_youtube, "decode_ytdlp_pipe", pipe)
+    monkeypatch.setattr(src_youtube, "decode_ytdlp_direct", lambda url, fmt, cookies=None: "direct-audio")
     assert ws.decode_ytdlp("https://www.youtube.com/watch?v=abc") == "direct-audio"
 
 
@@ -520,8 +521,8 @@ def test_decode_ytdlp_direct_failure_with_bot_text_becomes_block(ws, monkeypatch
     def direct(url, fmt, cookies=None):
         raise RuntimeError("ERROR: Sign in to confirm you're not a bot")
 
-    monkeypatch.setattr(ws, "decode_ytdlp_pipe", pipe)
-    monkeypatch.setattr(ws, "decode_ytdlp_direct", direct)
+    monkeypatch.setattr(src_youtube, "decode_ytdlp_pipe", pipe)
+    monkeypatch.setattr(src_youtube, "decode_ytdlp_direct", direct)
     with pytest.raises(YtBlocked):
         ws.decode_ytdlp("https://www.youtube.com/watch?v=abc")
 
@@ -536,7 +537,7 @@ def test_decode_ytdlp_block_then_cookies_pipe_gets_cookie_copy(ws, monkeypatch):
             raise RuntimeError(f"yt-dlp: {BOT_MSG.split(': ', 2)[-1]}")
         return np.zeros(16000, np.float32)
 
-    monkeypatch.setattr(ws, "decode_ytdlp_pipe", pipe)
+    monkeypatch.setattr(src_youtube, "decode_ytdlp_pipe", pipe)
     out = ws.decode_ytdlp("https://www.youtube.com/watch?v=abc")
     assert out.size == 16000
     assert seen[0] is None and seen[1] not in (None, config.COOKIES_FILE)
@@ -560,9 +561,9 @@ def test_decode_ytdlp_direct_passes_cookiefile_option(ws, monkeypatch):
 
     monkeypatch.setattr(yt_dlp, "YoutubeDL", FakeYDL)
     with pytest.raises(RuntimeError, match="stop after options"):
-        ws.decode_ytdlp_direct("https://youtu.be/abc", "bestaudio", cookies="C:\\Temp\\x y.txt")
+        src_youtube.decode_ytdlp_direct("https://youtu.be/abc", "bestaudio", cookies="C:\\Temp\\x y.txt")
     with pytest.raises(RuntimeError):
-        ws.decode_ytdlp_direct("https://youtu.be/abc", "bestaudio")
+        src_youtube.decode_ytdlp_direct("https://youtu.be/abc", "bestaudio")
     assert opts_seen[0]["cookiefile"] == "C:\\Temp\\x y.txt"
     assert "cookiefile" not in opts_seen[1]
 
@@ -598,7 +599,7 @@ def test_ytdlp_list_retries_with_cookie_copy_after_block(ws, monkeypatch):
         return {"_type": "video", "title": "Лекция 1", "id": "x", "webpage_url": url}
 
     made = _fake_ydl(monkeypatch, handler)
-    title, items = ws.ytdlp_list("https://www.youtube.com/watch?v=abc")
+    title, items = src_youtube.ytdlp_list("https://www.youtube.com/watch?v=abc")
     assert title is None
     assert items[0]["rel"] == "Лекция 1"
     assert len(made) == 2 and made[1]["cookiefile"] != config.COOKIES_FILE
@@ -610,7 +611,7 @@ def test_ytdlp_list_block_without_cookies_is_need_cookies(ws, monkeypatch):
 
     made = _fake_ydl(monkeypatch, handler)
     with pytest.raises(YtBlocked) as ei:
-        ws.ytdlp_list("https://www.youtube.com/playlist?list=PL1")
+        src_youtube.ytdlp_list("https://www.youtube.com/playlist?list=PL1")
     assert ei.value.need_cookies is True and len(made) == 1
 
 
@@ -627,7 +628,7 @@ def test_ytdlp_list_nested_bot_check_inside_playlist_walk(ws, monkeypatch):
 
     _fake_ydl(monkeypatch, handler)
     with pytest.raises(YtBlocked) as ei:
-        ws.ytdlp_list("https://www.youtube.com/playlist?list=PL1")
+        src_youtube.ytdlp_list("https://www.youtube.com/playlist?list=PL1")
     assert ei.value.need_cookies is False
 
 
@@ -642,7 +643,7 @@ def _pipe(ws, monkeypatch, ydl_rc=0, ydl_err=b"", ff_rc=0, ff_err=b"", out=PCM):
         calls.append(argv)
         return procs.pop(0)
 
-    monkeypatch.setattr(ws.subprocess, "Popen", fake_popen)
+    monkeypatch.setattr(src_youtube.subprocess, "Popen", fake_popen)
     return calls
 
 
@@ -650,7 +651,7 @@ def test_pipe_long_stderr_is_cut_to_last_500_chars(ws, monkeypatch):
     err = ("A" * 700 + "TAIL-" + "B" * 500).encode("utf-8")
     _pipe(ws, monkeypatch, ydl_rc=1, ydl_err=err)
     with pytest.raises(RuntimeError) as ei:
-        ws.decode_ytdlp_pipe("https://www.youtube.com/watch?v=abc", "bestaudio")
+        src_youtube.decode_ytdlp_pipe("https://www.youtube.com/watch?v=abc", "bestaudio")
     msg = str(ei.value)
     assert msg == "yt-dlp/ffmpeg: " + err.decode()[-500:]
     assert len(msg) == len("yt-dlp/ffmpeg: ") + 500
@@ -660,7 +661,7 @@ def test_pipe_bot_check_past_500_chars_is_still_detected(ws, monkeypatch):
     err = ("W" * 1500 + "\n" + BOT_MSG + "\n" + "x" * 900).encode("utf-8")
     _pipe(ws, monkeypatch, ydl_rc=1, ydl_err=err)
     with pytest.raises(RuntimeError) as ei:
-        ws.decode_ytdlp_pipe("https://www.youtube.com/watch?v=abc", "bestaudio")
+        src_youtube.decode_ytdlp_pipe("https://www.youtube.com/watch?v=abc", "bestaudio")
     assert ws.is_bot_check(ei.value)
     assert "W" not in str(ei.value)  # текст ошибки — только признак блокировки
 
@@ -668,16 +669,16 @@ def test_pipe_bot_check_past_500_chars_is_still_detected(ws, monkeypatch):
 def test_pipe_error_uses_ffmpeg_stderr_when_ytdlp_silent(ws, monkeypatch):
     _pipe(ws, monkeypatch, ydl_rc=0, ydl_err=b"", ff_rc=1, ff_err=b"Invalid data found")
     with pytest.raises(RuntimeError, match="Invalid data found"):
-        ws.decode_ytdlp_pipe("https://www.youtube.com/watch?v=abc", "bestaudio")
+        src_youtube.decode_ytdlp_pipe("https://www.youtube.com/watch?v=abc", "bestaudio")
 
 
 def test_pipe_adds_cookies_argument_only_when_given(ws, monkeypatch):
     url = "https://www.youtube.com/watch?v=%D0%BB%D0%B5%D0%BA%D1%86%D0%B8%D1%8F&list=PL 1"
     calls = _pipe(ws, monkeypatch)
-    assert ws.decode_ytdlp_pipe(url, "bestaudio").size == 16000
+    assert src_youtube.decode_ytdlp_pipe(url, "bestaudio").size == 16000
     assert "--cookies" not in calls[0] and calls[0][-1] == url
     calls = _pipe(ws, monkeypatch)
-    ws.decode_ytdlp_pipe(url, "bestaudio", cookies="C:\\Temp\\copy file.txt")
+    src_youtube.decode_ytdlp_pipe(url, "bestaudio", cookies="C:\\Temp\\copy file.txt")
     i = calls[0].index("--cookies")
     assert calls[0][i + 1] == "C:\\Temp\\copy file.txt" and calls[0][-1] == url
 
@@ -685,7 +686,7 @@ def test_pipe_adds_cookies_argument_only_when_given(ws, monkeypatch):
 def test_pipe_empty_audio_is_error_not_block(ws, monkeypatch):
     _pipe(ws, monkeypatch, out=b"\x00" * 40)  # 10 сэмплов
     with pytest.raises(RuntimeError, match="Нет звука"):
-        ws.decode_ytdlp_pipe("https://www.youtube.com/watch?v=abc", "bestaudio")
+        src_youtube.decode_ytdlp_pipe("https://www.youtube.com/watch?v=abc", "bestaudio")
 
 
 # ---------------------------------------------------------------- очередь: worker

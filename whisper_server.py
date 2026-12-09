@@ -13,21 +13,17 @@ Whisper server (faster-whisper + FastAPI). Мануал: MANUAL.md
 Модель грузится при первом запросе, выгружается после IDLE_TIMEOUT секунд простоя.
 """
 import contextlib
-import html as htmllib
 import json
 import logging
 import os
 import queue
 import re
 import shutil
-import subprocess
-import sys
 import tempfile
 import threading
 import time
 import unicodedata
 import urllib.parse
-import urllib.request
 import uuid
 import zipfile
 from datetime import datetime
@@ -82,8 +78,13 @@ import requests  # noqa: E402
 # Пакет app: импортировать только ПОСЛЕ загрузки whisper.env выше (LLM_* и SUMMARY_* читаются при импорте).
 from app import config, models  # noqa: E402  (настройки; log и логирование настраиваются при его импорте)
 import app.summary.llm as llm_mod  # noqa: E402
-from app.audio import _ffmpeg_cmd, _pcm, load_audio  # noqa: E402
-from app.errors import JobStopped  # noqa: E402
+from app.audio import load_audio  # noqa: E402
+from app.errors import JobStopped, YtBlocked, err_text  # noqa: E402,F401
+from app.sources import common as src_common  # noqa: E402
+from app.sources.cloud import gdrive_audio, list_url_items, yadisk_audio  # noqa: E402
+from app.sources.common import JOBS_LOCK, _is_media, _part, _safe_name, _split_rel  # noqa: E402,F401
+from app.sources.youtube import (  # noqa: E402,F401
+    clean_cookie_copies, decode_ytdlp, has_cookies, is_bot_check, yt_call)
 from app.formats import OUTPUT_FORMATS  # noqa: E402
 from app.render import (  # noqa: E402,F401
     CYRILLIC_LANGS, hms, language_shares, main_language, now_iso, render, render_md, script_lang, ts)
@@ -126,21 +127,6 @@ def check_allowed_path(p: Path):
     norm = os.path.normcase(str(p.resolve()))
     if not any(norm == r or norm.startswith(r.rstrip("\\/") + os.sep) for r in config.ALLOWED_ROOTS):
         raise HTTPException(403, f"Path is outside ALLOWED_ROOTS: {p}")
-
-
-class YtBlocked(RuntimeError):
-    """YouTube требует подтвердить, что запрос не от бота: ждать или обновить cookies.
-    need_cookies — cookies ещё не подключены (появятся — задачу можно повторить сразу)."""
-
-    def __init__(self, need_cookies):
-        self.need_cookies = need_cookies
-        super().__init__("YouTube блокирует запросы, cookies не подключены" if need_cookies else
-                         "YouTube блокирует запросы, cookies не помогли: войдите в YouTube заново")
-
-
-def err_text(e):
-    """Текст ошибки без цветовых ANSI-кодов yt-dlp."""
-    return re.sub(r"\x1b\[[0-9;]*m", "", str(e))
 
 
 # ---------------- SUMMARY: связка с задачами (сама логика — в пакете app.summary) ----------------
@@ -194,7 +180,6 @@ def unload_llm_async():
 # ---------------- MODE A: LOCAL FILE JOBS ----------------
 JOBS = {}
 JOB_EVENTS = {}
-JOBS_LOCK = threading.Lock()
 JOB_QUEUE = queue.Queue()
 
 
@@ -845,11 +830,6 @@ def list_jobs(authorization: str = Header(None)):
 
 
 # ---------------- WEB: upload into inbox as background jobs, download results ----------------
-def _safe_name(name):
-    name = Path(name or "audio").name
-    return "".join("_" if c in '<>:"/\\|?*' or ord(c) < 32 else c for c in name).strip(" .") or "audio"
-
-
 @app.post("/v1/upload")
 def upload(
     files: List[UploadFile] = File(...),
@@ -909,436 +889,6 @@ def job_result(job_id: str, fmt: str = "md", authorization: str = Header(None), 
 # ---------------- MODE C: BY LINK (online video, Google Drive, Yandex Disk) ----------------
 # Медиа не сохраняется: поток идёт в ffmpeg (напрямую по URL или через pipe из yt-dlp),
 # на выходе PCM в памяти. На диск пишутся только результаты (INBOX_DIR/<дата>/...).
-HTTP_TIMEOUT = 60
-BROWSER_UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
-              "(KHTML, like Gecko) Chrome/131.0 Safari/537.36")
-GDRIVE_FOLDER_RE = re.compile(
-    r"(?:drive|docs)\.google\.com/(?:drive/(?:u/\d+/)?folders/|embeddedfolderview\?(?:[^#]*&)?id=)([\w-]{20,})")
-GDRIVE_FILE_RE = re.compile(
-    r"(?:drive|docs)\.google\.com/(?:file/d/|open\?(?:[^#]*&)?id=|uc\?(?:[^#]*&)?id=)([\w-]{20,})"
-    r"|drive\.usercontent\.google\.com/download\?(?:[^#]*&)?id=([\w-]{20,})")
-YADISK_RE = re.compile(r"https?://(?:disk\.yandex\.[a-z]+|disk\.360\.yandex\.[a-z]+|yadi\.sk)/", re.I)
-YADISK_API = "https://cloud-api.yandex.net/v1/disk/public/resources"
-GDRIVE_FOLDER_MIME = "application/vnd.google-apps.folder"
-
-
-def _part(name):
-    """Безопасное имя файла/папки для Windows, не длиннее 120 символов."""
-    return _safe_name(name)[:120].strip(" .") or "audio"
-
-
-def _is_media(name, mime=""):
-    return Path(name).suffix.lower() in config.AUDIO_EXTS or (mime or "").startswith(("audio/", "video/"))
-
-
-def _split_rel(rel):
-    """'Папка/Подпапка/Доклад.mp4' -> ('Папка/Подпапка', 'Доклад'); расширение срезается, только если это медиа."""
-    parts = rel.split("/")
-    name = parts[-1]
-    stem = Path(name).stem if Path(name).suffix.lower() in config.AUDIO_EXTS else name
-    return "/".join(parts[:-1]), stem or "audio"
-
-
-def _too_many(items):
-    if len(items) > config.URL_MAX_ITEMS:
-        raise RuntimeError(f"Больше {config.URL_MAX_ITEMS} файлов по ссылке (URL_MAX_ITEMS)")
-
-
-_DL = threading.local()  # .job — задача, для которой этот поток сейчас скачивает звук
-
-
-def _kill_tree(p):
-    if p.poll() is not None:
-        return
-    if os.name == "nt":  # yt-dlp мог запустить свои ffmpeg/deno
-        with contextlib.suppress(Exception):
-            subprocess.run(["taskkill", "/F", "/T", "/PID", str(p.pid)], capture_output=True, timeout=10)
-    with contextlib.suppress(OSError):
-        p.kill()
-
-
-@contextlib.contextmanager
-def _killable(*procs):
-    """Пока идёт скачивание: «Остановить» и ✕ убивают процессы сразу (иначе ждали бы конца скачивания),
-    а в этапе задачи растёт время — видно, что она не зависла."""
-    job = getattr(_DL, "job", None)
-    if job is None:
-        yield
-        return
-    done, t0, base = threading.Event(), time.time(), job.get("stage") or ""
-
-    def watch():
-        while not done.wait(0.5):
-            if job.get("stop_requested"):
-                for p in procs:  # не убился — ещё раз на следующем шаге
-                    _kill_tree(p)
-                continue
-            sec = int(time.time() - t0)
-            if sec >= 10:
-                with JOBS_LOCK:  # не затереть «останавливаю…»
-                    if not job.get("stop_requested") and not done.is_set():
-                        job["stage"] = f"{base} · {sec // 60}:{sec % 60:02d}"
-
-    t = threading.Thread(target=watch, daemon=True)
-    t.start()
-    try:
-        yield
-    finally:
-        done.set()
-        t.join(15)
-        with JOBS_LOCK:
-            if not job.get("stop_requested"):
-                job["stage"] = base
-    if job.get("stop_requested"):
-        raise JobStopped()
-
-
-def decode_url(url, headers=None):
-    p = subprocess.Popen(_ffmpeg_cmd(url, headers), stdout=subprocess.PIPE, stderr=subprocess.PIPE)
-    with _killable(p):
-        out, err = p.communicate()
-    if p.returncode != 0:
-        raise RuntimeError("ffmpeg: " + err.decode("utf-8", "replace").strip()[-500:])
-    return _pcm(out, url)
-
-
-BOT_CHECK_RE = re.compile(r"confirm you.{1,5}re not a bot", re.I | re.S)
-YOUTUBE_RE = re.compile(r"https?://(?:[\w-]+\.)*(?:youtube\.com|youtu\.be|youtube-nocookie\.com)(?:[:/?#]|$)", re.I)
-_yt_blocked_until = 0.0  # недавно была блокировка: не дразнить YouTube запросами без cookies
-
-
-def is_bot_check(e):
-    return bool(BOT_CHECK_RE.search(err_text(e)))
-
-
-def has_cookies():
-    return bool(config.COOKIES_FILE) and os.path.isfile(config.COOKIES_FILE)
-
-
-def clean_cookie_copies():
-    if config.COOKIES_FILE:
-        src = Path(config.COOKIES_FILE).resolve()
-        for ext in ("use", "tmp"):
-            for p in src.parent.glob(f"{src.name}.*.{ext}"):
-                with contextlib.suppress(OSError):
-                    p.unlink()
-
-
-def yt_call(url, fn):
-    """fn(cookiefile | None): сначала без cookies, при блокировке YouTube — с ними (аккаунт под
-    автоматические запросы попадает, только когда иначе никак). Не вышло — YtBlocked."""
-    global _yt_blocked_until
-    if not YOUTUBE_RE.match(url):
-        return fn(None)
-    if not (has_cookies() and time.time() < _yt_blocked_until):
-        try:
-            return fn(None)
-        except Exception as e:
-            if not is_bot_check(e):
-                raise
-            if not has_cookies():
-                raise YtBlocked(True) from None
-            _yt_blocked_until = time.time() + 1800
-            log.info("YouTube bot check, retrying with cookies")
-    # yt-dlp дописывает файл cookies при выходе — даём копию, чтобы не спорить с расширением
-    # (рядом с оригиналом, не в общем %TEMP%; остатки после сбоя убирает clean_cookie_copies)
-    src = Path(config.COOKIES_FILE)
-    fd, tmp = tempfile.mkstemp(prefix=src.name + ".", suffix=".use", dir=src.resolve().parent)
-    os.close(fd)
-    try:
-        shutil.copyfile(config.COOKIES_FILE, tmp)
-        return fn(tmp)
-    except Exception as e:
-        if is_bot_check(e):
-            raise YtBlocked(False) from None
-        raise
-    finally:
-        with contextlib.suppress(OSError):
-            os.unlink(tmp)
-
-
-def decode_ytdlp_pipe(url, fmt, cookies=None):
-    # yt-dlp кладёт фрагменты (--FragN) в текущую папку; убитый не успевает их убрать
-    cwd = tempfile.mkdtemp(prefix="whisper-dl-")
-    try:
-        return _decode_ytdlp_pipe(url, fmt, cookies, cwd)
-    finally:
-        shutil.rmtree(cwd, ignore_errors=True)
-
-
-def _decode_ytdlp_pipe(url, fmt, cookies, cwd):
-    """yt-dlp -o - | ffmpeg -i pipe:0. yt-dlp сам качает кусками/фрагментами (YouTube, HLS, DASH)."""
-    ydl = subprocess.Popen(
-        [sys.executable, "-m", "yt_dlp", "-f", fmt, "-o", "-", "--no-playlist", "--no-part",
-         "--quiet", "--no-warnings", "--no-progress", *(["--cookies", cookies] if cookies else []), url],
-        stdout=subprocess.PIPE, stderr=subprocess.PIPE, cwd=cwd)
-    ff = subprocess.Popen(_ffmpeg_cmd("pipe:0"), stdin=ydl.stdout,
-                          stdout=subprocess.PIPE, stderr=subprocess.PIPE)
-    ydl.stdout.close()  # чтобы yt-dlp получил EPIPE, если ffmpeg завершится раньше
-    ydl_err = []
-    t = threading.Thread(target=lambda: ydl_err.append(ydl.stderr.read()), daemon=True)
-    t.start()
-    with _killable(ydl, ff):
-        out, ff_err = ff.communicate()
-        ydl.wait()
-    t.join(5)
-    if ydl.returncode != 0 or ff.returncode != 0:
-        msg = (b"".join(ydl_err) or ff_err).decode("utf-8", "replace").strip()
-        bot = BOT_CHECK_RE.search(err_text(msg))
-        if bot:  # целиком: обрезка до 500 знаков могла бы срезать признак блокировки
-            raise RuntimeError(f"yt-dlp: {bot.group(0)}")
-        raise RuntimeError(f"yt-dlp/ffmpeg: {msg[-500:]}")
-    return _pcm(out, url)
-
-
-def decode_ytdlp_direct(url, fmt, cookies=None):
-    """Запасной путь: прямой URL выбранного формата -> ffmpeg (умеет seek, если moov в конце mp4)."""
-    from yt_dlp import YoutubeDL
-    with YoutubeDL({"quiet": True, "no_warnings": True, "format": fmt, "noplaylist": True,
-                    "socket_timeout": 30, **({"cookiefile": cookies} if cookies else {})}) as ydl:
-        info = ydl.extract_info(url, download=False)
-    fmts = info.get("requested_formats") or [info]
-    f = next((x for x in fmts if x.get("acodec") not in (None, "none")), fmts[0])
-    if not f.get("url"):
-        raise RuntimeError("yt-dlp не вернул URL потока")
-    return decode_url(f["url"], f.get("http_headers"))
-
-
-def decode_ytdlp(url, fmt=None):
-    return yt_call(url, lambda cookies: _decode_ytdlp(url, fmt or config.YTDLP_FORMAT, cookies))
-
-
-def _decode_ytdlp(url, fmt, cookies):
-    try:
-        return decode_ytdlp_pipe(url, fmt, cookies)
-    except JobStopped:
-        raise
-    except Exception as e:
-        if is_bot_check(e):
-            raise
-        log.info("pipe failed (%s), trying direct stream URL", str(e)[:200])
-        try:
-            return decode_ytdlp_direct(url, fmt, cookies)
-        except JobStopped:
-            raise
-        except Exception as e2:
-            raise RuntimeError(f"{e}; direct: {e2}") from None
-
-
-# --- Google Drive
-def _cd_filename(cd):
-    m = re.search(r"filename\*=(?:UTF-8|utf-8)''([^;]+)", cd)
-    if m:
-        return urllib.parse.unquote(m.group(1).strip().strip('"'))
-    m = re.search(r'filename="?([^";]+)"?', cd)
-    return m.group(1).strip() if m else None
-
-
-def gdrive_direct(fid):
-    """(прямой URL исходного файла, имя файла, заголовки) — с обходом страницы «не удалось проверить на вирусы»."""
-    s = requests.Session()
-    s.headers["User-Agent"] = BROWSER_UA
-    url = f"https://drive.usercontent.google.com/download?id={fid}&export=download&confirm=t"
-    for _ in range(2):
-        r = s.get(url, stream=True, timeout=HTTP_TIMEOUT)
-        cd = r.headers.get("Content-Disposition", "")
-        if r.ok and cd:
-            r.close()
-            cookie = "; ".join(f"{c.name}={c.value}" for c in s.cookies)
-            hdrs = {"User-Agent": BROWSER_UA, **({"Cookie": cookie} if cookie else {})}
-            return r.url, _cd_filename(cd) or fid, hdrs
-        page = r.text
-        r.close()
-        tag = re.search(r'<form\b[^>]*id="download-form"[^>]*>', page)
-        if not tag:
-            if r.status_code in (403, 404) or "ServiceLogin" in page or "accounts.google.com" in r.url:
-                raise RuntimeError("Google Drive: нет доступа к файлу — нужен доступ «Все, у кого есть ссылка»")
-            raise RuntimeError(f"Google Drive: не удалось получить файл (HTTP {r.status_code})")
-        action = htmllib.unescape(re.search(r'action="([^"]+)"', tag.group(0)).group(1))
-        form = page[tag.end():page.find("</form>", tag.end())]
-        params = {k: htmllib.unescape(v) for k, v in
-                  re.findall(r'<input[^>]*name="([^"]+)"[^>]*value="([^"]*)"', form)}
-        url = action + ("&" if "?" in action else "?") + urllib.parse.urlencode(params)
-    raise RuntimeError("Google Drive: не удалось подтвердить скачивание")
-
-
-GDRIVE_ENTRY_RE = re.compile(
-    r'<div class="flip-entry" id="entry-([\w-]+)".*?<a href="([^"]*)".*?'
-    r'<div class="flip-entry-list-icon"><img src="([^"]*)".*?<div class="flip-entry-title">(.*?)</div>', re.S)
-
-
-def _gdrive_listing(folder_id):
-    """(название папки, [(id, имя, mime по иконке, это_папка)]) — со страницы embeddedfolderview
-    (публичная, без ключа; внутреннее API Drive, которым пользуется yt-dlp, отвечает 400)."""
-    r = requests.get("https://drive.google.com/embeddedfolderview", params={"id": folder_id},
-                     headers={"User-Agent": BROWSER_UA}, timeout=HTTP_TIMEOUT)
-    if r.status_code in (403, 404) or "flip-entries" not in r.text:
-        raise RuntimeError("Google Drive: папка недоступна — нужен доступ «Все, у кого есть ссылка»")
-    m = re.search(r"<title>(.*?)</title>", r.text, re.S)
-    title = htmllib.unescape(m.group(1)).strip() if m else folder_id
-    entries = []
-    for iid, href, icon, name in GDRIVE_ENTRY_RE.findall(r.text):
-        mt = re.search(r"/type/([^?\"]+)", icon)
-        mime = urllib.parse.unquote(mt.group(1)) if mt else ""
-        is_dir = "/folders/" in href or mime == GDRIVE_FOLDER_MIME
-        entries.append((iid, htmllib.unescape(name).strip(), mime, is_dir))
-    return title, entries
-
-
-def gdrive_folder(fid, url):
-    """Рекурсивный список медиа в публичной папке Google Drive (подпапки -> пути вида 'A/B/файл')."""
-    title, entries = _gdrive_listing(fid)
-    items, seen = [], {fid}
-
-    def walk(entries, prefix, depth):
-        for iid, name, mime, is_dir in entries:
-            name = _part(name or iid)
-            if is_dir:
-                if iid not in seen and depth < 30:
-                    seen.add(iid)
-                    walk(_gdrive_listing(iid)[1], f"{prefix}{name}/", depth + 1)
-            elif _is_media(name, mime):
-                items.append({"rel": prefix + name, "kind": "gdrive", "id": iid, "mime": mime,
-                              "url": f"https://drive.google.com/file/d/{iid}"})
-                _too_many(items)
-
-    walk(entries, "", 0)
-    return title, items
-
-
-def gdrive_audio(item):
-    # видео: сначала только звуковая дорожка из транскодов Drive (мало трафика), иначе исходный файл
-    if not item.get("mime", "").startswith("audio/"):
-        try:
-            return decode_ytdlp_pipe(item["url"], "bestaudio")
-        except JobStopped:
-            raise
-        except Exception as e:
-            log.info("Drive audio-only stream unavailable (%s), using source file", str(e)[:200])
-    u, _name, hdrs = gdrive_direct(item["id"])
-    return decode_url(u, hdrs)
-
-
-# --- Яндекс Диск (публичное API, без ключа)
-def _ya_get(endpoint, public_key, path=None, **params):
-    params = {"public_key": public_key, **params}
-    if path:
-        params["path"] = path
-    r = requests.get(YADISK_API + endpoint, params=params, timeout=HTTP_TIMEOUT)
-    if r.status_code == 404:
-        raise RuntimeError("Яндекс Диск: ресурс не найден или ссылка закрыта")
-    if not r.ok:
-        raise RuntimeError(f"Яндекс Диск: HTTP {r.status_code} {r.text[:200]}")
-    return r.json()
-
-
-YADISK_SUB_RE = re.compile(r"^(https?://[^/]+/(?:d|i)/[^/?#]+)(/[^?#]*)?")
-
-
-def _ya_split(url):
-    """Ссылка на подпапку внутри публичной папки (…/d/<ключ>/Папка/Подпапка) -> (ссылка на папку, '/Папка/Подпапка').
-    API Яндекса принимает путь только отдельным параметром; целиком такая ссылка даёт 404."""
-    m = YADISK_SUB_RE.match(url.strip())
-    if not m:
-        return url, None
-    sub = urllib.parse.unquote(m.group(2) or "").rstrip("/")
-    return m.group(1), (sub or None)
-
-
-def yadisk_list(url):
-    url, start = _ya_split(url)
-    root = _ya_get("", url, start, limit=200)
-    if root.get("type") == "file":
-        return None, [{"rel": _part(root["name"]), "kind": "yadisk", "public_key": url, "path": start,
-                       "url": url + (start or "")}]
-    items = []
-
-    def walk(path, prefix, data, depth):
-        offset = 0
-        while True:
-            emb = data.get("_embedded") or {}
-            batch = emb.get("items") or []
-            for it in batch:
-                name = _part(it["name"])
-                if it["type"] == "dir":
-                    if depth < 30:
-                        walk(it["path"], f"{prefix}{name}/", _ya_get("", url, it["path"], limit=200), depth + 1)
-                elif it.get("media_type") in ("video", "audio") or _is_media(name, it.get("mime_type")):
-                    items.append({"rel": prefix + name, "kind": "yadisk", "public_key": url,
-                                  "path": it["path"], "url": f"{url} :: {it['path']}"})
-                    _too_many(items)
-            offset += len(batch)
-            if not batch or offset >= emb.get("total", 0):
-                return
-            data = _ya_get("", url, path, limit=200, offset=offset)
-
-    walk(start or "/", "", root, 0)
-    return root.get("name"), items
-
-
-def yadisk_audio(item):
-    # ссылка на скачивание живёт ограниченное время, поэтому берём её прямо перед обработкой
-    href = _ya_get("/download", item["public_key"], item["path"])["href"]
-    return decode_url(href, {"User-Agent": BROWSER_UA})
-
-
-# --- онлайн-видео и плейлисты (всё, что умеет yt-dlp)
-def ytdlp_list(url):
-    return yt_call(url, lambda cookies: _ytdlp_list(url, cookies))
-
-
-def _ytdlp_list(url, cookies):
-    from yt_dlp import YoutubeDL
-    opts = {"quiet": True, "no_warnings": True, "extract_flat": "in_playlist", "skip_download": True,
-            "socket_timeout": 30}
-    if cookies:
-        opts["cookiefile"] = cookies
-    with YoutubeDL(opts) as ydl:
-        info = ydl.extract_info(url, download=False)
-        if info.get("_type") != "playlist":
-            title = info.get("title") or info.get("id") or "video"
-            return None, [{"rel": _part(title), "title": title, "kind": "ytdlp",
-                           "live_status": info.get("live_status"), "url": info.get("webpage_url") or url}]
-        items = []
-
-        def walk(pl, prefix, depth):
-            for e in pl.get("entries") or []:
-                if not e:
-                    continue
-                eurl = e.get("url") or e.get("webpage_url")
-                title = e.get("title") or e.get("id") or "video"
-                ie_key = (e.get("ie_key") or "").lower()
-                nested = e.get("_type") == "playlist" or (
-                    e.get("_type") in ("url", "url_transparent")
-                    and any(k in ie_key for k in ("tab", "playlist", "folder", "album", "channel")))
-                if nested and depth < 3:
-                    sub = e if e.get("_type") == "playlist" else ydl.extract_info(eurl, download=False)
-                    walk(sub, f"{prefix}{_part(title)}/", depth + 1)
-                elif eurl:
-                    items.append({"rel": prefix + _part(title), "title": title, "kind": "ytdlp", "url": eurl,
-                                  "live_status": e.get("live_status")})
-                    _too_many(items)
-
-        walk(info, "", 0)
-    return info.get("title") or info.get("id"), items
-
-
-def list_url_items(url):
-    """(название, [элементы]); элемент: rel (путь с подпапками), kind, url и данные для скачивания."""
-    m = GDRIVE_FOLDER_RE.search(url)
-    if m:
-        return gdrive_folder(m.group(1), url)
-    m = GDRIVE_FILE_RE.search(url)
-    if m:
-        fid = m.group(1) or m.group(2)
-        _u, name, _h = gdrive_direct(fid)
-        return None, [{"rel": _part(name), "kind": "gdrive", "id": fid, "mime": "",
-                       "url": f"https://drive.google.com/file/d/{fid}"}]
-    if YADISK_RE.match(url):
-        return yadisk_list(url)
-    return ytdlp_list(url)
-
-
 def item_audio(item):
     if item["kind"] == "gdrive":
         return gdrive_audio(item)
@@ -1491,11 +1041,11 @@ def run_url_job(job):
                 if job.get("stop_requested"):
                     raise JobStopped()
                 job["stage"] = dl_stage
-            _DL.job = job
+            src_common._DL.job = job
             try:
                 return item_audio(it)
             finally:
-                _DL.job = None
+                src_common._DL.job = None
         try:
             audio = with_retries(download, job, where)
             job["stage"] = f"распознаю: {where}"
