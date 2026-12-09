@@ -1,4 +1,5 @@
 # Keeps YouTube cookies fresh: opens Chrome with the profile that has chrome-extension\ installed.
+# Layer: operations script (Task Scheduler task that opens Chrome with the cookies extension).
 #   .\chrome_cookies_task.ps1 install -ProfileDir "Profile 1"   # at logon and daily at 10:00
 #   .\chrome_cookies_task.ps1 run -ProfileDir "Profile 1" | uninstall
 param(

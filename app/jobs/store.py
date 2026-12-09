@@ -1,4 +1,6 @@
 """Job storage: JOBS, locks, the queue, saving to STATE_FILE and restoring after a restart.
+Layer: shared state (owns JOBS, the queue and the locks). Known mix: also the adapter for
+STATE_FILE and for deleting result files.
 
 Main: JOBS/JOB_EVENTS/JOB_QUEUE/JOBS_LOCK/STATE_LOCK, save_jobs (tmp + replace under STATE_LOCK),
 add_job (new job: list, event, queue), summary_jobs_queued, restore_jobs, prune_jobs, public (API response

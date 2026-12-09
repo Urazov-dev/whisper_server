@@ -1,4 +1,6 @@
 """Server settings: environment variables, paths, logging.
+Layer: config (the main settings module; app.summary.llm and app.summary.summarize read their own
+LLM_* / SUMMARY_* settings at import). Known mix: _storage_dir() creates the storage folder at import.
 
 Main: constants (HOST, PORT, DEFAULT_MODEL, STATE_FILE, INBOX_DIR, FFMPEG, MD_*, ...), choice of DEVICE
 and COMPUTE_TYPE, the "whisper" logger (console + whisper.log), a uvicorn.access noise filter.

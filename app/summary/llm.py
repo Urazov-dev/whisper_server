@@ -1,4 +1,5 @@
 """Client of the local text LLM (llama-server, profile qwen-text).
+Layer: adapter (llama-server process and its HTTP API).
 
 LLM_* settings are read from the environment at import: the app package must be imported AFTER
 whisper.env is loaded in whisper_server.py, otherwise settings from whisper.env silently do not apply.

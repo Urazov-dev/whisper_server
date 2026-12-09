@@ -1,4 +1,5 @@
 """Saving uploaded files into storage: INBOX_DIR/<date>/<safe name>.
+Layer: adapter (files in INBOX_DIR).
 
 Main: day_dir() — today's folder (created); save_upload(uf, folder, max_bytes, suffix) — copies
 an UploadFile in 1 MB chunks, the name through _safe_name (+ suffix if missing), on a clash — a time suffix

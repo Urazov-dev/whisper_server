@@ -1,4 +1,7 @@
 """HTTP API: the FastAPI application (app) and all endpoints, request models, the web page.
+Layer: transport (FastAPI endpoints). Known mix: /v1/audio/transcriptions writes and deletes its temp
+upload file itself (shutil.copyfileobj, os.remove); it should move into an adapter. Also reads web/* at import
+(WEB_PAGE = _build_web_page()).
 
 Main: app, check_auth/resolve_model/parse_formats/check_allowed_path, /v1/local/transcribe, /v1/url/transcribe,
 /v1/upload, /v1/jobs* (thin wrappers over app.jobs.worker), /v1/cookies, /v1/audio/transcriptions, /, /health, /unload.

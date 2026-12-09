@@ -1,3 +1,9 @@
+/* Web page logic: language strings, upload / link / .md forms, job list polling, stop / rerun / delete dialogs.
+ * Layer: transport (UI event handlers; every action is one fetch to the server API).
+ * Main: hdr (API key header), submit, poll (GET /v1/jobs), t (strings ru/en), esc (HTML escaping).
+ * Depends on: web/index.html element ids; inlined into WEB_PAGE by app/api.py (tests run it in node with a fake DOM).
+ * Easy to break: every value put into HTML goes through esc(); ids must match index.html.
+ */
 
 const $=id=>document.getElementById(id);
 try{$("key").value=localStorage.getItem("whisperKey")||"";$("mode").value=localStorage.getItem("whisperMode")||""}catch(e){}

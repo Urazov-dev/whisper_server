@@ -1,4 +1,5 @@
 """Cloud links: Google Drive (file/folder) and Yandex Disk (file/folder with subfolders), choosing the source by link.
+Layer: adapter (Google Drive and Yandex Disk HTTP APIs; list_url_items picks the source).
 
 Main: list_url_items (link -> title and items: Drive, Yandex Disk or yt-dlp), gdrive_direct
 (direct URL, bypassing the "could not scan for viruses" page), gdrive_folder/_gdrive_listing, gdrive_audio,

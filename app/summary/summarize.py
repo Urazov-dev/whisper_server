@@ -1,4 +1,5 @@
 """Bullet summary of a transcript: prompts, splitting into parts, assembling and writing files.
+Layer: service (prompts, splitting, assembling). Known mix: write_summary writes the files itself.
 
 Main: summarize_md (text -> summary), add_index (title and section index), write_summary
 (summary_<name>.<format>), _md_lang. SUMMARY_* settings are read from the environment at import

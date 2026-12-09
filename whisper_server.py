@@ -1,5 +1,7 @@
 """
 Whisper server (faster-whisper + FastAPI). Manual: MANUAL.md
+Layer: entry point (wires the app package, starts the worker and uvicorn). Known mix: parses whisper.env
+(_load_env_file) and adds the CUDA DLL folders itself; candidates for app.config.
 
 Modes:
   A) A file or folder on the server disk -> results (md/txt/srt/vtt/json) next to the audio:
