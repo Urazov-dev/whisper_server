@@ -535,6 +535,64 @@ def test_failed_write_keeps_previous_state_file(state, _ws_module, monkeypatch):
     assert state.path.read_text(encoding="utf-8") == before
 
 
+def _flaky_replace(real, failures, exc_factory):
+    """os.replace, который первые `failures` раз падает, потом работает по-настоящему."""
+    calls = {"n": 0}
+
+    def replace(src, dst):
+        calls["n"] += 1
+        if calls["n"] <= failures:
+            raise exc_factory()
+        return real(src, dst)
+    return replace, calls
+
+
+def test_save_retries_replace_after_transient_permission_error(state, _ws_module, monkeypatch, caplog):
+    """Антивирус/индексатор на миг держит STATE_FILE: os.replace падает с WinError 5 дважды,
+    третья попытка проходит — состояние записано, ошибки в логе нет."""
+    ws = _ws_module
+    ws.JOBS["q1"] = job_dict("q1")
+    store.save_jobs()
+    ws.JOBS["q2"] = job_dict("q2")
+    replace, calls = _flaky_replace(os.replace, 2, lambda: PermissionError(13, "Access is denied", None, 5))
+    monkeypatch.setattr(os, "replace", replace)
+    with caplog.at_level("WARNING", logger="whisper"):
+        store.save_jobs()
+    assert calls["n"] == 3
+    assert sorted(j["id"] for j in read_state(state.path)["jobs"]) == ["q1", "q2"]
+    assert not [r for r in caplog.records if "Cannot save job state" in r.getMessage()]
+
+
+def test_save_gives_up_after_all_replace_attempts_and_logs(state, _ws_module, monkeypatch, caplog):
+    """replace падает всегда: пять попыток, ошибка в логе, исключения наружу нет, прежний файл цел."""
+    ws = _ws_module
+    ws.JOBS["q1"] = job_dict("q1")
+    store.save_jobs()
+    before = state.path.read_text(encoding="utf-8")
+    ws.JOBS["q2"] = job_dict("q2")
+    replace, calls = _flaky_replace(os.replace, 10**6, lambda: PermissionError(13, "Access is denied", None, 5))
+    monkeypatch.setattr(os, "replace", replace)
+    start = time.time()
+    with caplog.at_level("ERROR", logger="whisper"):
+        store.save_jobs()  # не бросает
+    assert calls["n"] == 5
+    assert time.time() - start < 1.0  # паузы короткие
+    assert [r for r in caplog.records if "Cannot save job state" in r.getMessage()]
+    assert state.path.read_text(encoding="utf-8") == before
+
+
+def test_save_does_not_retry_non_transient_os_error(state, _ws_module, monkeypatch, caplog):
+    """Диск полон и т.п. — не «занято»: без повторов, сразу в лог."""
+    ws = _ws_module
+    ws.JOBS["q1"] = job_dict("q1")
+    replace, calls = _flaky_replace(os.replace, 10**6, lambda: OSError(28, "No space left on device"))
+    monkeypatch.setattr(os, "replace", replace)
+    with caplog.at_level("ERROR", logger="whisper"):
+        store.save_jobs()
+    assert calls["n"] == 1
+    assert [r for r in caplog.records if "Cannot save job state" in r.getMessage()]
+
+
 def test_concurrent_saves_leave_valid_json(state, _ws_module):
     ws = _ws_module
     for i in range(20):

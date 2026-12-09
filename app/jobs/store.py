@@ -13,6 +13,7 @@ import os
 import queue
 import re
 import threading
+import time
 from pathlib import Path
 
 from app import config
@@ -42,6 +43,20 @@ def public(job):
                                                      "transcript_done", "replaces", "pending_delete", "written_files")}
 
 
+def _replace_with_retry(tmp, dst, attempts=5, pause=0.08):
+    """os.replace с повтором: на Windows цель на миг занята антивирусом/индексатором (PermissionError,
+    WinError 5/32/33). Всего до ~0.3 с; последняя ошибка пробрасывается наверх."""
+    for attempt in range(attempts):
+        try:
+            os.replace(tmp, dst)
+            return
+        except OSError as e:
+            transient = isinstance(e, PermissionError) or getattr(e, "winerror", None) in (5, 32, 33)
+            if not transient or attempt == attempts - 1:
+                raise
+            time.sleep(pause)
+
+
 def save_jobs():
     """Атомарно пишет список задач в STATE_FILE (tmp + replace). Не вызывать под JOBS_LOCK."""
     if not config.STATE_FILE:
@@ -56,7 +71,7 @@ def save_jobs():
                 f.write(data)
                 f.flush()
                 os.fsync(f.fileno())
-            os.replace(tmp, config.STATE_FILE)
+            _replace_with_retry(tmp, config.STATE_FILE)
         except Exception:
             log.exception("Cannot save job state to %s", config.STATE_FILE)
 
