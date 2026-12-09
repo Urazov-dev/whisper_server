@@ -31,7 +31,7 @@ def summarize_md_files(
     saved = []
     try:
         for uf in files:
-            saved.append(uploads.save_upload(uf, folder, max_bytes=md_summary.MAX_MD_BYTES))
+            saved.append(uploads.save_upload(uf, folder, max_bytes=md_summary.MAX_MD_BYTES, suffix=".md"))
             md_summary.read_md(saved[-1])
     except (uploads.UploadTooLarge, md_summary.MdError) as e:
         for p in saved:

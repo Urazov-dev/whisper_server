@@ -14,7 +14,7 @@ from pathlib import Path
 
 from app.jobs import runners, store
 from app.render import now_iso
-from app.summary.summarize import _summary_lang
+from app.summary.summarize import _md_lang, _summary_lang
 
 log = logging.getLogger("whisper")
 
@@ -65,7 +65,9 @@ def run_md_job(job):
     if job.pop("summary_deferred", None):
         runners.enter_summary_phase(job)
     job.pop("summary_error", None)
-    outputs = store.job_summary(job, text, Path(job["output_dir"]), md.stem, md.name, base=0, span=100)
+    # язык саммари: из шапки .md (language:), иначе выбранный на странице (summary_lang), а не en
+    outputs = store.job_summary(job, text, Path(job["output_dir"]), md.stem, md.name, base=0, span=100,
+                                detected=_md_lang(text) or job.get("summary_lang"))
     if not outputs:  # у задачи «только саммари» другого результата нет — это ошибка задачи
         raise RuntimeError(job.pop("summary_error", None) or "саммари не сделано")
     job.update(status="done", progress=100, outputs=list(outputs), summary_outputs=list(outputs), stage="")

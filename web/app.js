@@ -57,7 +57,7 @@ function postFiles(url,fs,fields,next){
  const busy=b=>{$("go").disabled=$("sum").disabled=b};
  x.upload.onprogress=e=>{if(e.lengthComputable)$("up").textContent=t("uploading")+": "+Math.round(e.loaded/e.total*100)+"%"};
  x.onload=()=>{busy(false);const ok=x.status==200;$("up").textContent=ok?t("uploaded"):t("err")+" "+x.status+": "+x.responseText;
-  if(ok&&next)next(); else $("files").value=""; poll()};
+  $("files").value=""; if(ok&&next)next(); poll()};  // поле очищается сразу: повторный клик не отправит те же файлы
  x.onerror=()=>{busy(false);$("up").textContent=t("netErr")};
  busy(true); x.send(fd);
 }

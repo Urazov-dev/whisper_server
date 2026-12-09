@@ -145,8 +145,6 @@ def test_names_that_only_look_like_md_rejected(ws, monkeypatch, tmp_path, name):
     assert no_files(inbox) and not ws.JOBS
 
 
-@pytest.mark.xfail(strict=True, reason="BUG: app/uploads.py:_safe_name strip(\" .\") — имя «.md» становится «md», "
-                                       "файл сохраняется без суффикса .md")
 def test_bare_dot_md_name_keeps_md_suffix(ws, monkeypatch, tmp_path):
     set_inbox(monkeypatch, tmp_path)
     r = post_md(ws, [(".md", MD)])
@@ -166,8 +164,6 @@ def test_same_name_in_two_requests_no_overwrite(ws, monkeypatch, tmp_path):
     assert Path(b["path"]).name == "lec_100000.md"
 
 
-@pytest.mark.xfail(strict=True, reason="BUG: app/uploads.py:save_upload — при третьем одноимённом файле в одном "
-                                       "запросе суффикс времени уже занят вторым, он перезаписывается")
 def test_three_same_name_files_in_one_request_none_overwritten(ws, monkeypatch, tmp_path):
     set_inbox(monkeypatch, tmp_path)
     fixed_clock(monkeypatch)
@@ -257,9 +253,6 @@ def test_parallel_uploads_with_distinct_names_all_kept(ws, monkeypatch, tmp_path
 
 # ============================================================ 2. задача kind="md": выполнение и ошибки
 
-@pytest.mark.xfail(strict=True, reason="BUG: app/jobs/store.py:summary_lang_for / job_summary — для kind=md язык, "
-                                       "который шлёт страница (summary_lang), затирается на «en», если в .md нет "
-                                       "frontmatter language (job['language'] пуст у md-задач)")
 def test_md_summary_language_from_request_is_used(ws, local_env):
     _idle_worker(ws)
     p = md_file(local_env.tmp, "page_ru.md")
@@ -679,9 +672,6 @@ def test_page_mixed_md_and_media_with_summary_splits_requests(ws):
 
 
 @needs_node
-@pytest.mark.xfail(strict=True, reason="BUG: web/app.js postFiles/submit — после успешной загрузки одних .md "
-                                       "выбор файлов не очищается (next() без медиа ничего не делает), и повторное "
-                                       "«Саммари» отправит те же .md второй раз")
 def test_page_md_only_success_clears_file_picker(ws):
     res = run_page(ws, pre="__api.submit(true)", expr="JSON.stringify({files: __api.byId.files.value})",
                    files=["a.md"], values={"files": "C:\\fakepath\\a.md"})
