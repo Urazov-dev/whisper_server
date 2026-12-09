@@ -21,7 +21,7 @@ from app.jobs import runners, store
 from app.jobs import worker as worker_mod
 
 from test_summary import (  # фикстуры и хелперы тех же тестов
-    AUDIO, _idle_worker, asgi_call, enqueue_local, fake_transcribe, llm_srv, local_env, put_job,
+    AUDIO, _idle_worker, _order_spy, asgi_call, enqueue_local, fake_transcribe, llm_srv, local_env, put_job,
     real_runners, url_env, url_items)
 
 
@@ -381,7 +381,7 @@ def test_free_vram_after_other_profile_took_port_resets_flag(llm_srv):
 
 def test_transcribe_audio_frees_text_model_before_acquiring_whisper(ws, monkeypatch):
     order = []
-    monkeypatch.setattr(llm_mod.llm, "free_vram_for_whisper", lambda: order.append("free"))
+    monkeypatch.setattr(llm_mod.llm, "free_vram_for_whisper", lambda *a: order.append("free"))
 
     class Mgr:
         def acquire(self, name):
@@ -395,7 +395,7 @@ def test_transcribe_audio_frees_text_model_before_acquiring_whisper(ws, monkeypa
 
 def test_transcribe_audio_stop_before_load_does_not_touch_text_model(ws, monkeypatch):
     order = []
-    monkeypatch.setattr(llm_mod.llm, "free_vram_for_whisper", lambda: order.append("free"))
+    monkeypatch.setattr(llm_mod.llm, "free_vram_for_whisper", lambda *a: order.append("free"))
 
     class Mgr:
         def acquire(self, name):
@@ -404,3 +404,76 @@ def test_transcribe_audio_stop_before_load_does_not_touch_text_model(ws, monkeyp
     with pytest.raises(JobStopped):
         transcribe_mod.transcribe_audio(AUDIO, "large-v3", should_stop=lambda: True)
     assert order == []
+
+
+# ------------------------------------------------------------ правки после ревью: VRAM и пачка без .md
+
+def test_free_vram_waits_for_busy_model_then_unloads(llm_srv, monkeypatch):
+    llm_mod.llm.ensure(full_gpu=True)
+    llm_srv.scripts.clear()
+    llm_srv.busy = True
+    threading.Timer(0.8, lambda: setattr(llm_srv, "busy", False)).start()
+    t0 = time.monotonic()
+    llm_mod.llm.free_vram_for_whisper()
+    assert time.monotonic() - t0 >= 0.5                          # ждал, пока модель освободится
+    assert llm_srv.scripts == [llm_srv.STOP] and not llm_mod.llm.full_gpu
+
+
+def test_free_vram_stop_while_waiting_raises_jobstopped(llm_srv, monkeypatch):
+    llm_mod.llm.ensure(full_gpu=True)
+    llm_srv.busy = True
+    with pytest.raises(JobStopped):
+        llm_mod.llm.free_vram_for_whisper(should_stop=lambda: True)
+    assert llm_mod.llm.full_gpu
+
+
+def test_free_vram_silent_server_resets_flag_after_retries(llm_srv, monkeypatch):
+    llm_mod.llm.ensure(full_gpu=True)
+    llm_srv.scripts.clear()
+    llm_srv.models = None                                        # сервер не отвечает
+    llm_mod.llm.free_vram_for_whisper()
+    assert not llm_mod.llm.full_gpu and llm_srv.scripts == []
+
+
+def test_failed_start_with_model_up_keeps_full_gpu_flag(llm_srv):
+    llm_srv.models = None
+    llm_srv.start_code = 1                                       # скрипт вернул ошибку, но сервер поднялся
+    with pytest.raises(RuntimeError):
+        llm_mod.llm.ensure(full_gpu=True)
+    assert llm_mod.llm.full_gpu
+
+
+def test_enter_summary_phase_whisper_still_busy_no_full_gpu(ws, monkeypatch):
+    calls = []
+    monkeypatch.setattr(models_mod, "manager", SimpleNamespace(
+        unload=lambda *a, **k: [], status=lambda: {"large-v3": {"loaded": True}}))
+    monkeypatch.setattr(llm_mod.llm, "ensure", lambda full_gpu=False: calls.append(full_gpu))
+    runners.enter_summary_phase({"id": "x"})
+    assert calls == [False]
+
+
+def test_stop_last_deferred_job_unloads_text_model(ws, local_env, wait_for):
+    _idle_worker(ws)
+    ev1, ev2 = threading.Event(), threading.Event()
+    local_env.gates.update({"s1.mp3": ev1, "s2.mp3": ev2})
+    j1, e1 = enqueue_local(ws, local_env, "s1.mp3")
+    j2, e2 = enqueue_local(ws, local_env, "s2.mp3")
+    ev1.set()
+    wait_for(lambda: j1.get("summary_deferred") and j1["status"] == "queued", msg="first deferred")
+    worker_mod.stop(j2["id"])                                    # вторая ещё не распознана — снята
+    ev2.set()
+    wait_for(lambda: j1["status"] == "done", timeout=10)
+    local_env.unloads.clear()
+    j3, e3 = enqueue_local(ws, local_env, "s3.mp3")
+    assert e3.wait(10)
+    assert local_env.unloads == [1]
+
+
+def test_url_batch_without_md_summarises_each_item_right_away(ws, url_env, monkeypatch):
+    order = _order_spy(monkeypatch, url_env)
+    url_env.items = url_items("a.mp4", "b.mp4")
+    job, ev = ws.enqueue_url_job("https://example.com/list", "large-v3", ["srt"], "ru", "transcribe", None,
+                                 None, True, False, summary=True, summary_lang="ru")
+    assert ev.wait(10) and job["status"] == "done", job.get("error")
+    assert [o[0] for o in order] == ["tr", "sum", "tr", "sum"]   # без .md — как раньше, без второй фазы
+    assert url_env.llm.start_args == []

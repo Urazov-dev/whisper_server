@@ -120,12 +120,14 @@ class TextLLM:
                 self._script(LLM_STOP_SCRIPT)
             args = LLM_BATCH_ARGS if full_gpu else []
             log.info("LLM: starting %s%s", LLM_START_SCRIPT, "".join(" " + a for a in args))
-            self.full_gpu = False
+            # флаг — до запуска: Whisper, ждущий замок в free_vram_for_whisper, увидит его сразу после
+            self.full_gpu = bool(args)
             code, text = self._script(LLM_START_SCRIPT, args)
             ids = self.models()
             if code != 0 or not ids or LLM_MODEL not in ids:
+                # скрипт мог поднять сервер, хоть и вернул ошибку: флаг остаётся, пока модель не ответила «нет»
+                self.full_gpu = bool(args) and (ids is None or LLM_MODEL in ids)
                 raise RuntimeError(f"не удалось запустить {LLM_MODEL} (код {code}): {text.strip()[-300:]}")
-            self.full_gpu = bool(args)
             log.info("LLM: %s ready", LLM_MODEL)
 
     @contextlib.contextmanager
@@ -210,15 +212,30 @@ class TextLLM:
                 self.full_gpu = False
             return code == 0
 
-    def free_vram_for_whisper(self):
-        """Перед загрузкой Whisper: модель целиком на GPU (после саммари пачки) не оставит ему
-        места — выгрузить её, если простаивает. В обычном режиме обе модели помещаются."""
-        if self.full_gpu and not self.unload_if_idle():
-            ids = self.models()
-            if not ids or LLM_MODEL not in ids:
-                self.full_gpu = False  # модель уже остановили снаружи
-            else:
-                log.warning("LLM: %s is busy on all-GPU layers, Whisper may run out of VRAM", LLM_MODEL)
+    def free_vram_for_whisper(self, should_stop=None):
+        """Перед загрузкой Whisper: модель целиком на GPU (саммари пачки) не оставит ему места —
+        выгрузить её; занята — ждать, пока освободится (до LLM_TIMEOUT). В обычном режиме обе
+        модели помещаются, и здесь ничего не делается."""
+        deadline, silent = time.time() + LLM_TIMEOUT, 0
+        while True:
+            with self._lock:  # ensure() держит замок, пока запускает модель: флаг здесь уже верный
+                if not self.full_gpu or self.unload_if_idle():
+                    return
+                ids = self.models()
+                if ids is not None and LLM_MODEL not in ids:
+                    self.full_gpu = False  # модель остановили снаружи (или на порту другой профиль)
+                    return
+            silent = silent + 1 if ids is None else 0
+            if silent >= 3:  # сервер не отвечает ~1,5 с подряд — процесса нет
+                self.full_gpu = False
+                log.warning("LLM: %s does not answer, assuming it is stopped", LLM_MODEL)
+                return
+            if should_stop and should_stop():
+                raise JobStopped()
+            if time.time() > deadline:
+                log.warning("LLM: %s is still busy on all-GPU layers, Whisper may run out of VRAM", LLM_MODEL)
+                return
+            time.sleep(0.5)
 
 
 llm = TextLLM()

@@ -64,8 +64,10 @@ def enter_summary_phase(job):
     на GPU. Не вышло (порт занят другим профилем и т.п.) — саммари само сообщит причину."""
     job["stage"] = "готовлю саммари пачки"
     models.manager.unload()
+    # Whisper ещё занят (синхронный запрос /v1/audio/transcriptions) — модель целиком на GPU не поместится
+    full = not any(s.get("loaded") for s in models.manager.status().values())
     try:
-        llm_mod.llm.ensure(full_gpu=True)
+        llm_mod.llm.ensure(full_gpu=full)
     except Exception as e:
         log.warning("job %s: cannot start text model for batch summaries: %s", job["id"], str(e)[:300])
 
@@ -233,14 +235,14 @@ class _UrlRun:
         self.total_dur, self.shares_acc = float(st.get("dur", 0.0)), dict(st.get("shares", {}))
         self.errors = []
         self.langs = {}  # язык распознанного файла — для языка саммари (после перезапуска — по .md)
-        self.md_texts = {}  # текст .md, если формат md не заказан (после перезапуска такой саммари не досчитать)
         self.should_stop = _stop_check(job)
         # распознанные файлы, которым ещё нужно саммари (вторая фаза); sum_pending — состояние прежних версий
         self.todo = [k for k in st.get("sum_todo", []) if k in self.done_keys]
         if st.get("sum_pending") in self.done_keys and st["sum_pending"] not in self.todo:
             self.todo.append(st["sum_pending"])
-        # пачка с саммари: распознавание — первая половина прогресса, саммари — вторая
-        self.two_phase = self.multi and bool(job.get("summary"))
+        # пачка с саммари: распознавание — первая половина прогресса, саммари — вторая. Только с форматом md:
+        # саммари второй фазы читается из записанного .md (переживает стоп и перезапуск службы)
+        self.two_phase = self.multi and bool(job.get("summary")) and "md" in job["formats"]
 
     def _drop_lost(self):
         lost = {k for k in self.done_keys if not all(Path(x).is_file() for x in self.files_map.get(k, []))}
@@ -316,15 +318,14 @@ class _UrlRun:
             i, it = where.get(key, (None, None))
             md = next((x for x in self.files_map.get(key, []) if x.endswith(".md")
                        and not Path(x).name.startswith("summary_")), None)
-            text = Path(md).read_text(encoding="utf-8") if md else self.md_texts.pop(key, None)
-            if it is None or text is None:  # файла больше нет в списке; .md не заказан и текст не в памяти
+            if it is None or not md:  # файла больше нет в списке или .md не заказан (саммари было сразу)
                 self.todo.remove(key)
                 self.save_resume()
                 continue
-            rel_dir, stem = self.stems_map.get(key, ["", Path(md).stem if md else ""])
-            out_dir = Path(md).parent if md else (self.root / rel_dir if rel_dir else self.root)
             self.job["stage"] = f"делаю саммари: {it['rel']}"
-            self.summarize_item(key, text, out_dir, stem, it["rel"], i, detected=self.langs.get(key))
+            self.summarize_item(key, Path(md).read_text(encoding="utf-8"), Path(md).parent,
+                                self.stems_map.get(key, ["", Path(md).stem])[1], it["rel"], i,
+                                detected=self.langs.get(key))
 
     def download(self, it, dl_stage):
         job = self.job
@@ -389,9 +390,10 @@ class _UrlRun:
         if job.get("summary"):
             self.todo.append(key)
             self.langs[key] = main_language(segs, info)
-            if "md" not in job["formats"]:
-                self.md_texts[key] = render("md", segs, info, meta)
         self.save_resume()
+        if job.get("summary") and not self.two_phase:  # один файл или без .md — саммари сразу, как раньше
+            self.summarize_item(key, render("md", segs, info, meta), out_dir, stem, it["rel"], i,
+                                detected=self.langs[key])
 
     def process_item(self, i, it):
         job, n = self.job, self.n

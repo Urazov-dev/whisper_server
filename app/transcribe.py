@@ -83,7 +83,7 @@ def transcribe_audio(audio, model_name, language=None, task="transcribe", prompt
     распознаются независимо (без текста предыдущего). Не хватило видеопамяти — обычный режим."""
     if should_stop and should_stop():  # остановили, пока скачивался звук: модель не загружать
         raise JobStopped()
-    llm_mod.llm.free_vram_for_whisper()  # текстовая модель целиком на GPU (после саммари пачки) — выгрузить
+    llm_mod.llm.free_vram_for_whisper(should_stop)  # текстовая модель целиком на GPU (саммари пачки) — выгрузить
     slot = models.manager.acquire(model_name)
     try:
         with models.manager.infer_lock:

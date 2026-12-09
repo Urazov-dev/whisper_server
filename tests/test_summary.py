@@ -214,6 +214,9 @@ class FakeManager:
         self.unloads += 1
         return []
 
+    def status(self):
+        return {}
+
 
 def make_job(ws, out_dir=None, formats=("md",), lang="en", **kw):
     """Задача для job_summary / run_* (словарь как у enqueue_*)."""
@@ -1648,8 +1651,7 @@ def test_chat_raises_on_stream_error(ws, llm_srv):
     llm_srv.after_reply = ['data: {"error": {"message": "ctx full"}}']
     with pytest.raises(RuntimeError, match="ctx full"):
         llm_mod.llm.chat([{"role": "user", "content": "x"}])
-
-
+
 # ============================================================ ревью: чужие профили и URL-возобновление
 
 def test_ensure_slots_unavailable_does_not_stop_vision(ws, llm_srv):
@@ -1832,7 +1834,8 @@ def test_free_vram_for_whisper_unloads_only_full_gpu_model(llm_srv):
     assert llm_srv.scripts == [llm_srv.STOP] and not llm_mod.llm.full_gpu
 
 
-def test_free_vram_for_whisper_busy_model_logs_and_keeps_flag(llm_srv, caplog):
+def test_free_vram_for_whisper_busy_model_logs_and_keeps_flag(llm_srv, caplog, monkeypatch):
+    monkeypatch.setattr(llm_mod, "LLM_TIMEOUT", 0.3)  # ждёт освобождения модели не дольше LLM_TIMEOUT
     llm_mod.llm.ensure(full_gpu=True)
     llm_srv.scripts.clear()
     llm_srv.busy = True

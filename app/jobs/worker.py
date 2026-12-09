@@ -272,6 +272,11 @@ def stop(job_id):
         ev = JOB_EVENTS.pop(job_id, None)
         if ev:
             ev.set()
+        with JOBS_LOCK:
+            running = any(j["status"] == "running" for j in JOBS.values())
+        # снята последняя отложенная саммари пачки: текстовая модель (целиком на GPU) больше не нужна
+        if job.get("summary_deferred") and not running and not _more_summary_jobs():
+            unload_llm_async()
     log.info("Job %s: stop requested (%s)", job_id, was)
     return {"ok": True, "id": job_id, "was": was}
 
