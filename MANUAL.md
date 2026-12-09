@@ -10,7 +10,7 @@
 
 | Строки | Раздел | О чём |
 |---|---|---|
-| 34–69 | 1. Обзор и файлы | Что это, три режима работы (диск, HTTP, ссылка), хранилище, список файлов в папке C:\whisper-server. |
+| 34–69 | 1. Обзор и файлы | Что это, три режима работы (диск, HTTP, ссылка), хранилище, список файлов в папке C:\Projects\whisper-server. |
 | 70–92 | 2. Установка | Python-пакеты, CUDA-библиотеки для NVIDIA, проверка что GPU виден. |
 | 93–131 | 3. Настройки | Файл whisper.env: модель, порт, таймаут, языки, ключ, разрешённые папки, лог. |
 | 132–182 | 4. Запуск и автозапуск | Сервер как задача Планировщика: установка, старт/стоп/статус/лог, ручной запуск для отладки, сон ПК. |
@@ -32,7 +32,7 @@
 <!-- INDEX:END -->
 
 ## 1. Обзор и файлы
-> Что это, три режима работы (диск, HTTP, ссылка), хранилище, список файлов в папке C:\whisper-server.
+> Что это, три режима работы (диск, HTTP, ссылка), хранилище, список файлов в папке C:\Projects\whisper-server.
 
 Локальный сервер распознавания речи на базе faster-whisper (Whisper, ускоренный через CTranslate2) и FastAPI.
 Основные языки: русский, английский, иврит. Модель загружается в видеопамять при первом запросе
@@ -51,7 +51,7 @@
 Всё, что сервер сохраняет сам (загрузки с веб-страницы, результаты по ссылкам), лежит в хранилище
 `D:\Storage\Whisper\<дата>\`, а если диска D: нет — в `inbox\` рядом с сервером (`INBOX_DIR`, раздел 3).
 
-Файлы в `C:\whisper-server\`:
+Файлы в `C:\Projects\whisper-server\`:
 
 | Файл | Назначение |
 |---|---|
@@ -94,7 +94,7 @@ python -c "import ctranslate2; print(ctranslate2.get_cuda_device_count(), ctrans
 ## 3. Настройки
 > Файл whisper.env: модель, порт, таймаут, языки, ключ, разрешённые папки, лог.
 
-Задаются в `C:\whisper-server\whisper.env` строками `ИМЯ=значение` (`#` — комментарий). Переменные окружения,
+Задаются в `C:\Projects\whisper-server\whisper.env` строками `ИМЯ=значение` (`#` — комментарий). Переменные окружения,
 если заданы, важнее файла. После изменения: `.\whisper_service.ps1 restart`.
 
 | Переменная | По умолчанию | Смысл |
@@ -138,7 +138,7 @@ python -c "import ctranslate2; print(ctranslate2.get_cuda_device_count(), ctrans
 
 Установка (один раз, PowerShell **от администратора**):
 ```powershell
-cd C:\whisper-server
+cd C:\Projects\whisper-server
 Get-ChildItem *.ps1 | Unblock-File
 .\whisper_service.ps1 install      # спросит пароль Windows: Планировщик хранит его, чтобы запускать без входа
 .\whisper_service.ps1 firewall     # открыть порт для локальной сети и Tailscale
@@ -196,7 +196,7 @@ powercfg /change hibernate-timeout-ac 0
 
 | Откуда файлы | Как | Результат |
 |---|---|---|
-| **любое устройство с браузером (проще всего)** | открыть `http://<IP>:9000/` → выбрать файлы → «Загрузить и распознать» | прогресс на странице, ссылки md/srt для скачивания; копии в `C:\whisper-server\inbox\<дата>\` |
+| **любое устройство с браузером (проще всего)** | открыть `http://<IP>:9000/` → выбрать файлы → «Загрузить и распознать» | прогресс на странице, ссылки md/srt для скачивания; копии в `C:\Projects\whisper-server\inbox\<дата>\` |
 | файлы на ноутбуке | `.\transcribe.ps1 "C:\rec\talk.m4a" -Upload -Server http://<IP>:9000` (скопировать `transcribe.ps1` на ноутбук) | рядом с файлом на ноутбуке, один формат (по умолчанию `md`) |
 | файлы уже на сервере (или в общей папке сервера) | `.\transcribe.ps1 "D:\rec" -Server http://<IP>:9000` | рядом с файлами на сервере, md + srt |
 | для разработчика | `http://<IP>:9000/docs` — интерактивная документация API (Swagger) | — |
@@ -256,7 +256,7 @@ powercfg /change hibernate-timeout-ac 0
 
 **С параметрами:**
 ```powershell
-cd C:\whisper-server
+cd C:\Projects\whisper-server
 .\transcribe.ps1 "D:\rec\talk.mp3" -Language ru               # один файл
 .\transcribe.ps1 "D:\rec"                                     # все аудио/видео в папке
 .\transcribe.ps1 "D:\rec" -Recursive                          # и в подпапках
@@ -494,7 +494,7 @@ SRT не огрубляется. Если видеопамяти не хвати
 | `open() got an unexpected keyword argument 'metadata_errors'` | несовместимость faster-whisper и PyAV 14+; сервер обходит её через ffmpeg — проверь, что `ffmpeg -version` работает, и перезапусти сервер |
 | Первый запрос очень долгий | скачивание модели (~1.5–3 ГБ), один раз |
 
-Лог: `C:\whisper-server\whisper.log` или `.\whisper_service.ps1 log`. Состояние: `.\whisper_service.ps1 status`.
+Лог: `C:\Projects\whisper-server\whisper.log` или `.\whisper_service.ps1 log`. Состояние: `.\whisper_service.ps1 status`.
 
 ## 13. Безопасность
 > Что открыто в сети и как ограничить.
@@ -561,7 +561,7 @@ whisper.cpp имеет смысл, если не нужен Python на маши
 ## 16. Обкатка — первый запуск по шагам
 > Чек-лист проверки сервера с нуля: зависимости, GPU, короткий файл, папка, длинная запись, сеть, автозапуск.
 
-1. Файлы в `C:\whisper-server\`, зависимости установлены (раздел 2), проверка GPU выдаёт `1` и `float16`.
+1. Файлы в `C:\Projects\whisper-server\`, зависимости установлены (раздел 2), проверка GPU выдаёт `1` и `float16`.
 2. Запуск в консоли: `python whisper_server.py`. В выводе `Device=cuda compute=float16`.
 3. Во втором окне: `curl.exe http://localhost:9000/health` → `"status":"ok"`, `"device":"cuda"`.
 4. Тестовая папка, например `D:\whisper-test\`, в ней 1–2 коротких записи (1–3 мин, голосовые из Telegram подходят).
@@ -669,7 +669,7 @@ Invoke-RestMethod -Method Post http://localhost:9000/v1/url/transcribe -ContentT
   Чтобы проходить блокировку, подключите cookies (используются только при блокировке; успех не гарантирован,
   YouTube может ограничить аккаунт — берите запасной, в отдельном профиле Chrome **на ПК сервера**):
   1. в этом профиле войдите на youtube.com; 2. `chrome://extensions` → «Режим разработчика»;
-  3. «Загрузить распакованное» → папка `C:\whisper-server\chrome-extension`.
+  3. «Загрузить распакованное» → папка `C:\Projects\whisper-server\chrome-extension`.
   Метка `OK` на значке — cookies переданы, `!` — нет входа в YouTube или сервер недоступен (подсказка при наведении);
   клик по значку — передать сейчас. Обновляются сами, пока этот профиль открыт. Проверка: `youtube_cookies` в `/health`.
   Автозапуск Chrome с этим профилем при входе в Windows и раз в день:
