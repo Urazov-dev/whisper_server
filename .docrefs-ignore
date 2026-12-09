@@ -1,4 +1,4 @@
-# Names check_doc_refs.py must not look for in this repo: examples and external tools/libraries.
+# Names the check_doc_refs.py plugin script must not look for in this repo: examples and external tools/libraries.
 2026_11_22_15_44_13.md # example names used in MANUAL
 talk_20261128-203015.md
 file.md
@@ -11,3 +11,7 @@ whisper-summary-profile.md  # local file, in .gitignore
 # local files named in PROJECT_CONTEXT.md 12.6 (dev-workflow plugin and ytdl-server)
 code-reviewer.md       # old global agent, ~/.claude/agents
 ytdl-server-context.md # old ytdl-server context file, replaced by its PROJECT_CONTEXT.md
+# dev-workflow plugin scripts (live in the plugin, not in this repo)
+update_manual_index.py
+check_doc_refs.py
+verify_quotes.py
