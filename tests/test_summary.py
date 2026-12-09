@@ -26,6 +26,7 @@ from types import SimpleNamespace
 
 import numpy as np
 import pytest
+from app import models as models_mod
 import app.summary.llm as llm_mod
 import app.summary.summarize as summ
 from app import config
@@ -318,7 +319,7 @@ def local_env(ws, real_runners, llm_srv, monkeypatch, tmp_path):
     monkeypatch.setattr(config, "INBOX_DIR", str(tmp_path / "inbox"))
     monkeypatch.setattr(ws, "load_audio", lambda p: AUDIO)
     mgr = FakeManager()
-    monkeypatch.setattr(ws, "manager", mgr)
+    monkeypatch.setattr(models_mod, "manager", mgr)
     unloads = []
     monkeypatch.setattr(ws, "unload_llm_async", lambda: unloads.append(1))
     env = SimpleNamespace(mgr=mgr, unloads=unloads, llm=llm_srv, tmp=tmp_path, calls=[], gates={})
@@ -338,7 +339,7 @@ def url_env(ws, real_runners, llm_srv, monkeypatch, tmp_path):
     monkeypatch.setattr(config, "STATE_FILE", str(tmp_path / "state.json"))
     monkeypatch.setattr(config, "INBOX_DIR", str(tmp_path / "inbox"))
     mgr = FakeManager()
-    monkeypatch.setattr(ws, "manager", mgr)
+    monkeypatch.setattr(models_mod, "manager", mgr)
     unloads = []
     monkeypatch.setattr(ws, "unload_llm_async", lambda: unloads.append(1))
     env = SimpleNamespace(mgr=mgr, unloads=unloads, llm=llm_srv, tmp=tmp_path, items=[], title="Курс")
@@ -1248,7 +1249,7 @@ def _wait_worker_idle(ws):
 def test_stop_all_without_running_job_unloads_llm(ws, monkeypatch):
     _wait_worker_idle(ws)
     mgr = FakeManager()
-    monkeypatch.setattr(ws, "manager", mgr)
+    monkeypatch.setattr(models_mod, "manager", mgr)
     calls = []
     monkeypatch.setattr(ws, "unload_llm_async", lambda: calls.append(1))
     put_job(ws, id="sq1", status="queued", summary=True)
@@ -1261,7 +1262,7 @@ def test_stop_all_without_running_job_unloads_llm(ws, monkeypatch):
 
 def test_stop_all_with_running_job_defers_unload_to_worker(ws, monkeypatch):
     mgr = FakeManager()
-    monkeypatch.setattr(ws, "manager", mgr)
+    monkeypatch.setattr(models_mod, "manager", mgr)
     calls = []
     monkeypatch.setattr(ws, "unload_llm_async", lambda: calls.append(1))
     put_job(ws, id="sr1", status="running", summary=True, stage="делаю саммари: x")

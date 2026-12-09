@@ -13,7 +13,6 @@ Whisper server (faster-whisper + FastAPI). Мануал: MANUAL.md
 Модель грузится при первом запросе, выгружается после IDLE_TIMEOUT секунд простоя.
 """
 import contextlib
-import gc
 import html as htmllib
 import json
 import logging
@@ -76,12 +75,12 @@ import uvicorn  # noqa: E402
 from fastapi import FastAPI, File, Form, Header, HTTPException, Request, UploadFile  # noqa: E402
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, PlainTextResponse  # noqa: E402
 import numpy as np  # noqa: E402
-from faster_whisper import BatchedInferencePipeline, WhisperModel, decode_audio  # noqa: E402
+from faster_whisper import decode_audio  # noqa: E402
 from pydantic import BaseModel  # noqa: E402
 import requests  # noqa: E402
 
 # Пакет app: импортировать только ПОСЛЕ загрузки whisper.env выше (LLM_* и SUMMARY_* читаются при импорте).
-from app import config  # noqa: E402  (настройки; log и логирование настраиваются при его импорте)
+from app import config, models  # noqa: E402  (настройки; log и логирование настраиваются при его импорте)
 import app.summary.llm as llm_mod  # noqa: E402
 from app.audio import _ffmpeg_cmd, _pcm, load_audio  # noqa: E402
 from app.errors import JobStopped  # noqa: E402
@@ -90,82 +89,11 @@ from app.render import (  # noqa: E402,F401
     CYRILLIC_LANGS, hms, language_shares, main_language, now_iso, render, render_md, script_lang, ts)
 from app.summary.llm import LLMTruncated  # noqa: E402,F401
 from app.summary.summarize import _md_lang, _summary_lang, summarize_md, write_summary  # noqa: E402
+from app.transcribe import _decode_segments, _is_oom, pick_language, transcribe_audio  # noqa: E402,F401
 
 log = logging.getLogger("whisper")
 
 
-# ---------------- MODEL MANAGER ----------------
-class ModelManager:
-    def __init__(self):
-        self._slots = {}
-        self._lock = threading.Lock()
-        self.infer_lock = threading.Lock()  # одна транскрипция за раз (бережём VRAM)
-        threading.Thread(target=self._reaper, daemon=True).start()
-
-    def acquire(self, name):
-        with self._lock:
-            slot = self._slots.setdefault(name, {
-                "model": None, "batched": None, "last_used": time.time(), "active": 0,
-                "load_lock": threading.Lock(),
-            })
-            slot["active"] += 1
-            slot["last_used"] = time.time()
-        try:
-            with slot["load_lock"]:
-                if slot["model"] is None:
-                    log.info("Loading model %s on %s (%s)...", name, config.DEVICE, config.COMPUTE_TYPE)
-                    t0 = time.time()
-                    slot["model"] = WhisperModel(
-                        name, device=config.DEVICE, compute_type=config.COMPUTE_TYPE,
-                        cpu_threads=config.CPU_THREADS, download_root=config.MODEL_DIR,
-                    )
-                    log.info("Model %s loaded in %.1fs", name, time.time() - t0)
-        except Exception:
-            self.release(slot)
-            raise
-        return slot
-
-    def release(self, slot):
-        with self._lock:
-            slot["active"] -= 1
-            slot["last_used"] = time.time()
-
-    def unload(self, name=None, only_idle=False):
-        unloaded = []
-        with self._lock:
-            for n, s in self._slots.items():
-                if name and n != name:
-                    continue
-                if s["model"] is None or s["active"] > 0:
-                    continue
-                if only_idle and time.time() - s["last_used"] < config.IDLE_TIMEOUT:
-                    continue
-                s["model"] = s["batched"] = None
-                unloaded.append(n)
-        if unloaded:
-            gc.collect()
-            log.info("Unloaded: %s", ", ".join(unloaded))
-        return unloaded
-
-    def _reaper(self):
-        while True:
-            time.sleep(30)
-            try:
-                self.unload(only_idle=True)
-            except Exception:
-                log.exception("Reaper error")
-
-    def status(self):
-        now = time.time()
-        with self._lock:
-            return {
-                n: {"loaded": s["model"] is not None, "active_requests": s["active"],
-                    "idle_seconds": int(now - s["last_used"])}
-                for n, s in self._slots.items()
-            }
-
-
-manager = ModelManager()
 app = FastAPI(title="Whisper server")
 
 
@@ -200,19 +128,6 @@ def check_allowed_path(p: Path):
         raise HTTPException(403, f"Path is outside ALLOWED_ROOTS: {p}")
 
 
-def pick_language(model, audio, requested):
-    if requested == "multi":
-        return None
-    if requested:
-        return requested
-    try:
-        lang, _prob, all_probs = model.detect_language(audio=audio)
-    except Exception:
-        return None
-    allowed = [(l, p) for l, p in all_probs if l in config.LANGUAGES]
-    return max(allowed, key=lambda x: x[1])[0] if allowed else lang
-
-
 class YtBlocked(RuntimeError):
     """YouTube требует подтвердить, что запрос не от бота: ждать или обновить cookies.
     need_cookies — cookies ещё не подключены (появятся — задачу можно повторить сразу)."""
@@ -226,92 +141,6 @@ class YtBlocked(RuntimeError):
 def err_text(e):
     """Текст ошибки без цветовых ANSI-кодов yt-dlp."""
     return re.sub(r"\x1b\[[0-9;]*m", "", str(e))
-
-
-def _decode_segments(engine, audio, kwargs, progress, label, should_stop=None):
-    """Запуск транскрипции и сбор сегментов с прогрессом. Старый faster-whisper без hotwords/
-    multilingual: параметр отбрасывается с предупреждением. should_stop() проверяется после каждого
-    сегмента: True — JobStopped (генератор бросается, модель свободна)."""
-    if should_stop and should_stop():
-        raise JobStopped()
-    while True:
-        try:
-            segments, info = engine.transcribe(audio, **kwargs)
-            break
-        except TypeError as e:
-            bad = [k for k in ("hotwords", "multilingual") if k in kwargs and k in str(e)]
-            if not bad:
-                raise
-            log.warning("faster-whisper does not support %s; upgrade it. Ignoring.", bad)
-            for k in bad:
-                kwargs.pop(k)
-    log.info("Start %s: %.0fs audio, lang=%s, mode=%s", label, info.duration, info.language,
-             f"batched x{kwargs['batch_size']}" if "batch_size" in kwargs else "sequential")
-    segs, last_logged = [], 0
-    for s in segments:
-        if should_stop and should_stop():
-            log.info("%s: stopped by user", label)
-            raise JobStopped()
-        segs.append(s)
-        if info.duration:
-            pct = min(99, int(s.end / info.duration * 100))
-            if progress:
-                progress(pct)
-            if pct >= last_logged + 10:
-                last_logged = pct - pct % 10
-                log.info("  %s: %d%%", label, pct)
-    return segs, info
-
-
-def _is_oom(e):
-    t = str(e).lower()
-    return "out of memory" in t or "cudaerrormemoryallocation" in t
-
-
-def transcribe_audio(audio, model_name, language=None, task="transcribe", prompt=None,
-                     vad_filter=True, temperature=None, progress=None, label="", hotwords=None,
-                     batched=False, should_stop=None):
-    """batched=True — пакетный режим faster-whisper (BatchedInferencePipeline): запись режется по
-    паузам (VAD) на куски до 30 с, на GPU идёт BATCH_SIZE кусков разом — в разы быстрее; куски
-    распознаются независимо (без текста предыдущего). Не хватило видеопамяти — обычный режим."""
-    if should_stop and should_stop():  # остановили, пока скачивался звук: модель не загружать
-        raise JobStopped()
-    slot = manager.acquire(model_name)
-    try:
-        with manager.infer_lock:
-            m = slot["model"]
-            lang = pick_language(m, audio, language)
-            kwargs = dict(language=lang, task=task, beam_size=config.BEAM_SIZE,
-                          vad_filter=vad_filter, initial_prompt=prompt or None)
-            if language == "multi":
-                kwargs["multilingual"] = True
-            if temperature is not None:
-                kwargs["temperature"] = temperature
-            if hotwords:
-                kwargs["hotwords"] = hotwords
-            t0 = time.time()
-            if batched:
-                if slot["batched"] is None:
-                    slot["batched"] = BatchedInferencePipeline(model=m)
-                # без VAD пакетный режим не режет запись; without_timestamps=False — иначе один сегмент
-                # на кусок до 30 с и крупные блоки в SRT/VTT
-                bkw = dict(kwargs, vad_filter=True, batch_size=config.BATCH_SIZE, without_timestamps=False)
-                try:
-                    segs, info = _decode_segments(slot["batched"], audio, bkw, progress, label,
-                                                  should_stop)
-                except Exception as e:
-                    if not _is_oom(e):
-                        raise
-                    log.warning("%s: not enough VRAM for batch_size=%d (%s), retrying sequentially",
-                                label, config.BATCH_SIZE, str(e)[:200])
-                    gc.collect()
-                    segs, info = _decode_segments(m, audio, kwargs, progress, label, should_stop)
-            else:
-                segs, info = _decode_segments(m, audio, kwargs, progress, label, should_stop)
-            log.info("Done %s in %.1fs", label, time.time() - t0)
-    finally:
-        manager.release(slot)
-    return segs, info
 
 
 # ---------------- SUMMARY: связка с задачами (сама логика — в пакете app.summary) ----------------
@@ -655,7 +484,7 @@ def job_worker(q=None):
                 delete_job_files(job)
             save_jobs()
             if unload:  # остановка = сразу освободить видеопамять: и Whisper, и текстовую модель
-                manager.unload()
+                models.manager.unload()
                 unload_llm_async()
             elif job.get("summary") and not _more_summary_jobs():
                 unload_llm_async()  # файл или пачка с саммари готовы — текстовая модель больше не нужна
@@ -962,7 +791,7 @@ def stop_all_jobs(authorization: str = Header(None)):
         ev = JOB_EVENTS.pop(j["id"], None)
         if ev:
             ev.set()
-    unloaded = [] if running else manager.unload()  # идущая выгрузит модель сама, когда остановится
+    unloaded = [] if running else models.manager.unload()  # идущая выгрузит модель сама, когда остановится
     if not running:
         unload_llm_async()
     log.info("Stop all: %d queued stopped, %d running stopping, unloaded %s",
@@ -1938,7 +1767,7 @@ def health():
     return {
         "status": "ok", "device": config.DEVICE, "compute_type": config.COMPUTE_TYPE, "batch_size": config.BATCH_SIZE,
         "default_model": config.DEFAULT_MODEL, "idle_timeout": config.IDLE_TIMEOUT, "languages": config.LANGUAGES,
-        "allowed_roots": config.ALLOWED_ROOTS or "any", "decoder": config.FFMPEG or "PyAV", "models": manager.status(),
+        "allowed_roots": config.ALLOWED_ROOTS or "any", "decoder": config.FFMPEG or "PyAV", "models": models.manager.status(),
         "youtube_cookies": has_cookies(),
         "jobs_queued": sum(j["status"] == "queued" for j in list(JOBS.values())), "storage": config.INBOX_DIR,
     }
@@ -1947,7 +1776,7 @@ def health():
 @app.post("/unload")
 def unload(model: str = None, authorization: str = Header(None)):
     check_auth(authorization)
-    return {"unloaded": manager.unload(name=model)}
+    return {"unloaded": models.manager.unload(name=model)}
 
 
 if __name__ == "__main__":

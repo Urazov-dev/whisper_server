@@ -10,6 +10,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+from app import models as models_mod
 
 import app.summary.llm as llm_mod
 import app.summary.summarize as summ
@@ -182,7 +183,7 @@ def test_local_job_progress_transcribe_half_then_summary_half(ws, llm_srv, monke
     scripted_transcribe(ws, monkeypatch, calls, steps=(0, 50, 100))
     monkeypatch.setattr(ws, "load_audio", lambda p: None)
     monkeypatch.setattr(config, "STATE_FILE", str(tmp_path / "st.json"))
-    monkeypatch.setattr(ws, "manager", FakeManager())
+    monkeypatch.setattr(models_mod, "manager", FakeManager())
     job = local_job(ws, tmp_path)
     ORIG_RUN_LOCAL(job)
     assert job["status"] == "done" and job["progress"] == 100
@@ -198,7 +199,7 @@ def test_local_job_without_summary_progress_is_untouched(ws, llm_srv, monkeypatc
     scripted_transcribe(ws, monkeypatch, calls, steps=(0, 50, 100))
     monkeypatch.setattr(ws, "load_audio", lambda p: None)
     monkeypatch.setattr(config, "STATE_FILE", str(tmp_path / "st.json"))
-    monkeypatch.setattr(ws, "manager", FakeManager())
+    monkeypatch.setattr(models_mod, "manager", FakeManager())
     job = local_job(ws, tmp_path, summary=False)
     ORIG_RUN_LOCAL(job)
     assert job.hist[:3] == [0, 50, 100]                        # без саммари — как раньше, полная шкала
@@ -216,7 +217,7 @@ def test_summary_only_rerun_after_stop_starts_at_50_local(ws, llm_srv, monkeypat
     calls = []
     scripted_transcribe(ws, monkeypatch, calls)
     monkeypatch.setattr(config, "STATE_FILE", str(tmp_path / "st.json"))
-    monkeypatch.setattr(ws, "manager", FakeManager())
+    monkeypatch.setattr(models_mod, "manager", FakeManager())
     job = local_job(ws, tmp_path, transcript_done={"outputs": [str(md)], "stem": "lec",
                                                    "info": {"language": "ru", "languages": {"ru": 1.0},
                                                             "duration": 4.0}})
@@ -325,7 +326,7 @@ def test_local_summary_language_follows_detected_not_page(ws, llm_srv, monkeypat
     calls = []
     monkeypatch.setattr(ws, "load_audio", lambda p: None)
     monkeypatch.setattr(config, "STATE_FILE", str(tmp_path / "st.json"))
-    monkeypatch.setattr(ws, "manager", FakeManager())
+    monkeypatch.setattr(models_mod, "manager", FakeManager())
     scripted_transcribe(ws, monkeypatch, calls, language="ru")
     job = local_job(ws, tmp_path, language="en", summary_lang="en")
     ORIG_RUN_LOCAL(job)
@@ -370,7 +371,7 @@ def test_local_summary_german_latin_transcript_asks_for_german(ws, llm_srv, monk
     scripted_transcribe(ws, monkeypatch, calls, segs=de, language="de")
     monkeypatch.setattr(ws, "load_audio", lambda p: None)
     monkeypatch.setattr(config, "STATE_FILE", str(tmp_path / "st.json"))
-    monkeypatch.setattr(ws, "manager", FakeManager())
+    monkeypatch.setattr(models_mod, "manager", FakeManager())
     job = local_job(ws, tmp_path, language="auto")
     ORIG_RUN_LOCAL(job)
     assert "(ISO code 'de')" in llm_srv.requests[-1][1]["messages"][0]["content"]
@@ -489,7 +490,7 @@ def test_rerun_done_local_retranscribes_no_crash_resume_shortcut(ws, real_runner
     """Готовая локальная задача: заново распознаёт файл (не берёт путь «сбой между записью и отметкой»,
     хотя файлы новее started). Пока идёт прогон, прежний .md на месте; после успеха заменён новым."""
     monkeypatch.setattr(config, "STATE_FILE", str(tmp_path / "st.json"))
-    monkeypatch.setattr(ws, "manager", FakeManager())
+    monkeypatch.setattr(models_mod, "manager", FakeManager())
     monkeypatch.setattr(ws, "unload_llm_async", lambda: None)
     monkeypatch.setattr(ws, "load_audio", lambda p: None)
     calls = []
@@ -637,7 +638,7 @@ def test_rerun_done_local_restart_mid_rerun_is_not_faked_done(ws, real_runners, 
     q = queue.Queue()
     monkeypatch.setattr(config, "STATE_FILE", str(tmp_path / "st.json"))
     monkeypatch.setattr(ws, "JOB_QUEUE", q)
-    monkeypatch.setattr(ws, "manager", FakeManager())
+    monkeypatch.setattr(models_mod, "manager", FakeManager())
     monkeypatch.setattr(ws, "unload_llm_async", lambda: None)
     monkeypatch.setattr(ws, "load_audio", lambda p: None)
     calls = []
@@ -702,7 +703,7 @@ def test_local_ukrainian_summary_asks_for_uk_and_records_it(ws, llm_srv, monkeyp
     scripted_transcribe(ws, monkeypatch, calls, segs=UK_SEGS, language="uk")
     monkeypatch.setattr(ws, "load_audio", lambda p: None)
     monkeypatch.setattr(config, "STATE_FILE", str(tmp_path / "st.json"))
-    monkeypatch.setattr(ws, "manager", FakeManager())
+    monkeypatch.setattr(models_mod, "manager", FakeManager())
     job = local_job(ws, tmp_path, language="auto", summary_lang="en")
     ORIG_RUN_LOCAL(job)
     assert job["status"] == "done", job.get("error")
@@ -758,7 +759,7 @@ def test_local_german_job_records_summary_lang_de(ws, llm_srv, monkeypatch, tmp_
     scripted_transcribe(ws, monkeypatch, calls, segs=DE_SEGS, language="de")
     monkeypatch.setattr(ws, "load_audio", lambda p: None)
     monkeypatch.setattr(config, "STATE_FILE", str(tmp_path / "st.json"))
-    monkeypatch.setattr(ws, "manager", FakeManager())
+    monkeypatch.setattr(models_mod, "manager", FakeManager())
     job = local_job(ws, tmp_path, language="auto", summary_lang="en")
     ORIG_RUN_LOCAL(job)
     assert job["summary_lang"] == "de"

@@ -17,6 +17,7 @@ from types import SimpleNamespace
 
 import numpy as np
 import pytest
+from app import models as models_mod, transcribe as transcribe_mod
 from fastapi import HTTPException
 
 import importlib
@@ -212,8 +213,8 @@ def tx(_ws_module, monkeypatch):
         pipes.append(p)
         return p
 
-    monkeypatch.setattr(ws, "manager", mgr)
-    monkeypatch.setattr(ws, "BatchedInferencePipeline", make_pipe)
+    monkeypatch.setattr(models_mod, "manager", mgr)
+    monkeypatch.setattr(transcribe_mod, "BatchedInferencePipeline", make_pipe)
     return SimpleNamespace(model=model, mgr=mgr, pipes=pipes, ws=ws)
 
 
@@ -249,7 +250,7 @@ def test_pipeline_created_once_and_cached_in_slot(tx):
 
 def test_oom_falls_back_to_sequential_with_original_kwargs(tx, monkeypatch):
     pipe_err = [RuntimeError("CUDA failed with error out of memory")]
-    monkeypatch.setattr(tx.ws, "BatchedInferencePipeline",
+    monkeypatch.setattr(transcribe_mod, "BatchedInferencePipeline",
                         lambda model: _with_errors(model, pipe_err, tx.pipes))
     segs, _ = tx.ws.transcribe_audio(AUDIO, "large-v3", language="ru", vad_filter=False, batched=True)
     assert len(tx.pipes[0].calls) == 1  # пакетная попытка была
@@ -275,7 +276,7 @@ def _with_errors(model, errs, pipes):
 ])
 def test_oom_message_variants_trigger_fallback(tx, monkeypatch, msg):
     errs = [RuntimeError(msg)]
-    monkeypatch.setattr(tx.ws, "BatchedInferencePipeline", lambda model: _with_errors(model, errs, tx.pipes))
+    monkeypatch.setattr(transcribe_mod, "BatchedInferencePipeline", lambda model: _with_errors(model, errs, tx.pipes))
     tx.ws.transcribe_audio(AUDIO, "large-v3", language="ru", batched=True)
     assert len(tx.model.calls) == 1
 
@@ -283,7 +284,7 @@ def test_oom_message_variants_trigger_fallback(tx, monkeypatch, msg):
 @pytest.mark.parametrize("exc", [RuntimeError("ffmpeg: invalid data"), ValueError("bad model"),
                                  OSError("disk full")])
 def test_non_oom_error_propagates_without_fallback(tx, monkeypatch, exc):
-    monkeypatch.setattr(tx.ws, "BatchedInferencePipeline", lambda model: _with_errors(model, [exc], tx.pipes))
+    monkeypatch.setattr(transcribe_mod, "BatchedInferencePipeline", lambda model: _with_errors(model, [exc], tx.pipes))
     with pytest.raises(type(exc)):
         tx.ws.transcribe_audio(AUDIO, "large-v3", language="ru", batched=True)
     assert tx.model.calls == []  # не замалчиваем и не пробуем второй раз
@@ -292,7 +293,7 @@ def test_non_oom_error_propagates_without_fallback(tx, monkeypatch, exc):
 
 def test_oom_raised_lazily_during_iteration_still_falls_back(tx, monkeypatch):
     """faster-whisper возвращает ленивый генератор: OOM может прийти уже при чтении сегментов."""
-    monkeypatch.setattr(tx.ws, "BatchedInferencePipeline",
+    monkeypatch.setattr(transcribe_mod, "BatchedInferencePipeline",
                         lambda model: _gen_pipe(model, tx.pipes))
     segs, _ = tx.ws.transcribe_audio(AUDIO, "large-v3", language="ru", batched=True)
     assert len(tx.model.calls) == 1
@@ -307,7 +308,7 @@ def _gen_pipe(model, pipes):
 
 
 def test_oom_on_both_paths_propagates(tx, monkeypatch):
-    monkeypatch.setattr(tx.ws, "BatchedInferencePipeline",
+    monkeypatch.setattr(transcribe_mod, "BatchedInferencePipeline",
                         lambda model: _with_errors(model, [RuntimeError("out of memory")], tx.pipes))
     tx.model._errors = [RuntimeError("out of memory again")]
     with pytest.raises(RuntimeError, match="again"):
@@ -325,7 +326,7 @@ def test_multi_language_and_hotwords_reach_pipeline(tx):
 
 def test_old_faster_whisper_typeerror_drops_hotwords_and_retries(tx, monkeypatch):
     err = [TypeError("transcribe() got an unexpected keyword argument 'hotwords'")]
-    monkeypatch.setattr(tx.ws, "BatchedInferencePipeline", lambda model: _with_errors(model, err, tx.pipes))
+    monkeypatch.setattr(transcribe_mod, "BatchedInferencePipeline", lambda model: _with_errors(model, err, tx.pipes))
     segs, _ = tx.ws.transcribe_audio(AUDIO, "large-v3", language="ru", hotwords="RAG", batched=True)
     assert len(segs) == 2
     assert "hotwords" in tx.pipes[0].calls[0] and "hotwords" not in tx.pipes[0].calls[1]
@@ -338,7 +339,7 @@ def test_unrelated_typeerror_is_not_swallowed(tx):
 
 
 def test_empty_result_is_returned_not_error(tx, monkeypatch):
-    monkeypatch.setattr(tx.ws, "BatchedInferencePipeline",
+    monkeypatch.setattr(transcribe_mod, "BatchedInferencePipeline",
                         lambda model: _empty_pipe(model, tx.pipes))
     segs, info = tx.ws.transcribe_audio(AUDIO, "large-v3", language="ru", batched=True)
     assert segs == [] and info.duration == 4.0
@@ -359,7 +360,7 @@ def _slot(model=None, batched=None, active=0):
 
 
 def test_unload_clears_model_and_batched_pipeline(_ws_module):
-    mm = _ws_module.ModelManager()
+    mm = models_mod.ModelManager()
     mm._slots["large-v3"] = _slot(model=object(), batched=object())
     assert mm.unload(name="large-v3") == ["large-v3"]
     assert mm._slots["large-v3"]["model"] is None
@@ -367,7 +368,7 @@ def test_unload_clears_model_and_batched_pipeline(_ws_module):
 
 
 def test_unload_skips_busy_slot_and_keeps_pipeline(_ws_module):
-    mm = _ws_module.ModelManager()
+    mm = models_mod.ModelManager()
     pipe = object()
     mm._slots["busy"] = _slot(model=object(), batched=pipe, active=1)
     assert mm.unload(name="busy") == []
@@ -1510,9 +1511,9 @@ def test_batched_keeps_segment_timestamps(_ws_module, monkeypatch):
             return iter([]), SimpleNamespace(duration=1.0, language="ru")
 
     slot = {"model": object(), "batched": None}
-    monkeypatch.setattr(ws.manager, "acquire", lambda name: slot)
-    monkeypatch.setattr(ws.manager, "release", lambda s: None)
-    monkeypatch.setattr(ws, "pick_language", lambda m, a, l: "ru")
-    monkeypatch.setattr(ws, "BatchedInferencePipeline", FakePipe)
+    monkeypatch.setattr(models_mod.manager, "acquire", lambda name: slot)
+    monkeypatch.setattr(models_mod.manager, "release", lambda s: None)
+    monkeypatch.setattr(transcribe_mod, "pick_language", lambda m, a, l: "ru")
+    monkeypatch.setattr(transcribe_mod, "BatchedInferencePipeline", FakePipe)
     ws.transcribe_audio(AUDIO, "large-v3", "ru", batched=True)
     assert calls[0]["without_timestamps"] is False and calls[0]["vad_filter"] is True
