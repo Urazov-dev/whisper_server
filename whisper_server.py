@@ -2795,8 +2795,9 @@ function liveOff(txt,tip){  // сервер недоступен или отка
 let pollSeq=0;
 const PER_PAGE=20, MAX_PAGES=10; let PAGE=1;
 function goPage(n){PAGE=n;poll()}
-function pageJobs(all){  // идущие задачи — первыми (начало большой пачки иначе уходит на дальние страницы)
- const run=j=>j.status=="running", list=all.filter(run).concat(all.filter(j=>!run(j))).slice(0,PER_PAGE*MAX_PAGES);
+function pageJobs(all){  // идущие, ожидающие (в порядке очереди), остальные; лимит страниц — только для остальных
+ const by=s=>all.filter(j=>j.status==s), act=by("running").concat(by("queued").sort((a,b)=>a.created<b.created?-1:a.created>b.created?1:0));
+ const list=act.concat(all.filter(j=>j.status!="running"&&j.status!="queued")).slice(0,Math.max(PER_PAGE*MAX_PAGES,act.length));
  const n=Math.max(1,Math.ceil(list.length/PER_PAGE)); PAGE=Math.min(Math.max(1,PAGE),n);
  let h=""; for(let i=1;n>1&&i<=n;i++)h+="<button type=button"+(i==PAGE?" class=cur":"")+" onclick='goPage("+i+")'>"+i+"</button>";
  $("pages").innerHTML=h;
@@ -2810,7 +2811,7 @@ async function poll(){
  if(r.ok){try{all=await r.json()}catch(e){if(seq==pollSeq)liveOff(t("badResp"),t("badRespTip"));return}}
  if(seq!=pollSeq)return;  // пришёл ответ на устаревший запрос — свежий уже отрисован или в пути
  try{
-  if(!r.ok){liveOff(r.status==401?t("noAccess"):t("errLow")+" "+r.status,t("srvReplied")+" "+r.status+(r.status==401?t("needKey"):""));$("jobs").innerHTML="<tr><td class=err>"+r.status+t("needKeyQ")+"</td></tr>";return}
+  if(!r.ok){$("pages").innerHTML="";liveOff(r.status==401?t("noAccess"):t("errLow")+" "+r.status,t("srvReplied")+" "+r.status+(r.status==401?t("needKey"):""));$("jobs").innerHTML="<tr><td class=err>"+r.status+t("needKeyQ")+"</td></tr>";return}
   live(all); const js=pageJobs(all); const k=$("key").value.trim(); const q=k?"&key="+encodeURIComponent(k):"";
   $("jobs").innerHTML=js.map(j=>{
    const name=j.kind=="url"?(j.title?esc(j.title)+(j.items_total>1?" <span class=muted>("+j.items_total+" "+t("files_n")+")</span>":""):"")+"<br><span class=muted>"+esc(dec(j.path))+"</span>"

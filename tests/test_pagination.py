@@ -50,3 +50,16 @@ def test_old_jobs_beyond_ten_pages_are_not_shown(ws):
 def test_running_job_is_first_even_from_far_page(ws):
     names, _ = show(ws, jobs(250, i240={"status": "running", "progress": 5, "stage": ""}))
     assert names == ["file240"] + expect(0, 19)
+
+
+def test_queue_after_running_in_start_order_then_finished(ws):
+    q = {"status": "queued", "progress": 0}
+    js = jobs(5, i0=dict(q, created="2026-12-06T12:00:00"), i1=dict(q, created="2026-12-06T11:00:00"),
+              i2=dict(q, created="2026-12-06T11:00:00"), i4={"status": "running", "progress": 5, "stage": ""})
+    assert show(ws, js)[0] == ["file004", "file001", "file002", "file000", "file003"]
+
+
+def test_long_queue_is_never_hidden(ws):
+    names, pages = show(ws, jobs(250, **{f"i{i}": {"status": "queued", "progress": 0} for i in range(250)}),
+                        "goPage(13)")
+    assert pages.count("<button") == 13 and names == expect(240, 250)
