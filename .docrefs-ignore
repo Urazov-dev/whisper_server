@@ -8,3 +8,6 @@ num_workers            # faster-whisper argument
 vad_parameters         # faster-whisper argument
 stop-llama.ps1         # llama-server helper script outside this repo
 whisper-summary-profile.md  # local file, in .gitignore
+# local files named in PROJECT_CONTEXT.md 12.6 (dev-workflow plugin and ytdl-server)
+code-reviewer.md       # old global agent, ~/.claude/agents
+ytdl-server-context.md # old ytdl-server context file, replaced by its PROJECT_CONTEXT.md
