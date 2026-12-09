@@ -27,8 +27,8 @@ LLM_URL = os.getenv("LLM_URL", "http://127.0.0.1:8080").rstrip("/")
 LLM_MODEL = os.getenv("LLM_MODEL", "qwen-text")
 # профили, которые можно остановить ради саммари, если они простаивают
 LLM_SWITCHABLE = [m.strip() for m in os.getenv("LLM_SWITCHABLE", "qwen-vision").split(",") if m.strip()]
-LLM_START_SCRIPT = os.getenv("LLM_START_SCRIPT", r"C:\llama\scripts\start-text-qwen4.ps1")
-LLM_STOP_SCRIPT = os.getenv("LLM_STOP_SCRIPT", r"C:\llama\scripts\stop-llama.ps1")
+LLM_START_SCRIPT = os.getenv("LLM_START_SCRIPT", r"C:\Projects\llama\scripts\start-text-qwen4.ps1")
+LLM_STOP_SCRIPT = os.getenv("LLM_STOP_SCRIPT", r"C:\Projects\llama\scripts\stop-llama.ps1")
 LLM_TIMEOUT = float(os.getenv("LLM_TIMEOUT", "600"))      # первый запрос после сна + длинный текст
 LLM_MAX_TOKENS = int(os.getenv("LLM_MAX_TOKENS", "4096"))  # длина ответа (саммари одной части)
 # пачка с саммари (вариант А): Whisper выгружен, модель целиком на GPU — быстрее ~×1,4, но 20,5 ГБ:
