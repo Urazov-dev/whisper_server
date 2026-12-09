@@ -21,6 +21,7 @@ from fastapi import HTTPException
 
 import importlib
 from datetime import datetime, timedelta
+from app import config
 
 # Оригиналы берутся при импорте модуля (до autouse-фикстуры conftest, которая подменяет воркер заглушкой).
 _WS = importlib.import_module("whisper_server")
@@ -137,9 +138,9 @@ def state(_ws_module, monkeypatch, tmp_path):
     ws = _ws_module
     path = tmp_path / "jobs_state.json"
     q = queue.Queue()
-    monkeypatch.setattr(ws, "STATE_FILE", str(path))
+    monkeypatch.setattr(config, "STATE_FILE", str(path))
     monkeypatch.setattr(ws, "JOB_QUEUE", q)
-    monkeypatch.setattr(ws, "INBOX_DIR", str(tmp_path / "inbox"))
+    monkeypatch.setattr(config, "INBOX_DIR", str(tmp_path / "inbox"))
     return SimpleNamespace(path=path, queue=q, inbox=tmp_path / "inbox", tmp=tmp_path)
 
 
@@ -224,8 +225,8 @@ def test_batched_uses_pipeline_with_forced_vad_and_batch_size(tx):
     assert len(tx.pipes) == 1 and tx.model.calls == []
     kw = tx.pipes[0].calls[0]
     assert kw["vad_filter"] is True  # без VAD пакетный режим не режет запись: форсируется
-    assert kw["batch_size"] == tx.ws.BATCH_SIZE >= 1
-    assert kw["language"] == "ru" and kw["beam_size"] == tx.ws.BEAM_SIZE
+    assert kw["batch_size"] == config.BATCH_SIZE >= 1
+    assert kw["language"] == "ru" and kw["beam_size"] == config.BEAM_SIZE
     assert [s.text for s in segs] == ["Привет", "мир"] and info.language == "ru"
 
 
@@ -508,7 +509,7 @@ def test_save_keeps_resume_state_and_unicode_paths(state, _ws_module):
 
 def test_save_disabled_when_state_file_empty(state, _ws_module, monkeypatch):
     ws = _ws_module
-    monkeypatch.setattr(ws, "STATE_FILE", "")
+    monkeypatch.setattr(config, "STATE_FILE", "")
     ws.JOBS["q1"] = job_dict("q1")
     ws.save_jobs()
     assert not state.path.exists()
@@ -639,7 +640,7 @@ def test_restore_max_resumes_boundary(state, _ws_module, prev, expected_status, 
 
 def test_restore_queued_job_over_limit_becomes_error(state, _ws_module, monkeypatch):
     ws = _ws_module
-    monkeypatch.setattr(ws, "MAX_RESUMES", 0)
+    monkeypatch.setattr(config, "MAX_RESUMES", 0)
     write_state(state.path, [job_dict("q9", status="queued", resumed=1)])
     ws.restore_jobs()
     assert ws.JOBS["q9"]["status"] == "error"
@@ -751,7 +752,7 @@ def test_delete_running_job_is_pending_and_saved_to_file(state, _ws_module):
 
 def test_prune_keeps_newest_finished_and_all_active(state, _ws_module, monkeypatch):
     ws = _ws_module
-    monkeypatch.setattr(ws, "MAX_JOBS_KEPT", 2)
+    monkeypatch.setattr(config, "MAX_JOBS_KEPT", 2)
     for i in range(4):
         ws.JOBS[f"d{i}"] = job_dict(f"d{i}", status="done", created=f"2026-11-30T10:0{i}:00")
     ws.JOBS["r"] = job_dict("r", status="running", created="2026-11-30T09:00:00")
@@ -961,7 +962,7 @@ def web(state, _ws_module, monkeypatch):
     monkeypatch.setattr(ws, "list_url_items", list_url_items)
     monkeypatch.setattr(ws, "item_audio", item_audio)
     monkeypatch.setattr(ws, "transcribe_audio", transcribe)
-    monkeypatch.setattr(ws, "URL_RETRY_DELAY", 30.0)
+    monkeypatch.setattr(config, "URL_RETRY_DELAY", 30.0)
     monkeypatch.setattr(ws, "time", TimeProxy(sleeps))
     monkeypatch.setattr(ws, "retry_pause", lambda job, d: sleeps.append(d))  # пауза целиком, без шагов
     w.sleeps = sleeps
@@ -1016,7 +1017,7 @@ def test_item_download_retried_once_then_succeeds(web, _ws_module, state):
 
 
 def test_download_retries_exhausted_becomes_item_error_in_zip(web, _ws_module, state):
-    retries = _ws_module.URL_RETRIES
+    retries = config.URL_RETRIES
     web.fail_download["Лекции/02 Модели.mp3"] = [ConnectionError("down")] * (retries + 5)
     job = live_url("d2")
     ORIG_RUN_URL(job)
@@ -1205,7 +1206,7 @@ def test_with_retries_does_not_retry_base_exceptions(_ws_module, monkeypatch):
 
 
 def test_with_retries_gives_up_after_limit(_ws_module, monkeypatch):
-    monkeypatch.setattr(_ws_module, "URL_RETRY_DELAY", 0.0)
+    monkeypatch.setattr(config, "URL_RETRY_DELAY", 0.0)
     calls = []
 
     def fn():
@@ -1214,7 +1215,7 @@ def test_with_retries_gives_up_after_limit(_ws_module, monkeypatch):
 
     with pytest.raises(ConnectionError):
         _ws_module.with_retries(fn, {"id": "x"}, "тест")
-    assert len(calls) == _ws_module.URL_RETRIES + 1
+    assert len(calls) == config.URL_RETRIES + 1
 
 
 def test_url_endpoint_rejects_empty_and_non_http(state, _ws_module):
@@ -1428,7 +1429,7 @@ def test_permanent_errors_are_not_network(_ws_module, err):
 def test_interrupts_reset_after_progress(web, _ws_module, state, monkeypatch):
     """MAX_RESUMES считает прерывания подряд: после каждого готового файла папки счётчик обнуляется."""
     ws = _ws_module
-    monkeypatch.setattr(ws, "MAX_RESUMES", 1)
+    monkeypatch.setattr(config, "MAX_RESUMES", 1)
     web.crash_on = ITEMS[1]["rel"]
     job = live_url("int1")
     with pytest.raises(Crash):
@@ -1448,7 +1449,7 @@ def test_interrupts_reset_after_progress(web, _ws_module, state, monkeypatch):
 
 def test_give_up_drops_internal_state(state, _ws_module):
     ws = _ws_module
-    write_state(state.path, [url_job_dict("g1", status="running", resumed=ws.MAX_RESUMES,
+    write_state(state.path, [url_job_dict("g1", status="running", resumed=config.MAX_RESUMES,
                                           resume={"done": ["x"]}, planned_outputs=["a"])])
     ws.restore_jobs()
     j = ws.JOBS["g1"]

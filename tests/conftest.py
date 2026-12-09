@@ -11,6 +11,7 @@ import time
 from pathlib import Path
 
 import pytest
+from app import config
 
 REPO = Path(__file__).resolve().parent.parent
 if str(REPO) not in sys.path:
@@ -56,7 +57,7 @@ def clean_jobs(ws, monkeypatch):
     before = set(threading.enumerate())
     monkeypatch.setattr(ws, "run_local_job", _noop_job)
     monkeypatch.setattr(ws, "run_url_job", _noop_job)
-    monkeypatch.setattr(ws, "API_KEY", "")
+    monkeypatch.setattr(config, "API_KEY", "")
     # llm_mod — модуль, который реально хранит экземпляр llm (в whisper_server его нет); импорт после env выше
     llm_mod = importlib.import_module("app.summary.llm")
     monkeypatch.setattr(llm_mod.llm, "_script", _no_powershell)  # страховка: без своего фейка не запускать ps1

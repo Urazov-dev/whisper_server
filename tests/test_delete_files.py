@@ -10,6 +10,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+from app import config
 
 
 # ---------------------------------------------------------------- помощники
@@ -47,7 +48,7 @@ def inbox(ws, tmp_path, monkeypatch):
     """INBOX_DIR — отдельная папка внутри tmp_path (модуль читает INBOX_DIR при каждом вызове)."""
     box = tmp_path / "inbox"
     box.mkdir()
-    monkeypatch.setattr(ws, "INBOX_DIR", str(box))
+    monkeypatch.setattr(config, "INBOX_DIR", str(box))
     return box
 
 
@@ -357,7 +358,7 @@ def test_delete_unknown_job_with_files_is_404(ws, inbox):
 
 def test_delete_with_files_requires_api_key_before_touching_disk(ws, inbox, gate, wait_for, tmp_path,
                                                                   monkeypatch):
-    monkeypatch.setattr(ws, "API_KEY", "secret")
+    monkeypatch.setattr(config, "API_KEY", "secret")
     out = tmp_path / "keep.md"
     out.write_text("x", encoding="utf-8")
     job, _ = enqueue(ws, inbox / "auth.mp3", tmp_path)
