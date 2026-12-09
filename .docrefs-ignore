@@ -1,0 +1,10 @@
+# Names check_doc_refs.py must not look for in this repo: examples and external tools/libraries.
+2026_11_22_15_44_13.md # example names used in MANUAL
+talk_20261128-203015.md
+file.md
+metadata_errors        # PyAV argument (faster-whisper bug)
+GoogleDriveFolderIE    # yt-dlp extractor
+num_workers            # faster-whisper argument
+vad_parameters         # faster-whisper argument
+stop-llama.ps1         # llama-server helper script outside this repo
+whisper-summary-profile.md  # local file, in .gitignore

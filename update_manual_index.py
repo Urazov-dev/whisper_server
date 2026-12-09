@@ -1,7 +1,8 @@
 """
-Пересобирает индекс в начале MANUAL.md (или другого .md, путь аргументом): для каждого раздела "## ..." — диапазон строк
-и краткое описание (первая строка раздела, начинающаяся с "> ").
-Запуск: python update_manual_index.py [путь_к_MANUAL.md]
+Rebuilds the index at the top of MANUAL.md (or another .md given as an argument): for every "## ..." section,
+its line range and a short summary (the section's first line that starts with "> ").
+An existing index block (any language) between the INDEX markers is replaced.
+Run: python update_manual_index.py [path_to_MANUAL.md]
 """
 import sys
 from pathlib import Path
@@ -9,20 +10,20 @@ from pathlib import Path
 START, END = "<!-- INDEX:START -->", "<!-- INDEX:END -->"
 HEADER = [
     START,
-    "## Индекс",
+    "## Index",
     "",
-    "Для нейросетей и людей: не читай весь файл. Найди раздел в таблице и прочитай только",
-    "его строки (например `Read {name} offset=<начало> limit=<кол-во>`",
-    "или `Get-Content {name} | Select-Object -Skip <начало-1> -First <кол-во>`).",
-    "Индекс пересобирается командой `python update_manual_index.py {name}` после правок.",
+    "For AI agents and people: do not read the whole file. Find the section in the table and read only",
+    "its lines (e.g. `Read {name} offset=<start> limit=<count>`",
+    "or `Get-Content {name} | Select-Object -Skip <start-1> -First <count>`).",
+    "Rebuild the index with `python update_manual_index.py {name}` after edits.",
     "",
-    "| Строки | Раздел | О чём |",
+    "| Lines | Section | About |",
     "|---|---|---|",
 ]
 
 
 def sections(lines):
-    """[(title, start_idx, summary)] для заголовков '## ' вне блока индекса и вне ```-блоков."""
+    """[(title, start_idx, summary)] for '## ' headings outside the index block and ``` fences."""
     res, in_index, in_code = [], False, False
     for i, line in enumerate(lines):
         s = line.strip()
@@ -42,20 +43,24 @@ def sections(lines):
             if nxt.startswith("> "):
                 summary = nxt[2:].strip()
                 break
-        res.append((line[3:].strip(), i, summary))
+        res.append((line[3:].strip(), i, summary))  # title stripped: trailing spaces are not part of it
     return res
 
 
 def build(path):
     lines = Path(path).read_text(encoding="utf-8").splitlines()
-    if START in lines:
+    if START in lines or END in lines:
+        if lines.count(START) != 1 or lines.count(END) != 1 or lines.index(END) < lines.index(START):
+            raise ValueError(f"{path}: expected one {START} followed by one {END}; file left unchanged")
         a, b = lines.index(START), lines.index(END)
         lines = lines[:a] + lines[b + 1:]
         insert_at = a
     else:
-        insert_at = 1  # после заголовка "# ..."
-        lines.insert(1, "")
-        insert_at = 2
+        if lines and lines[0].startswith("# "):  # after the "# ..." title
+            lines.insert(1, "")
+            insert_at = 2
+        else:
+            insert_at = 0
 
     secs = sections(lines)
     block_len = len(HEADER) + len(secs) + 1  # + END
@@ -63,19 +68,21 @@ def build(path):
     total = len(lines) + block_len
     rows = []
     for n, (title, start, summary) in enumerate(secs):
-        s = start + shift + 1  # 1-based
-        e = (secs[n + 1][1] + shift) if n + 1 < len(secs) else total
-        rows.append(f"| {s}–{e} | {title} | {summary} |")
+        s = start + (shift if start >= insert_at else 0) + 1  # 1-based; sections above the block do not move
+        nxt = secs[n + 1][1] if n + 1 < len(secs) else None
+        e = (nxt + (shift if nxt >= insert_at else 0)) if nxt is not None else total
+        cell = lambda t: t.replace("|", "\\|")  # a '|' would add a table column
+        rows.append(f"| {s}–{e} | {cell(title)} | {cell(summary)} |")
     name = Path(path).name
     block = [h.format(name=name) for h in HEADER] + rows + [END]
     out = lines[:insert_at] + block + lines[insert_at:]
     Path(path).write_text("\n".join(out) + "\n", encoding="utf-8")
 
-    # самопроверка: заголовки действительно на указанных строках
+    # self-check: the headings really are on the listed lines
     check = Path(path).read_text(encoding="utf-8").splitlines()
     for row, (title, _, _) in zip(rows, secs):
         start = int(row.split("|")[1].split("–")[0])
-        assert check[start - 1] == f"## {title}", (row, check[start - 1])
+        assert check[start - 1].rstrip() == f"## {title}", (row, check[start - 1])
     print(f"Index updated: {len(secs)} sections, {len(check)} lines")
 
 
