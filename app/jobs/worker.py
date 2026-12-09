@@ -72,10 +72,13 @@ def job_worker(q=None):
             job["status"] = "running"
             job.pop("stop_requested", None)
         store.save_jobs()
-        stopped = False
+        stopped = deferred = False
         try:
             (runners.run_url_job if job.get("kind") == "url" else runners.run_local_job)(job)
-            drop_replaced(job)
+            # пачка: расшифровка готова, саммари — после распознавания остальных файлов (в конец очереди)
+            deferred = job["status"] == "queued" and bool(job.get("summary_deferred"))
+            if not deferred:
+                drop_replaced(job)
         except JobStopped:
             stopped = True
             with JOBS_LOCK:
@@ -123,9 +126,12 @@ def job_worker(q=None):
                 unload_llm_async()
             elif job.get("summary") and not _more_summary_jobs():
                 unload_llm_async()  # файл или пачка с саммари готовы — текстовая модель больше не нужна
-            ev = JOB_EVENTS.pop(job_id, None)
-            if ev:
-                ev.set()
+            if deferred and pdel is None:
+                store.JOB_QUEUE.put(job_id)  # ждущий результата (wait) получит его после саммари
+            else:
+                ev = JOB_EVENTS.pop(job_id, None)
+                if ev:
+                    ev.set()
 
 
 def release_blocked(pred):
@@ -154,8 +160,7 @@ def retry_loop():
 
 
 def _more_summary_jobs():
-    with JOBS_LOCK:
-        return any(j.get("summary") and j["status"] == "queued" and not j.get("retry_at") for j in JOBS.values())
+    return store.summary_jobs_queued()
 
 
 def find_hint(start_dir, stop_dir, filename):
@@ -312,7 +317,8 @@ def rerun(job_id):
                                    "written": list(job.get("written_files") or []),
                                    "dir": job.get("output_dir") if job.get("kind") == "url"
                                    and (job.get("items_total") or 0) > 1 else None}
-            for k in ("transcript_done", "resume", "summary_outputs", "planned_outputs", "resumed"):
+            for k in ("transcript_done", "resume", "summary_outputs", "planned_outputs", "resumed",
+                      "summary_deferred"):
                 job.pop(k, None)
             job.update(outputs=[], errors=[], items_done=0, progress=0)
             job["started"] = None  # новый прогон: прежний started не считается его началом (иначе сбой

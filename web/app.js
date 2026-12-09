@@ -129,7 +129,7 @@ const I18N={
 // этапы задачи приходят с сервера по-русски — для английской страницы переводим начало строки
 const STAGES=[["получаю список файлов по ссылке","getting the file list"],["скачиваю звук:","downloading audio:"],["скачиваю звук недавнего стрима (медленно):","downloading a recent stream (slow):"],
  ["распознаю:","transcribing:"],["делаю саммари:","summarizing:"],["упаковываю zip","packing zip"],["останавливаю…","stopping…"],
- ["ждёт продолжения после перезапуска","waiting to resume after restart"],["нет связи? повтор","no connection? retry"],["через","in"],
+ ["ждёт продолжения после перезапуска","waiting to resume after restart"],["расшифровка готова, саммари — после остальных файлов","transcript ready, summary after the other files"],["готовлю саммари пачки","preparing batch summaries"],["нет связи? повтор","no connection? retry"],["через","in"],
  ["YouTube блокирует запросы, cookies не подключены — повтор в","YouTube is blocking requests, no cookies set up — retry at"],
  ["YouTube блокирует запросы, cookies не помогли: войдите в YouTube заново — повтор в","YouTube is blocking requests even with cookies: sign in to YouTube again — retry at"],
  ["YouTube блокирует запросы, cookies не подключены","YouTube is blocking requests, no cookies set up"],
@@ -194,7 +194,7 @@ async function poll(){
    const serr=j.summary_error?"<br><span class=err>"+t("sumErr")+esc(j.summary_error)+"</span>":"";
    let st=j.status=="done"?"<span class=ok>"+t("done")+"</span>"+errs+serr:j.status=="error"?"<span class=err>"+t("error")+": "+esc(tStage(j.error))+"</span>":
      j.status=="stopped"?"<span class=muted>"+t("stoppedAt")+(j.progress||0)+"%"+part+"</span>":
-     (j.status=="running"?t("running")+j.progress+"%"+(j.stage?"<br><span class=muted>"+esc(tStage(j.stage))+"</span>":""):t("queued")+(j.retry_at?"<br><span class=muted>"+esc(tStage(j.stage))+"</span>":""))+"<div class=bar><i style='width:"+j.progress+"%'></i></div>";
+     (j.status=="running"?t("running")+j.progress+"%"+(j.stage?"<br><span class=muted>"+esc(tStage(j.stage))+"</span>":""):t("queued")+((j.retry_at||j.summary_deferred)&&j.stage?"<br><span class=muted>"+esc(tStage(j.stage))+"</span>":""))+"<div class=bar><i style='width:"+j.progress+"%'></i></div>";
    const sm=j.summary_outputs||[], ext=o=>o.split(".").pop();
    const links=j.status=="done"?j.outputs.filter(o=>!sm.includes(o)).map(o=>"<a href='/v1/jobs/"+j.id+"/result?fmt="+ext(o)+q+"'>"+ext(o)+"</a>").join("")
      +sm.map(o=>"<a href='/v1/jobs/"+j.id+"/result?summary=1&fmt="+ext(o)+q+"'>"+t("summaryLink")+"."+ext(o)+"</a>").join(""):"";

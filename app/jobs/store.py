@@ -125,8 +125,9 @@ def restore_jobs():
                     j["status"] = "queued"
                     resume.append(j)
             JOBS[j["id"]] = j
-    # первыми — те, что шли (они раньше всех в очереди), дальше по времени постановки
-    resume.sort(key=lambda j: (j.get("started") is None, j.get("created") or ""))
+    # первыми — те, что шли (они раньше всех в очереди), дальше по времени постановки;
+    # отложенные саммари пачки — после всех распознаваний (Whisper и модель целиком на GPU не помещаются вместе)
+    resume.sort(key=lambda j: (bool(j.get("summary_deferred")), j.get("started") is None, j.get("created") or ""))
     for j in resume:
         JOB_QUEUE.put(j["id"])
     save_jobs()
@@ -135,6 +136,13 @@ def restore_jobs():
     if saved:
         log.info("Restored %d job(s) from %s, %d resumed", len(saved), config.STATE_FILE, len(resume))
     return len(resume)
+
+
+def summary_jobs_queued(exclude=None):
+    """В очереди есть задачи с саммари (кроме exclude), не ждущие снятия блокировки YouTube."""
+    with JOBS_LOCK:
+        return any(j.get("summary") and j["status"] == "queued" and not j.get("retry_at")
+                   and j["id"] != exclude for j in JOBS.values())
 
 
 def prune_jobs():
