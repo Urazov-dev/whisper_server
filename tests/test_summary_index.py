@@ -560,19 +560,19 @@ class _FakeLLM:
 def test_parts_then_merge_produce_one_consistent_index(out_dir, monkeypatch):
     monkeypatch.setattr(ws, "SUMMARY_CHUNK_CHARS", 4000)
     md = ("\n\n".join(f"Абзац {i} " + "слово " * 120 for i in range(12)))
-    part1 = sec(("Overview", "p1"), ("Тезисы", "p1 тезис [00:01:00]"))
-    part2 = sec(("Overview", "p2"), ("Тезисы", "p2 тезис [00:20:00]"))
-    part3 = sec(("Overview", "p3"), ("Выводы", "p3 вывод"))
-    merged = sec(("Overview", "итог"), ("Тезисы", "все тезисы"), ("Выводы", "все выводы"))
+    part1 = sec(("Начало", "p1 тезис [00:01:00]"))
+    part2 = sec(("Середина", "p2 тезис [00:20:00]"))
+    part3 = sec(("Конец", "p3 тезис [00:40:00]"))
+    merged = sec(("Overview", "итог"), ("Выводы", "все выводы"))
     fake = _FakeLLM([part1, part2, part3, merged])
     monkeypatch.setattr(ws, "llm", fake)
     result = ws.summarize_md(md, "ru")
-    assert result == merged
     assert len(fake.calls) == 4  # три части и склейка
     paths = ws.write_summary(result, out_dir, "parts", ["md"], "ru", "лекция.mp3")
     text = open(paths[0], encoding="utf-8").read()
-    rows = check_index(text, expect_rows=3)
-    assert [r["h"] for r in rows] == ["Overview", "Тезисы", "Выводы"]
+    rows = check_index(text, expect_rows=5)
+    assert [r["h"] for r in rows] == ["Overview", "Начало", "Середина", "Конец", "Выводы"]
+    assert all(f"p{k} тезис" in text for k in (1, 2, 3))
 
 
 def test_parts_with_concatenated_duplicates_are_numbered(out_dir):

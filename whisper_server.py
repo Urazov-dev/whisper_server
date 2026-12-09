@@ -566,6 +566,14 @@ SUMMARY_CHUNK_CHARS = int(os.getenv("SUMMARY_CHUNK_CHARS", "60000"))  # длин
 SUMMARY_LANGS = ("en", "ru")
 
 
+class LLMTruncated(RuntimeError):
+    """Ответ модели оборван (лимит длины или контекста); text — то, что успело прийти."""
+
+    def __init__(self, text):
+        super().__init__("ответ модели оборван по лимиту длины")
+        self.text = text
+
+
 class TextLLM:
     """Клиент llama-server: поднять профиль qwen-text, спросить (потоком, с проверкой остановки),
     выгрузить — только если модель сейчас никто не использует (ни мы, ни другие клиенты)."""
@@ -652,13 +660,13 @@ class TextLLM:
                 self.active -= 1
 
     def chat(self, messages, should_stop=None, progress=None):
-        """Ответ модели целиком. Поток читается по кусочкам: остановка задачи обрывает соединение,
+        """Ответ модели целиком (оборван по лимиту — LLMTruncated). Поток читается по кусочкам: остановка задачи обрывает соединение,
         и llama-server прекращает генерацию."""
         body = json.dumps({"model": LLM_MODEL, "temperature": 0.3, "max_tokens": LLM_MAX_TOKENS,
                            "stream": True, "messages": messages}).encode("utf-8")
         req = urllib.request.Request(LLM_URL + "/v1/chat/completions", data=body,
                                      headers={"Content-Type": "application/json"})
-        parts = []
+        parts, finish = [], None
         with self._lock:
             self.active += 1
         try:
@@ -685,13 +693,17 @@ class TextLLM:
                         ch = obj["choices"][0]
                     except (KeyError, IndexError, TypeError):
                         continue
+                    finish = ch.get("finish_reason") or finish
                     parts.append((ch.get("delta") or {}).get("content") or "")
                     if progress and len(parts) % 20 == 0:  # кусок потока ~ токен; длина ответа заранее неизвестна
                         progress(min(0.95, len(parts) / SUMMARY_EXPECTED_TOKENS))
         finally:
             with self._lock:
                 self.active -= 1
-        return "".join(parts).strip()
+        text = "".join(parts).strip()
+        if finish == "length":
+            raise LLMTruncated(text)
+        return text
 
     def unload_if_idle(self):
         """Выгрузить qwen-text (stop-llama.ps1), если он запущен и его никто не использует.
@@ -734,11 +746,16 @@ SUMMARY_PROMPTS = {
                 "Right under every ## heading put one line starting with \"> \": what exactly this section "
                 "says, at most 15 words, so that the reader can decide whether to read it.\n"
                 "Reply with the summary only.",
-        "part": "This is part {i} of {n} of one transcript. Summarise only this part, same structure.",
-        "merge": "Below are summaries of consecutive parts of one transcript. Merge them into one complete "
-                 "summary: one ## Overview, then 3–10 thematic ## sections (join sections on the same topic) with all points and timecodes in order "
-                 "(drop only exact duplicates), all terms, all conclusions. Right under every ## heading keep one "
-                 "line starting with \"> \": what the section says, at most 15 words. Reply with the summary only.",
+        "part": "This is part {i} of {n} of one transcript. Summarise only this part, the whole of it up to its "
+                "last timecode. Instead of the structure above write only 1–5 thematic ## sections: no Overview, no Terms, no Conclusions "
+                "(they are written later for the whole recording).",
+        "merge": "Below are the thematic sections of a summary of one recording; they are already in the final "
+                 "document, do not repeat them. Write only the missing sections:\n"
+                 "## Overview — first; 2–4 sentences: what the whole recording is about, who speaks, the purpose.\n"
+                 "## Terms and definitions — if any.\n"
+                 "## Conclusions and action items — if any.\n"
+                 "Be brief. Right under every ## heading put one line starting with \"> \": what the section "
+                 "says, at most 15 words. Reply with these sections only.",
         "index": ("Index", "Section", "Lines", "About", "Obsidian",
                   "Read the index first, then only the lines you need."),
         "title": "Summary",
@@ -757,11 +774,16 @@ SUMMARY_PROMPTS = {
                 "Сразу под каждым заголовком ## — одна строка, начинающаяся с «> »: что именно в этом разделе, "
                 "не больше 15 слов, чтобы читатель решил, нужен ли он ему.\n"
                 "Ответь только конспектом.",
-        "part": "Это часть {i} из {n} одной расшифровки. Сделай конспект только этой части, та же структура.",
-        "merge": "Ниже конспекты последовательных частей одной расшифровки. Объедини их в один полный конспект"
-                 ": одно «## О чём», затем 3–10 тематических разделов ## (разделы об одном объедини) со всеми тезисами и таймкодами по порядку "
-                 "(убери только точные повторы), все термины, все выводы. Сразу под каждым заголовком ## — одна "
-                 "строка с «> »: что в разделе, не больше 15 слов. Ответь только конспектом.",
+        "part": "Это часть {i} из {n} одной расшифровки. Сделай конспект только этой части, всей, до последнего "
+                "таймкода. Вместо структуры выше напиши только 1–5 тематических разделов ##: без «О чём», терминов и выводов "
+                "(они пишутся потом для всей записи).",
+        "merge": "Ниже тематические разделы конспекта одной записи; они уже в готовом документе, не повторяй их. "
+                 "Напиши только недостающие разделы:\n"
+                 "## О чём — первым; 2–4 предложения: тема всей записи, кто говорит, цель.\n"
+                 "## Термины и определения — если есть.\n"
+                 "## Выводы и задачи — если есть.\n"
+                 "Пиши кратко. Сразу под каждым заголовком ## — одна строка с «> »: что в разделе, не больше "
+                 "15 слов. Ответь только этими разделами.",
         "index": ("Индекс", "Раздел", "Строки", "О чём", "Obsidian",
                   "Сначала прочитай индекс, затем только нужные строки."),
         "title": "Саммари",
@@ -805,7 +827,8 @@ SUMMARY_EXPECTED_TOKENS = 2000  # типичная длина ответа — �
 
 
 def summarize_md(md_text, lang="en", should_stop=None, progress=None):
-    """Тезисное саммари расшифровки (.md). Длинную — частями, затем склейка вторым запросом."""
+    """Тезисное саммари расшифровки (.md). Длинную — частями: их разделы склеивает код,
+    общие разделы (о чём, термины, выводы) — последним запросом."""
     with llm.using():  # выгрузка не погасит модель между запуском и запросом
         return _summarize(md_text, lang, should_stop, progress)
 
@@ -821,17 +844,81 @@ def _summarize(md_text, lang, should_stop, progress=None):
     sys_msg = {"role": "system", "content": _summary_system(lang)}
     calls = 1 if len(chunks) <= 1 else len(chunks) + 1  # части + склейка, доля прогресса поровну
 
+    best = 0.0
+
+    def report(v):  # повтор оборванной части не отматывает прогресс назад
+        nonlocal best
+        best = max(best, v)
+        progress(best)
+
     def step(k):
-        return (lambda f: progress((k + f) / calls)) if progress else None
+        return (lambda f: report((k + f) / calls)) if progress else None
     if len(chunks) <= 1:
-        return llm.chat([sys_msg, {"role": "user", "content": P["task"] + "\n\n" + md_text}], should_stop,
-                        progress=step(0))
-    partial = [llm.chat([sys_msg, {"role": "user", "content": P["task"] + "\n"
-                         + P["part"].format(i=i + 1, n=len(chunks)) + "\n\n" + c}], should_stop,
-                        progress=step(i))
-               for i, c in enumerate(chunks)]
-    return llm.chat([sys_msg, {"role": "user", "content": P["merge"] + "\n\n" + "\n\n---\n\n".join(partial)}],
-                    should_stop, progress=step(len(chunks)))
+        try:
+            return llm.chat([sys_msg, {"role": "user", "content": P["task"] + "\n\n" + md_text}], should_stop,
+                            progress=step(0))
+        except LLMTruncated as e:  # ответ не поместился: тем же путём, что длинная запись
+            chunks = _halves(md_text)
+            if not chunks:
+                return _whole_lines(e.text)
+            log.info("summary: answer truncated, splitting the transcript")
+            calls = len(chunks) + 1
+
+    def part(i, text, depth=0):
+        try:
+            return [_sections(llm.chat([sys_msg, {"role": "user", "content": P["task"] + "\n"
+                                        + P["part"].format(i=i + 1, n=len(chunks)) + "\n\n" + text}],
+                                       should_stop, progress=step(i)))]
+        except LLMTruncated as e:
+            halves = _halves(text) if depth < SUMMARY_MAX_SPLITS else []
+            if not halves:
+                log.warning("summary: part %d/%d is truncated", i + 1, len(chunks))
+                return [_sections(_whole_lines(e.text))]
+            log.info("summary: part %d/%d truncated, splitting it", i + 1, len(chunks))
+            return [x for h in halves for x in part(i, h, depth + 1)]
+
+    body = "\n\n".join(x for i, c in enumerate(chunks) for x in part(i, c) if x)
+    if not body:
+        return ""  # job_summary сообщит об ошибке
+    src = body
+    if len(src) > limit:  # очень длинная запись: для общих разделов хватит заголовков и строк «> »
+        src = "\n".join(x for x in body.split("\n") if x.startswith(("## ", ">")))[:limit]
+    try:
+        common = llm.chat([sys_msg, {"role": "user", "content": P["merge"] + "\n\n" + src}], should_stop,
+                          progress=step(len(chunks)))
+    except LLMTruncated as e:
+        log.warning("summary: overview is truncated")
+        common = _whole_lines(e.text)
+    heads = re.split(r"(?m)^(?=##\s)", _sections(common))  # ["", «О чём», «Термины», «Выводы»]
+    heads = [h.strip() for h in heads if h.strip()]
+    return "\n\n".join(heads[:1] + [body] + heads[1:])
+
+
+SUMMARY_MAX_SPLITS = 3  # сколько раз делить пополам часть, ответ на которую оборван
+
+
+def _halves(text):
+    """Текст двумя половинами по границе абзаца, ближайшей к середине; короткий или из одного абзаца — []."""
+    paras = text.strip().split("\n\n")
+    if len(text) < 4000 or len(paras) < 2:
+        return []
+    pos, cuts = 0, []
+    for k, x in enumerate(paras[:-1], 1):
+        pos += len(x) + 2
+        cuts.append((abs(pos - len(text) / 2), k))
+    k = min(cuts)[1]
+    return ["\n\n".join(paras[:k]), "\n\n".join(paras[k:])]
+
+
+def _whole_lines(text):
+    """Оборванный ответ без последней, недописанной строки."""
+    return text.rpartition("\n")[0].rstrip() or text
+
+
+def _sections(text):
+    """Ответ с первого раздела ## (без общего заголовка # перед ним) и без линий --- по краям."""
+    m = re.search(r"(?m)^##\s", text)
+    return re.sub(r"(?:\s*^-{3,}\s*)+\Z", "", text[m.start():] if m else text, flags=re.M).strip()
 
 
 def _keep(h, extra):

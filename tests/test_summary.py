@@ -673,13 +673,13 @@ def test_summarize_multi_part_map_then_merge(ws, llm_srv, monkeypatch):
     llm_srv.n_ctx = None  # лимит — SUMMARY_CHUNK_CHARS как есть
     md = "\n\n".join(f"абзац {i:02d} " + "ж" * 81 for i in range(5))  # 90 символов каждый
     out = ws.summarize_md(md, "en")
-    assert out == "Тезисы готовы"
+    assert out.count("Тезисы готовы") == 4         # общие разделы + три части, ничего не потеряно
     reqs = [b["messages"][1]["content"] for _, b in llm_srv.requests]
     assert len(reqs) == 4                          # 3 части по 2+2+1 абзацу и склейка
     assert "This is part 1 of 3" in reqs[0] and "This is part 3 of 3" in reqs[2]
     merge = reqs[3]
     assert merge.startswith(ws.SUMMARY_PROMPTS["en"]["merge"])
-    assert merge.count("\n\n---\n\n") == 2         # три частичных ответа через разделитель
+    assert merge.count("Тезисы готовы") == 3
 
 
 def test_summarize_limit_from_n_ctx(ws, llm_srv, monkeypatch):
