@@ -1,9 +1,9 @@
 """Исключения, общие для сервера и пакета app.
 
-JobStopped: пользователь остановил задачу (не ошибка); его бросают и код whisper_server.py, и клиент
-LLM (app.summary.llm), а ловит whisper_server.py. YtBlocked: YouTube просит подтвердить, что это не бот.
+JobStopped: пользователь остановил задачу (не ошибка); его бросают и код app/jobs, и клиент
+LLM (app.summary.llm), а ловит app/jobs/worker.py. YtBlocked: YouTube просит подтвердить, что это не бот.
 err_text: текст ошибки без ANSI-кодов yt-dlp. Зависимостей нет (только re).
-Легко сломать: JobStopped и YtBlocked должны оставаться ОДНИМИ объектами: whisper_server.py импортирует их
+Легко сломать: JobStopped и YtBlocked должны оставаться ОДНИМИ объектами: app/jobs и whisper_server.py импортируют их
 отсюда, а не определяет заново, иначе except JobStopped перестанет ловить остановку из LLM.
 """
 import re

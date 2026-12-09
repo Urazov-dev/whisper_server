@@ -23,10 +23,13 @@ from app import models as models_mod, transcribe as transcribe_mod
 
 import importlib
 from app import config
+from app import audio as audio_mod
+from app.jobs import runners
+from app.jobs import store
 
 _WS = importlib.import_module("whisper_server")
-ORIG_RUN_LOCAL = _WS.run_local_job
-ORIG_RUN_URL = _WS.run_url_job
+ORIG_RUN_LOCAL = runners.run_local_job
+ORIG_RUN_URL = runners.run_url_job
 
 AUDIO = np.zeros(16000, dtype=np.float32)
 
@@ -40,8 +43,8 @@ def _ws_module():
 def _real_runners(_ws_module, monkeypatch):
     """conftest подменяет run_*_job заглушкой; здесь возвращаем настоящие (тесты сами подменяют
     transcribe/загрузку, где нужно)."""
-    monkeypatch.setattr(_ws_module, "run_local_job", ORIG_RUN_LOCAL)
-    monkeypatch.setattr(_ws_module, "run_url_job", ORIG_RUN_URL)
+    monkeypatch.setattr(runners, "run_local_job", ORIG_RUN_LOCAL)
+    monkeypatch.setattr(runners, "run_url_job", ORIG_RUN_URL)
 
 
 # ---------------------------------------------------------------- хелперы
@@ -187,7 +190,7 @@ def state(_ws_module, monkeypatch, tmp_path):
     path = tmp_path / "jobs_state.json"
     q = queue.Queue()
     monkeypatch.setattr(config, "STATE_FILE", str(path))
-    monkeypatch.setattr(ws, "JOB_QUEUE", q)
+    monkeypatch.setattr(store, "JOB_QUEUE", q)
     monkeypatch.setattr(config, "INBOX_DIR", str(tmp_path / "inbox"))
     return SimpleNamespace(path=path, queue=q, inbox=tmp_path / "inbox", tmp=tmp_path)
 
@@ -197,7 +200,7 @@ def worker(_ws_module, monkeypatch, tmp_path):
     """Настоящий job_worker в отдельном потоке на собственной очереди."""
     ws = _ws_module
     q = queue.Queue()
-    monkeypatch.setattr(ws, "JOB_QUEUE", q)
+    monkeypatch.setattr(store, "JOB_QUEUE", q)
     monkeypatch.setattr(config, "STATE_FILE", str(tmp_path / "jobs_state.json"))
     monkeypatch.setattr(config, "INBOX_DIR", str(tmp_path / "inbox"))
     threading.Thread(target=ws.job_worker, args=(q,), daemon=True).start()  # навсегда на своей очереди
@@ -430,7 +433,7 @@ def test_sequential_transcribe_stops_and_releases_slot(_ws_module, monkeypatch):
         return seen["n"] > 3  # 1-я проверка — до загрузки модели, 2-я — до старта
 
     with pytest.raises(ws.JobStopped):
-        ws.transcribe_audio(AUDIO, "large-v3", "ru", batched=False, should_stop=stop_after_two)
+        transcribe_mod.transcribe_audio(AUDIO, "large-v3", "ru", batched=False, should_stop=stop_after_two)
     assert model.produced == 2 and mgr.released == 1
 
 
@@ -449,7 +452,7 @@ def test_batched_stop_does_not_fall_back_to_sequential(_ws_module, monkeypatch):
         return seen["n"] > 2  # 1-я проверка — до загрузки модели
 
     with pytest.raises(ws.JobStopped):
-        ws.transcribe_audio(AUDIO, "large-v3", "ru", batched=True, should_stop=stop_after_one)
+        transcribe_mod.transcribe_audio(AUDIO, "large-v3", "ru", batched=True, should_stop=stop_after_one)
     assert model.calls == []  # обычный режим не запускался
     assert pipe.produced == 1 and mgr.released == 1
 
@@ -461,7 +464,7 @@ def test_batched_stop_before_start_skips_pipeline(_ws_module, monkeypatch):
     monkeypatch.setattr(models_mod, "manager", MgrFake(model))
     monkeypatch.setattr(transcribe_mod, "BatchedInferencePipeline", lambda model: pipe)
     with pytest.raises(ws.JobStopped):
-        ws.transcribe_audio(AUDIO, "large-v3", "ru", batched=True, should_stop=lambda: True)
+        transcribe_mod.transcribe_audio(AUDIO, "large-v3", "ru", batched=True, should_stop=lambda: True)
     assert pipe.calls == [] and model.calls == []
 
 
@@ -487,7 +490,7 @@ def test_oom_then_stop_during_sequential_retry_is_stop(_ws_module, monkeypatch):
         return seen["n"] >= 2  # 1-я проверка — до пакетного режима, 2-я — до обычного
 
     with pytest.raises(ws.JobStopped):
-        ws.transcribe_audio(AUDIO, "large-v3", "ru", batched=True, should_stop=stop_on_second_check)
+        transcribe_mod.transcribe_audio(AUDIO, "large-v3", "ru", batched=True, should_stop=stop_on_second_check)
     assert model.calls == []  # обычный режим не стартовал: остановка сработала до него
 
 
@@ -496,25 +499,25 @@ def test_oom_then_stop_during_sequential_retry_is_stop(_ws_module, monkeypatch):
 def test_retry_pause_steps_and_total(_ws_module, monkeypatch):
     ws = _ws_module
     t = TimeStub()
-    monkeypatch.setattr(ws, "time", t)
-    ws.retry_pause({"id": "p"}, 2.5)
+    monkeypatch.setattr(runners, "time", t)
+    runners.retry_pause({"id": "p"}, 2.5)
     assert t.sleeps == [1.0, 1.0, 0.5]
 
 
 def test_retry_pause_zero_delay_does_not_sleep(_ws_module, monkeypatch):
     ws = _ws_module
     t = TimeStub()
-    monkeypatch.setattr(ws, "time", t)
-    ws.retry_pause({"id": "p"}, 0)
+    monkeypatch.setattr(runners, "time", t)
+    runners.retry_pause({"id": "p"}, 0)
     assert t.sleeps == []
 
 
 def test_retry_pause_with_stop_already_set_raises_without_sleep(_ws_module, monkeypatch):
     ws = _ws_module
     t = TimeStub()
-    monkeypatch.setattr(ws, "time", t)
+    monkeypatch.setattr(runners, "time", t)
     with pytest.raises(ws.JobStopped):
-        ws.retry_pause({"id": "p", "stop_requested": True}, 30)
+        runners.retry_pause({"id": "p", "stop_requested": True}, 30)
     assert t.sleeps == []
 
 
@@ -527,9 +530,9 @@ def test_retry_pause_stop_during_wait_ends_within_one_step(_ws_module, monkeypat
             job["stop_requested"] = True
 
     t = TimeStub(on_sleep)
-    monkeypatch.setattr(ws, "time", t)
+    monkeypatch.setattr(runners, "time", t)
     with pytest.raises(ws.JobStopped):
-        ws.retry_pause(job, 30)
+        runners.retry_pause(job, 30)
     assert t.sleeps == [1.0, 1.0]  # не 30 с
 
 
@@ -537,9 +540,9 @@ def test_retry_pause_stop_on_last_step_still_raises(_ws_module, monkeypatch):
     ws = _ws_module
     job = {"id": "p3", "stop_requested": False}
     t = TimeStub(lambda n: job.__setitem__("stop_requested", True))
-    monkeypatch.setattr(ws, "time", t)
+    monkeypatch.setattr(runners, "time", t)
     with pytest.raises(ws.JobStopped):
-        ws.retry_pause(job, 1.0)
+        runners.retry_pause(job, 1.0)
 
 
 # ---------------------------------------------------------------- ссылка: повторы и остановка
@@ -594,9 +597,9 @@ def url_fake(state, _ws_module, monkeypatch):
                 SimpleNamespace(start=2.0, end=4.0, text="hello world")]
         return segs, SimpleNamespace(duration=4.0, language="ru")
 
-    monkeypatch.setattr(ws, "list_url_items", list_url_items)
-    monkeypatch.setattr(ws, "item_audio", item_audio)
-    monkeypatch.setattr(ws, "transcribe_audio", transcribe)
+    monkeypatch.setattr(runners, "list_url_items", list_url_items)
+    monkeypatch.setattr(runners, "item_audio", item_audio)
+    monkeypatch.setattr(transcribe_mod, "transcribe_audio", transcribe)
     monkeypatch.setattr(config, "INBOX_DIR", str(state.inbox))
     monkeypatch.setattr(config, "URL_RETRY_DELAY", 30.0)
     return f
@@ -613,9 +616,9 @@ def test_url_retry_stop_during_download_retry_ends_job_as_stopped(url_fake, _ws_
             job["stop_requested"] = True
 
     t = TimeStub(on_sleep)
-    monkeypatch.setattr(ws, "time", t)
+    monkeypatch.setattr(runners, "time", t)
     with pytest.raises(ws.JobStopped):
-        ws.run_url_job(job)
+        runners.run_url_job(job)
     assert url_fake.downloads == [UrlFake.ITEMS[0]["rel"]]  # повтор не случился
     assert t.sleeps == [1.0, 1.0]
     assert job.get("errors") == []
@@ -629,9 +632,9 @@ def test_url_listing_retry_stop_raises_job_stopped(url_fake, _ws_module, monkeyp
     def on_sleep(n):
         job["stop_requested"] = True
 
-    monkeypatch.setattr(ws, "time", TimeStub(on_sleep))
+    monkeypatch.setattr(runners, "time", TimeStub(on_sleep))
     with pytest.raises(ws.JobStopped):
-        ws.run_url_job(job)
+        runners.run_url_job(job)
     assert url_fake.downloads == [] and url_fake.transcribed == []
 
 
@@ -647,9 +650,9 @@ def test_url_item_error_while_stopping_is_stop_not_item_error(url_fake, _ws_modu
             raise RuntimeError("ffmpeg: broken pipe on stop")
         return AUDIO
 
-    monkeypatch.setattr(ws, "item_audio", boom)
+    monkeypatch.setattr(runners, "item_audio", boom)
     with pytest.raises(ws.JobStopped):
-        ws.run_url_job(job)
+        runners.run_url_job(job)
     assert job.get("errors") == []
     assert url_fake.transcribed == [UrlFake.ITEMS[0]["rel"]]
 
@@ -658,7 +661,7 @@ def test_url_item_error_without_stop_is_recorded_and_job_goes_on(url_fake, _ws_m
     ws = _ws_module
     job = url_dict_live(ws, "ur4")
     url_fake.fail_download[UrlFake.ITEMS[1]["rel"]] = [ValueError("битый файл")]
-    ws.run_url_job(job)
+    runners.run_url_job(job)
     assert job["status"] == "done"
     assert any("битый файл" in e for e in job["errors"])
     assert len(url_fake.transcribed) == 3
@@ -689,7 +692,7 @@ def test_worker_skips_job_stopped_while_queued(worker, _ws_module, monkeypatch, 
         ran.append(job["id"])
         job.update(status="done", progress=100)
 
-    monkeypatch.setattr(ws, "run_local_job", fake_run)
+    monkeypatch.setattr(runners, "run_local_job", fake_run)
     ws.JOBS["blocker"] = job_dict("blocker", status="queued")
     ws.JOBS["target"] = job_dict("target", status="queued")
     ws.JOBS["after"] = job_dict("after", status="queued")
@@ -711,7 +714,7 @@ def test_duplicate_queue_entry_runs_job_only_once(worker, _ws_module, monkeypatc
         ran.append(job["id"])
         job.update(status="done", progress=100)
 
-    monkeypatch.setattr(ws, "run_local_job", fake_run)
+    monkeypatch.setattr(runners, "run_local_job", fake_run)
     ws.JOBS["dup"] = job_dict("dup", status="queued")
     ws.JOBS["sentinel"] = job_dict("sentinel", status="queued")
     worker.queue.put("dup")
@@ -733,7 +736,7 @@ def test_stop_then_rerun_leaves_stale_entry_but_runs_once(worker, _ws_module, mo
         ran.append(job["id"])
         job.update(status="done", progress=100)
 
-    monkeypatch.setattr(ws, "run_local_job", fake_run)
+    monkeypatch.setattr(runners, "run_local_job", fake_run)
     ws.JOBS["blocker"] = job_dict("blocker", status="queued")
     ws.JOBS["x"] = job_dict("x", status="queued")
     ws.JOBS["sentinel"] = job_dict("sentinel", status="queued")
@@ -751,7 +754,7 @@ def test_stop_then_rerun_leaves_stale_entry_but_runs_once(worker, _ws_module, mo
 def test_running_local_job_stopped_mid_transcription_by_endpoint(worker, _ws_module, monkeypatch,
                                                                   tmp_path, wait_for):
     ws = _ws_module
-    monkeypatch.setattr(ws, "load_audio", lambda p: AUDIO)
+    monkeypatch.setattr(audio_mod, "load_audio", lambda p: AUDIO)
     out = tmp_path / "out"
     unloads = {}
     eng = CountingEngine(n=5, on_yield=lambda i: stop(ws, "loc") if i == 1 else None)
@@ -770,7 +773,7 @@ def test_running_local_job_stopped_mid_transcription_by_endpoint(worker, _ws_mod
 
 def test_stopped_local_job_can_be_rerun_and_completes(worker, _ws_module, monkeypatch, tmp_path, wait_for):
     ws = _ws_module
-    monkeypatch.setattr(ws, "load_audio", lambda p: AUDIO)
+    monkeypatch.setattr(audio_mod, "load_audio", lambda p: AUDIO)
     out = tmp_path / "out"
     first = {"done": False}
 
@@ -819,9 +822,9 @@ def test_url_job_stopped_then_rerun_continues_from_next_file(worker, _ws_module,
                 SimpleNamespace(start=2.0, end=4.0, text="hello world")]
         return segs, SimpleNamespace(duration=4.0, language="ru")
 
-    monkeypatch.setattr(ws, "list_url_items", list_items)
-    monkeypatch.setattr(ws, "item_audio", item_audio)
-    monkeypatch.setattr(ws, "transcribe_audio", transcribe)
+    monkeypatch.setattr(runners, "list_url_items", list_items)
+    monkeypatch.setattr(runners, "item_audio", item_audio)
+    monkeypatch.setattr(transcribe_mod, "transcribe_audio", transcribe)
     ws.JOBS["zip1"] = url_job_dict("zip1", status="queued")
     worker.queue.put("zip1")
     _wait_status(wait_for, ws, "zip1", "stopped")
@@ -854,9 +857,9 @@ def test_url_rerun_stopped_before_first_file_reuses_folder(worker, _ws_module, m
             stop(ws, "early")  # остановка во время получения списка — до первого файла
         return "Курс", [dict(i) for i in UrlFake.ITEMS]
 
-    monkeypatch.setattr(ws, "list_url_items", list_items)
-    monkeypatch.setattr(ws, "item_audio", lambda item: AUDIO)
-    monkeypatch.setattr(ws, "transcribe_audio", lambda *a, **kw: (
+    monkeypatch.setattr(runners, "list_url_items", list_items)
+    monkeypatch.setattr(runners, "item_audio", lambda item: AUDIO)
+    monkeypatch.setattr(transcribe_mod, "transcribe_audio", lambda *a, **kw: (
         [SimpleNamespace(start=0.0, end=2.0, text="x")], SimpleNamespace(duration=2.0, language="ru")))
     ws.JOBS["early"] = url_job_dict("early", status="queued")
     worker.queue.put("early")
@@ -930,11 +933,11 @@ def test_url_stopped_resume_state_survives_restart_and_rerun_continues(url_fake,
     url_fake.on_transcribe = lambda rel: job.__setitem__("stop_requested", True) \
         if rel == UrlFake.ITEMS[0]["rel"] else None
     with pytest.raises(ws.JobStopped):
-        ws.run_url_job(job)
+        runners.run_url_job(job)
     # как в воркере: статус «остановлена», состояние продолжения остаётся, затем сохранение
     job.update(status="stopped", stage="")
     job.pop("stop_requested", None)
-    ws.save_jobs()
+    store.save_jobs()
     ws.JOBS.clear()
     assert ws.restore_jobs() == 0
     job = ws.JOBS["rst"]
@@ -942,7 +945,7 @@ def test_url_stopped_resume_state_survives_restart_and_rerun_continues(url_fake,
     assert rerun(ws, "rst")["status"] == 200
     assert drain(state.queue) == ["rst"]
     url_fake.on_transcribe = None
-    ws.run_url_job(job)
+    runners.run_url_job(job)
     assert url_fake.transcribed == [i["rel"] for i in UrlFake.ITEMS]  # первый не распознан повторно
     assert job["items_done"] == 4
 
@@ -1048,7 +1051,7 @@ def _sentinel_runner(monkeypatch, ws):
             return
         ORIG_RUN_LOCAL(job)
 
-    monkeypatch.setattr(ws, "run_local_job", run)
+    monkeypatch.setattr(runners, "run_local_job", run)
 
 
 # ---------------- пустая очередь, только очередь, без повторной загрузки
@@ -1081,7 +1084,7 @@ def test_stop_all_running_and_queued_queued_never_start(worker, _ws_module, monk
     ws = _ws_module
     eng, reached, gate = gate_engine()
     m = _use_mgr(monkeypatch, ws, model=eng)
-    monkeypatch.setattr(ws, "load_audio", lambda p: AUDIO)
+    monkeypatch.setattr(audio_mod, "load_audio", lambda p: AUDIO)
     _sentinel_runner(monkeypatch, ws)
     ws.JOBS["run1"] = _local(tmp_path, "run1")
     for jid in ("q1", "q2", "q3"):
@@ -1114,7 +1117,7 @@ def test_stop_all_running_twice_is_idempotent_and_unloads_once(worker, _ws_modul
     ws = _ws_module
     eng, reached, gate = gate_engine()
     m = _use_mgr(monkeypatch, ws, model=eng)
-    monkeypatch.setattr(ws, "load_audio", lambda p: AUDIO)
+    monkeypatch.setattr(audio_mod, "load_audio", lambda p: AUDIO)
     ws.JOBS["run1"] = _local(tmp_path, "run1")
     worker.queue.put("run1")
     assert reached.wait(5)
@@ -1203,7 +1206,7 @@ def test_stop_all_running_then_rerun_completes(worker, _ws_module, monkeypatch, 
     ws = _ws_module
     eng, reached, gate = gate_engine(n=5)
     m = _use_mgr(monkeypatch, ws, model=eng)
-    monkeypatch.setattr(ws, "load_audio", lambda p: AUDIO)
+    monkeypatch.setattr(audio_mod, "load_audio", lambda p: AUDIO)
     ws.JOBS["run1"] = _local(tmp_path, "run1")
     ws.JOBS["q1"] = _local(tmp_path, "q1")
     worker.queue.put("run1")
@@ -1226,7 +1229,7 @@ def test_stop_all_releases_wait_true_clients_queued_and_running(worker, _ws_modu
     ws = _ws_module
     eng, reached, gate = gate_engine()
     _use_mgr(monkeypatch, ws, model=eng)
-    monkeypatch.setattr(ws, "load_audio", lambda p: AUDIO)
+    monkeypatch.setattr(audio_mod, "load_audio", lambda p: AUDIO)
     (tmp_path / "run1.mp3").write_bytes(b"x")
     (tmp_path / "q1.mp3").write_bytes(b"x")
     results = {}
@@ -1282,7 +1285,7 @@ def test_stop_all_on_last_segment_still_unloads_model(worker, _ws_module, monkey
 
     eng = CountingEngine(n=5, on_yield=on_yield)
     m = _use_mgr(monkeypatch, ws, model=eng)
-    monkeypatch.setattr(ws, "load_audio", lambda p: AUDIO)
+    monkeypatch.setattr(audio_mod, "load_audio", lambda p: AUDIO)
     _sentinel_runner(monkeypatch, ws)
     ws.JOBS["last"] = _local(tmp_path, "last")
     worker.queue.put("last")

@@ -11,6 +11,8 @@ from types import SimpleNamespace
 
 import pytest
 from app import config
+from app.jobs import runners
+from app.jobs import store
 
 
 # ---------------------------------------------------------------- помощники
@@ -69,7 +71,7 @@ def gate(ws, monkeypatch):
         out.write_text("результат", encoding="utf-8")
         job.update(status="done", progress=100, outputs=[str(out)])
 
-    monkeypatch.setattr(ws, "run_local_job", fake_run)
+    monkeypatch.setattr(runners, "run_local_job", fake_run)
     yield g
     g.release.set()
 
@@ -472,7 +474,7 @@ def test_running_job_that_fails_is_still_removed_with_files(ws, inbox, gate, wai
         gate.release.wait(5)
         raise RuntimeError("сбой посреди прогона")
 
-    monkeypatch.setattr(ws, "run_local_job", failing_run)
+    monkeypatch.setattr(runners, "run_local_job", failing_run)
     job, _ = enqueue(ws, inbox / "fail.mp3", tmp_path)
     wait_status(ws, wait_for, job["id"], "running")
     half = tmp_path / "half.md"
@@ -569,7 +571,7 @@ def test_restart_during_pending_delete_does_not_resurrect_job(ws, inbox, gate, w
     job, _ = enqueue(ws, inbox / "block-rs.mp3", tmp_path)
     wait_status(ws, wait_for, job["id"], "running")
     http_delete(ws, job["id"], query="files=true")
-    ws.save_jobs()
+    store.save_jobs()
     saved_id = job["id"]
     with ws.JOBS_LOCK:
         ws.JOBS.clear()
@@ -584,7 +586,7 @@ def test_restart_keeps_normal_stopped_job_with_its_results(ws, inbox, gate, wait
     job, _ = enqueue(ws, inbox / "rs-keep.mp3", tmp_path)
     wait_status(ws, wait_for, job["id"], "done")
     ws.JOBS[job["id"]].update(outputs=[str(out)], status="stopped")
-    ws.save_jobs()
+    store.save_jobs()
     with ws.JOBS_LOCK:
         ws.JOBS.clear()
     ws.restore_jobs()
