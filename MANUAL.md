@@ -737,7 +737,7 @@ API: `summary` (bool) в `POST /v1/url/transcribe`, `POST /v1/local/transcribe` 
 (без `summary=1` — 404: расшифровки у задачи нет).
 
 Настройки (`whisper.env`): `LLM_URL`, `LLM_MODEL` (`qwen-text`), `LLM_SWITCHABLE` (`qwen-vision`),
-`LLM_START_SCRIPT`, `LLM_STOP_SCRIPT`, `LLM_TIMEOUT` (600 с), `LLM_MAX_TOKENS` (4096), `SUMMARY_CHUNK_CHARS` (60000),
+`LLAMA_HOME` (`C:\Projects\llama`, папка llama.cpp со `scripts\`), `LLM_START_SCRIPT`, `LLM_STOP_SCRIPT`, `LLM_TIMEOUT` (600 с), `LLM_MAX_TOKENS` (4096), `SUMMARY_CHUNK_CHARS` (60000),
 `LLM_BATCH_ARGS` (`-CpuMoeLayers 0`; аргументы `LLM_START_SCRIPT` для саммари пачки, пусто — не перезапускать).
 
 **Язык страницы.** Переключатель EN/RU в заголовке, по умолчанию английский; выбор запоминается в браузере
