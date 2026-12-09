@@ -1,11 +1,11 @@
-"""Тезисное саммари расшифровки: промпты, разбиение на части, сборка и запись файлов.
+"""Bullet summary of a transcript: prompts, splitting into parts, assembling and writing files.
 
-Главное: summarize_md (текст -> саммари), add_index (заголовок и индекс разделов), write_summary
-(summary_<имя>.<формат>), _md_lang. Настройки SUMMARY_* читаются из окружения при импорте
-(app импортируется после загрузки whisper.env). Зависимости: app.summary.llm (клиент модели),
-app.formats (расширения), логгер "whisper". Задачи (JOBS) сюда не относятся: они в app/jobs/store.py.
-Легко сломать: LLM и его настройки брать только через модуль llm_mod (подмена в тестах),
-текст промптов (модель копирует слова инструкции в заголовки), логику _halves и разбор «##».
+Main: summarize_md (text -> summary), add_index (title and section index), write_summary
+(summary_<name>.<format>), _md_lang. SUMMARY_* settings are read from the environment at import
+(app is imported after whisper.env is loaded). Depends on: app.summary.llm (model client),
+app.formats (extensions), the "whisper" logger. Jobs (JOBS) do not belong here: they are in app/jobs/store.py.
+Easy to break: take the LLM and its settings only through the llm_mod module (patched in tests),
+the prompt text (the model copies instruction words into headings), the _halves logic and the "##" parsing.
 """
 import json
 import logging
@@ -20,7 +20,7 @@ from app.summary.llm import LLMTruncated
 
 log = logging.getLogger("whisper")
 
-SUMMARY_CHUNK_CHARS = int(os.getenv("SUMMARY_CHUNK_CHARS", "60000"))  # длиннее — делим на части
+SUMMARY_CHUNK_CHARS = int(os.getenv("SUMMARY_CHUNK_CHARS", "60000"))  # longer — split into parts
 SUMMARY_LANGS = ("en", "ru")
 
 
@@ -97,7 +97,7 @@ SUMMARY_PROMPTS = {
 
 
 def _summary_lang(v):
-    """Набор подсказок: ru — русский, остальные языки — английский с указанием языка ответа."""
+    """Prompt set: ru — Russian, other languages — English with the answer language stated."""
     return v if v in SUMMARY_LANGS else "en"
 
 
@@ -110,7 +110,7 @@ def _summary_system(lang):
 
 
 def _chunk_text(text, limit):
-    """Делит md по абзацам на части не длиннее limit символов (абзац длиннее limit режется)."""
+    """Splits md by paragraphs into parts of at most limit characters (a paragraph longer than limit is cut)."""
     parts, cur = [], ""
     for para in text.split("\n\n"):
         while len(para) > limit:
@@ -129,9 +129,9 @@ def _chunk_text(text, limit):
 
 
 def summarize_md(md_text, lang="en", should_stop=None, progress=None):
-    """Тезисное саммари расшифровки (.md). Длинную — частями: их разделы склеивает код,
-    общие разделы (о чём, термины, выводы) — последним запросом."""
-    with llm_mod.llm.using():  # выгрузка не погасит модель между запуском и запросом
+    """Bullet summary of a transcript (.md). A long one in parts: the code joins their sections,
+    the shared sections (about, terms, conclusions) come from the last request."""
+    with llm_mod.llm.using():  # an unload will not stop the model between the start and the request
         return _summarize(md_text, lang, should_stop, progress)
 
 
@@ -140,15 +140,15 @@ def _summarize(md_text, lang, should_stop, progress=None):
     llm_mod.llm.ensure()
     limit = SUMMARY_CHUNK_CHARS
     ctx = llm_mod.llm.n_ctx()
-    if ctx:  # ~2.5 символа на токен (кириллица), запас на инструкцию и ответ
+    if ctx:  # ~2.5 characters per token (Cyrillic), margin for the instruction and the answer
         limit = max(4000, min(limit, int((ctx - llm_mod.LLM_MAX_TOKENS - 1500) * 2.5)))
     chunks = _chunk_text(md_text, limit)
     sys_msg = {"role": "system", "content": _summary_system(lang)}
-    calls = 1 if len(chunks) <= 1 else len(chunks) + 1  # части + склейка, доля прогресса поровну
+    calls = 1 if len(chunks) <= 1 else len(chunks) + 1  # parts + merge, progress shared equally
 
     best = 0.0
 
-    def report(v):  # повтор оборванной части не отматывает прогресс назад
+    def report(v):  # a retry of a cut-off part does not move progress back
         nonlocal best
         best = max(best, v)
         progress(best)
@@ -159,7 +159,7 @@ def _summarize(md_text, lang, should_stop, progress=None):
         try:
             return llm_mod.llm.chat([sys_msg, {"role": "user", "content": P["task"] + "\n\n" + md_text}], should_stop,
                             progress=step(0))
-        except LLMTruncated as e:  # ответ не поместился: тем же путём, что длинная запись
+        except LLMTruncated as e:  # the answer did not fit: the same path as a long recording
             chunks = _halves(md_text)
             if not chunks:
                 return _whole_lines(e.text)
@@ -181,9 +181,9 @@ def _summarize(md_text, lang, should_stop, progress=None):
 
     body = "\n\n".join(x for i, c in enumerate(chunks) for x in part(i, c) if x)
     if not body:
-        return ""  # job_summary сообщит об ошибке
+        return ""  # job_summary reports the error
     src = body
-    if len(src) > limit:  # очень длинная запись: для общих разделов хватит заголовков и строк «> »
+    if len(src) > limit:  # a very long recording: headings and "> " lines are enough for the shared sections
         src = "\n".join(x for x in body.split("\n") if x.startswith(("## ", ">")))[:limit]
     try:
         common = llm_mod.llm.chat([sys_msg, {"role": "user", "content": P["merge"] + "\n\n" + src}], should_stop,
@@ -191,16 +191,16 @@ def _summarize(md_text, lang, should_stop, progress=None):
     except LLMTruncated as e:
         log.warning("summary: overview is truncated")
         common = _whole_lines(e.text)
-    heads = re.split(r"(?m)^(?=##\s)", _sections(common))  # ["", «О чём», «Термины», «Выводы»]
+    heads = re.split(r"(?m)^(?=##\s)", _sections(common))  # ["", "About", "Terms", "Conclusions"]
     heads = [h.strip() for h in heads if h.strip()]
     return "\n\n".join(heads[:1] + [body] + heads[1:])
 
 
-SUMMARY_MAX_SPLITS = 3  # сколько раз делить пополам часть, ответ на которую оборван
+SUMMARY_MAX_SPLITS = 3  # how many times to halve a part whose answer was cut off
 
 
 def _halves(text):
-    """Текст двумя половинами по границе абзаца, ближайшей к середине; короткий или из одного абзаца — []."""
+    """The text as two halves split at the paragraph boundary nearest the middle; short or single-paragraph — []."""
     paras = text.strip().split("\n\n")
     if len(text) < 4000 or len(paras) < 2:
         return []
@@ -213,23 +213,23 @@ def _halves(text):
 
 
 def _whole_lines(text):
-    """Оборванный ответ без последней, недописанной строки."""
+    """A cut-off answer without its last, unfinished line."""
     return text.rpartition("\n")[0].rstrip() or text
 
 
 def _sections(text):
-    """Ответ с первого раздела ## (без общего заголовка # перед ним) и без линий --- по краям."""
+    """The answer from the first ## section (without a # title before it) and without --- lines at the edges."""
     m = re.search(r"(?m)^##\s", text)
     return re.sub(r"(?:\s*^-{3,}\s*)+\Z", "", text[m.start():] if m else text, flags=re.M).strip()
 
 
 def _keep(h, extra):
-    """Буквы, цифры и знаки extra; остальное — пробел. Огласовки (иврит и др.) — часть буквы."""
+    """Letters, digits and extra characters; everything else becomes a space. Diacritics (Hebrew etc.) are part of the letter."""
     return "".join(c if c.isalnum() or c in extra or unicodedata.category(c)[0] == "M" else " " for c in h)
 
 
 def _clean_heading(h):
-    """Заголовок, на который одинаково надёжно ссылаются GitHub/VS Code (slug) и Obsidian (текст)."""
+    """A heading that GitHub/VS Code (slug) and Obsidian (text) both link to reliably."""
     return " ".join(_keep(h.replace("\ufe0f", ""), ".,'’()+?!-").split())
 
 
@@ -239,11 +239,11 @@ def _slug(h):
 
 
 def add_index(title, text, lang):
-    """md саммари: заголовок, индекс разделов ## (ссылка, строки, о чём — из строки «> » под
-    заголовком), текст. Номера строк и ссылки считает код. Меньше двух разделов — без индекса."""
+    """Summary md: title, index of ## sections (link, lines, about — from the "> " line under
+    the heading), text. Line numbers and links are computed by code. Fewer than two sections — no index."""
     name, col_s, col_l, col_a, col_o, note = SUMMARY_PROMPTS[_summary_lang(lang)]["index"]
     title = " ".join(title.split())
-    text = "\n".join(text.splitlines()).strip()  # \r\n, U+2028 и т. п. — в обычный перевод строки
+    text = "\n".join(text.splitlines()).strip()  # \r\n, U+2028 etc. — into a plain newline
     lines, secs = text.split("\n"), []
     seen, fence = {_slug(title), _slug(name)}, ""
     for i, line in enumerate(lines):
@@ -251,12 +251,12 @@ def add_index(title, text, lang):
         if f and not fence:
             fence = f.group(1)
         elif f and f.group(1).startswith(fence) and not f.group(2).strip():
-            fence = ""  # закрывает такой же знак не короче открывающего
+            fence = ""  # closed by the same character, no shorter than the opening run
         m = None if fence else re.match(r"##\s+(.+?)\s*#*$", line)
         if not m:
             continue
         h = base = _clean_heading(m.group(1))
-        if not _slug(h):  # одни знаки или эмодзи
+        if not _slug(h):  # only symbols or emoji
             h = base = f"{col_s} {len(secs) + 1}"
         k = 2
         while _slug(h) in seen:
@@ -269,7 +269,7 @@ def add_index(title, text, lang):
         return f"# {title}\n\n{text}\n"
     head = [f"# {title}", "", f"**{name}.** {note}", "",
             f"| {col_s} | {col_l} | {col_a} | {col_o} |", "|---|---|---|---|"]
-    off = len(head) + len(secs) + 1  # строк перед текстом: шапка, строки таблицы, пустая
+    off = len(head) + len(secs) + 1  # lines before the text: header, table rows, blank line
     ends = [s[0] for s in secs[1:]] + [len(lines)]
     for (i, h, about), end in zip(secs, ends):
         while end > i + 1 and not lines[end - 1].strip():
@@ -280,8 +280,8 @@ def add_index(title, text, lang):
 
 
 def write_summary(text, out_dir, stem, formats, lang, source):
-    """summary_<имя>.<формат>: md и txt — текст, json — {source, language, summary}; для srt/vtt
-    саммари нет. Ни одного подходящего формата — md. Возвращает пути."""
+    """summary_<name>.<format>: md and txt — text, json — {source, language, summary}; srt/vtt
+    have no summary. No suitable format — md. Returns the paths."""
     P = SUMMARY_PROMPTS[_summary_lang(lang)]
     paths = []
     for f in [f for f in formats if f in ("md", "txt", "json")] or ["md"]:
@@ -291,7 +291,7 @@ def write_summary(text, out_dir, stem, formats, lang, source):
         elif f == "md":
             try:
                 body = add_index(f"{P['title']}: {source}", text, lang)
-            except Exception:  # без индекса, но саммари не терять
+            except Exception:  # no index, but do not lose the summary
                 log.exception("summary index failed for %s", source)
                 body = f"# {P['title']}: {source}\n\n{text}\n"
         else:
@@ -302,6 +302,6 @@ def write_summary(text, out_dir, stem, formats, lang, source):
 
 
 def _md_lang(md_text):
-    """language: из frontmatter готового .md — для досчёта саммари, когда Whisper уже не запускали."""
+    """language: from the frontmatter of a ready .md — for finishing a summary when Whisper is not run again."""
     m = re.search(r"^language:\s*([A-Za-z-]+)\s*$", md_text[:2000], re.M)
     return m.group(1) if m else None

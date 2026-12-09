@@ -1,11 +1,11 @@
-"""Облачные ссылки: Google Drive (файл/папка) и Яндекс Диск (файл/папка с подпапками), выбор источника по ссылке.
+"""Cloud links: Google Drive (file/folder) and Yandex Disk (file/folder with subfolders), choosing the source by link.
 
-Главное: list_url_items (ссылка -> название и элементы: Drive, Яндекс Диск или yt-dlp), gdrive_direct
-(прямой URL с обходом страницы «не проверено на вирусы»), gdrive_folder/_gdrive_listing, gdrive_audio,
-yadisk_list/_ya_split/_ya_get, yadisk_audio. Публичные API без ключей.
-Зависимости: app.sources.common, app.sources.youtube, app.errors, requests.
-Легко сломать: decode_url и decode_ytdlp_pipe вызываются как common.decode_url / youtube.decode_ytdlp_pipe
-(тесты подменяют их в тех модулях); gdrive_direct и ytdlp_list — здесь/в youtube, подмена в модуле-владельце.
+Main: list_url_items (link -> title and items: Drive, Yandex Disk or yt-dlp), gdrive_direct
+(direct URL, bypassing the "could not scan for viruses" page), gdrive_folder/_gdrive_listing, gdrive_audio,
+yadisk_list/_ya_split/_ya_get, yadisk_audio. Public APIs without keys.
+Depends on: app.sources.common, app.sources.youtube, app.errors, requests.
+Easy to break: decode_url and decode_ytdlp_pipe are called as common.decode_url / youtube.decode_ytdlp_pipe
+(tests patch them in those modules); gdrive_direct and ytdlp_list — here/in youtube, patch in the owner module.
 """
 import html as htmllib
 import logging
@@ -41,7 +41,7 @@ def _cd_filename(cd):
 
 
 def gdrive_direct(fid):
-    """(прямой URL исходного файла, имя файла, заголовки) — с обходом страницы «не удалось проверить на вирусы»."""
+    """(direct URL of the original file, file name, headers) — bypassing the "could not scan for viruses" page."""
     s = requests.Session()
     s.headers["User-Agent"] = BROWSER_UA
     url = f"https://drive.usercontent.google.com/download?id={fid}&export=download&confirm=t"
@@ -74,8 +74,8 @@ GDRIVE_ENTRY_RE = re.compile(
 
 
 def _gdrive_listing(folder_id):
-    """(название папки, [(id, имя, mime по иконке, это_папка)]) — со страницы embeddedfolderview
-    (публичная, без ключа; внутреннее API Drive, которым пользуется yt-dlp, отвечает 400)."""
+    """(folder title, [(id, name, mime by icon, is_folder)]) — from the embeddedfolderview page
+    (public, no key; the internal Drive API yt-dlp uses answers 400)."""
     r = requests.get("https://drive.google.com/embeddedfolderview", params={"id": folder_id},
                      headers={"User-Agent": BROWSER_UA}, timeout=HTTP_TIMEOUT)
     if r.status_code in (403, 404) or "flip-entries" not in r.text:
@@ -92,7 +92,7 @@ def _gdrive_listing(folder_id):
 
 
 def gdrive_folder(fid, url):
-    """Рекурсивный список медиа в публичной папке Google Drive (подпапки -> пути вида 'A/B/файл')."""
+    """Recursive list of media in a public Google Drive folder (subfolders -> paths like 'A/B/file')."""
     title, entries = _gdrive_listing(fid)
     items, seen = [], {fid}
 
@@ -113,7 +113,7 @@ def gdrive_folder(fid, url):
 
 
 def gdrive_audio(item):
-    # видео: сначала только звуковая дорожка из транскодов Drive (мало трафика), иначе исходный файл
+    # video: first only the audio track from Drive transcodes (little traffic), otherwise the original file
     if not item.get("mime", "").startswith("audio/"):
         try:
             return youtube.decode_ytdlp_pipe(item["url"], "bestaudio")
@@ -125,7 +125,7 @@ def gdrive_audio(item):
     return common.decode_url(u, hdrs)
 
 
-# --- Яндекс Диск (публичное API, без ключа)
+# --- Yandex Disk (public API, no key)
 def _ya_get(endpoint, public_key, path=None, **params):
     params = {"public_key": public_key, **params}
     if path:
@@ -142,8 +142,8 @@ YADISK_SUB_RE = re.compile(r"^(https?://[^/]+/(?:d|i)/[^/?#]+)(/[^?#]*)?")
 
 
 def _ya_split(url):
-    """Ссылка на подпапку внутри публичной папки (…/d/<ключ>/Папка/Подпапка) -> (ссылка на папку, '/Папка/Подпапка').
-    API Яндекса принимает путь только отдельным параметром; целиком такая ссылка даёт 404."""
+    """A link to a subfolder inside a public folder (…/d/<key>/Folder/Sub) -> (folder link, '/Folder/Sub').
+    The Yandex API takes the path only as a separate parameter; such a link as a whole gives 404."""
     m = YADISK_SUB_RE.match(url.strip())
     if not m:
         return url, None
@@ -183,13 +183,13 @@ def yadisk_list(url):
 
 
 def yadisk_audio(item):
-    # ссылка на скачивание живёт ограниченное время, поэтому берём её прямо перед обработкой
+    # the download link lives for a limited time, so it is fetched right before processing
     href = _ya_get("/download", item["public_key"], item["path"])["href"]
     return common.decode_url(href, {"User-Agent": BROWSER_UA})
 
 
 def list_url_items(url):
-    """(название, [элементы]); элемент: rel (путь с подпапками), kind, url и данные для скачивания."""
+    """(title, [items]); item: rel (path with subfolders), kind, url and download data."""
     m = GDRIVE_FOLDER_RE.search(url)
     if m:
         return gdrive_folder(m.group(1), url)

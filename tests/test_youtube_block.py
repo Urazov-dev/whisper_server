@@ -1,9 +1,9 @@
-"""Блокировка YouTube («Sign in to confirm you're not a bot»): yt_call с cookies, очередь с отсрочкой,
-POST /v1/cookies, восстановление после перезапуска, плейлисты с возобновлением, страница.
+"""YouTube block ("Sign in to confirm you're not a bot"): yt_call with cookies, a deferred queue,
+POST /v1/cookies, restore after a restart, playlists with resume, the page.
 
-Офлайн: yt-dlp, ffmpeg (subprocess.Popen), сеть и Whisper подменены. COOKIES_FILE, STATE_FILE и
-очередь задач — во временной папке; глобальная очередь JOB_QUEUE подменяется на свою, иначе фоновый
-воркер конфтеста выполнил бы задачи тестов. _yt_blocked_until сбрасывается перед каждым тестом."""
+Offline: yt-dlp, ffmpeg (subprocess.Popen), network and Whisper are replaced. COOKIES_FILE, STATE_FILE and
+the job queue are in a temp folder; the global JOB_QUEUE is replaced with an own one, otherwise the conftest
+background worker would run the tests' jobs. _yt_blocked_until is reset before each test."""
 import asyncio
 import base64
 import hashlib
@@ -32,14 +32,14 @@ from app.sources import youtube as src_youtube
 REPO = Path(__file__).resolve().parent.parent
 
 _WS = importlib.import_module("whisper_server")
-ORIG_RUN_URL = runners.run_url_job  # до фикстур conftest: настоящий обработчик URL-задач
+ORIG_RUN_URL = runners.run_url_job  # before the conftest fixtures: the real URL job handler
 YtBlocked = _WS.YtBlocked
 
 BOT_MSG = "ERROR: [youtube] abc123: Sign in to confirm you're not a bot. Use --cookies-from-browser"
 COOKIE_LINE_MARK = "# Netscape HTTP Cookie File"
 
 
-# ---------------------------------------------------------------- фикстуры и хелперы
+# ---------------------------------------------------------------- fixtures and helpers
 
 @pytest.fixture(scope="session")
 def _ws_module():
@@ -80,7 +80,7 @@ def put_job(ws, job):
 
 
 def call(ws, method, path, body=None, client=("127.0.0.1", 5555), headers=()):
-    """Запрос напрямую в ASGI-приложение (httpx не установлен, TestClient недоступен)."""
+    """A request straight to the ASGI app (httpx is not installed, TestClient is unavailable)."""
     raw = json.dumps(body).encode("utf-8") if body is not None else b""
     hdrs = [(b"host", b"testserver"), (b"content-length", str(len(raw)).encode())]
     if body is not None:
@@ -129,8 +129,8 @@ def ck(domain=".youtube.com", name="LOGIN_INFO", value="v1", **kw):
 
 
 def run_worker(ws, *ids):
-    """Прогнать воркер на собственной очереди, пока он не возьмёт все ids и не закончит последнюю.
-    Метка-пустышка берётся после всех задач, поэтому её исчезновение = задачи завершены."""
+    """Run the worker on its own queue until it takes all ids and finishes the last one.
+    A dummy marker is taken after all jobs, so its disappearance = the jobs are finished."""
     q = queue.Queue()
     for i in ids:
         q.put(i)
@@ -141,7 +141,7 @@ def run_worker(ws, *ids):
     while not q.empty():
         assert time.time() < end, "worker did not drain its queue"
         time.sleep(0.005)
-    time.sleep(0.02)  # последняя задача могла ещё выполнять finally (в очереди уже пусто)
+    time.sleep(0.02)  # the last job may still be running finally (the queue is already empty)
 
 
 def wait_until(pred, timeout=5.0):
@@ -169,7 +169,7 @@ class FakeProc:
 PCM = np.zeros(16000, dtype=np.float32).tobytes()
 
 
-# ---------------------------------------------------------------- чистые функции
+# ---------------------------------------------------------------- pure functions
 
 def test_err_text_strips_all_color_codes(ws):
     raw = "\x1b[0;31mERROR\x1b[0m: \x1b[1;33mвидео\x1b[0m недоступно"
@@ -194,8 +194,8 @@ def test_yt_blocked_messages_depend_on_cookies(ws):
 @pytest.mark.parametrize("msg", [
     BOT_MSG,
     "Sign in to confirm you\u2019re not a bot",          # typographic apostrophe
-    "SIGN IN TO CONFIRM YOU'RE NOT A BOT",               # регистр
-    "confirm you\nre not a bot",                         # перенос строки внутри фразы
+    "SIGN IN TO CONFIRM YOU'RE NOT A BOT",               # case
+    "confirm you\nre not a bot",                         # a line break inside the phrase
 ])
 def test_is_bot_check_recognises_variants(ws, msg):
     assert ws.is_bot_check(RuntimeError(msg)) is True
@@ -213,7 +213,7 @@ def test_is_bot_check_rejects_other_errors(ws, msg):
 
 
 def test_is_bot_check_sees_through_ansi_codes(ws):
-    # цветовые коды yt-dlp внутри фразы не должны прятать блокировку (is_bot_check снимает их)
+    # yt-dlp colour codes inside the phrase must not hide the block (is_bot_check strips them)
     assert ws.is_bot_check(RuntimeError("ERROR: Sign in to confirm you[1;31m're not a bot")) is True
 
 
@@ -250,7 +250,7 @@ def test_youtube_re_matches_youtube_urls(ws, url):
     "ftp://youtube.com/x",
     "https://vk.com/video1",
     "https://example.com/course",
-    " https://www.youtube.com/watch?v=abc",  # пробел до адреса: не YouTube (строка не обрезается)
+    " https://www.youtube.com/watch?v=abc",  # a space before the address: not YouTube (the line is not trimmed)
 ])
 def test_youtube_re_rejects_other_hosts(ws, url):
     assert not src_youtube.YOUTUBE_RE.match(url)
@@ -261,7 +261,7 @@ def test_has_cookies_requires_existing_regular_file(ws, monkeypatch, tmp_path):
     assert ws.has_cookies() is False
     monkeypatch.setattr(config, "COOKIES_FILE", str(tmp_path / "none.txt"))
     assert ws.has_cookies() is False
-    monkeypatch.setattr(config, "COOKIES_FILE", str(tmp_path))  # папка — не файл cookies
+    monkeypatch.setattr(config, "COOKIES_FILE", str(tmp_path))  # a folder is not a cookies file
     assert ws.has_cookies() is False
     f = tmp_path / "c.txt"
     f.write_text("x", encoding="utf-8")
@@ -320,8 +320,8 @@ def test_yt_call_block_without_cookies_file_raises_need_cookies(ws):
     with pytest.raises(YtBlocked) as ei:
         ws.yt_call("https://www.youtube.com/watch?v=abc", fn)
     assert ei.value.need_cookies is True
-    assert seen == [None]  # одна попытка, без повторов
-    assert src_youtube._yt_blocked_until == 0.0  # окно «cookies первыми» не открываем без cookies
+    assert seen == [None]  # one attempt, no retries
+    assert src_youtube._yt_blocked_until == 0.0  # the "cookies first" window is not opened without cookies
 
 
 def test_yt_call_block_retries_with_temp_copy_not_original(ws):
@@ -332,15 +332,15 @@ def test_yt_call_block_retries_with_temp_copy_not_original(ws):
         seen.append(cookies)
         if cookies is None:
             raise RuntimeError(BOT_MSG)
-        # yt-dlp дописывает файл cookies при выходе: пишем в переданный путь
+        # yt-dlp rewrites the cookies file on exit: write to the given path
         Path(cookies).write_text("CHANGED BY YTDLP\n", encoding="utf-8")
         return "video"
 
     assert ws.yt_call("https://www.youtube.com/watch?v=abc", fn) == "video"
     assert seen[0] is None and seen[1] != config.COOKIES_FILE
     assert Path(config.COOKIES_FILE).read_text(encoding="utf-8") == "# Netscape HTTP Cookie File\nORIGINAL\n"
-    assert not Path(seen[1]).exists()  # временная копия удалена
-    assert src_youtube._yt_blocked_until > time.time() + 1700  # окно 30 минут после блокировки
+    assert not Path(seen[1]).exists()  # the temp copy is deleted
+    assert src_youtube._yt_blocked_until > time.time() + 1700  # a 30-minute window after a block
 
 
 def test_yt_call_temp_copy_has_same_content_as_cookies(ws):
@@ -378,7 +378,7 @@ def test_yt_call_cookie_retry_bot_check_raises_cookies_not_helping(ws):
         with pytest.raises(YtBlocked) as ei:
             ws.yt_call("https://www.youtube.com/watch?v=abc", fn)
     assert ei.value.need_cookies is False
-    assert created and not Path(created[0]).exists()  # временный файл убран и после ошибки
+    assert created and not Path(created[0]).exists()  # the temp file is removed after an error too
 
 
 def test_yt_call_non_bot_error_with_cookies_is_not_converted(ws):
@@ -409,7 +409,7 @@ def test_yt_call_non_bot_error_on_first_try_skips_cookies(ws):
 
 
 def test_yt_call_no_direct_retry_loop_on_bot_check(ws):
-    """Бот-проверка — ровно одна попытка без cookies и одна с ними (без бесконечных повторов)."""
+    """Bot check — exactly one attempt without cookies and one with them (no endless retries)."""
     _write_cookies(ws)
     seen = []
 
@@ -462,7 +462,7 @@ def test_yt_call_blocked_window_without_cookies_file_uses_plain_call(ws, monkeyp
 
 
 def test_yt_call_blocked_window_bot_with_cookies_is_not_helping(ws, monkeypatch):
-    """В окне «cookies первыми» блокировка сразу означает: cookies не помогли (повтора без них нет)."""
+    """In the "cookies first" window a block means at once: cookies did not help (no retry without them)."""
     _write_cookies(ws)
     monkeypatch.setattr(src_youtube, "_yt_blocked_until", time_future())
 
@@ -484,7 +484,7 @@ def test_yt_call_with_cookies_present_but_unreadable_copy_fails_cleanly(ws, monk
         raise PermissionError("cookies locked by Chrome")
 
     monkeypatch.setattr(shutil, "copyfile", broken_copy)
-    with pytest.raises(PermissionError):  # не YtBlocked: это не блокировка, а ошибка файла
+    with pytest.raises(PermissionError):  # not YtBlocked: this is not a block but a file error
         ws.yt_call("https://www.youtube.com/watch?v=abc", fn)
 
 
@@ -506,7 +506,7 @@ def test_decode_ytdlp_no_direct_fallback_on_bot_check(ws, monkeypatch):
     with pytest.raises(YtBlocked):
         ws.decode_ytdlp("https://www.youtube.com/watch?v=abc")
     assert calls["direct"] == []
-    assert calls["pipe"] == [None]  # без cookies в файле — одна попытка
+    assert calls["pipe"] == [None]  # no cookies in the file — one attempt
 
 
 def test_decode_ytdlp_non_bot_pipe_error_still_falls_back_to_direct(ws, monkeypatch):
@@ -573,7 +573,7 @@ def test_decode_ytdlp_direct_passes_cookiefile_option(ws, monkeypatch):
 
 
 def _fake_ydl(monkeypatch, handler):
-    """handler(url, opts) -> info или исключение; возвращает список созданных opts."""
+    """handler(url, opts) -> info or an exception; returns the list of created opts."""
     made = []
 
     class FakeYDL:
@@ -620,7 +620,7 @@ def test_ytdlp_list_block_without_cookies_is_need_cookies(ws, monkeypatch):
 
 
 def test_ytdlp_list_nested_bot_check_inside_playlist_walk(ws, monkeypatch):
-    """Блокировка при раскрытии вложенного плейлиста тоже ведёт к YtBlocked, а не к обрыву."""
+    """A block while expanding a nested playlist also leads to YtBlocked, not to an abort."""
     _write_cookies(ws)
 
     def handler(url, opts):
@@ -667,7 +667,7 @@ def test_pipe_bot_check_past_500_chars_is_still_detected(ws, monkeypatch):
     with pytest.raises(RuntimeError) as ei:
         src_youtube.decode_ytdlp_pipe("https://www.youtube.com/watch?v=abc", "bestaudio")
     assert ws.is_bot_check(ei.value)
-    assert "W" not in str(ei.value)  # текст ошибки — только признак блокировки
+    assert "W" not in str(ei.value)  # the error text — only the block marker
 
 
 def test_pipe_error_uses_ffmpeg_stderr_when_ytdlp_silent(ws, monkeypatch):
@@ -688,12 +688,12 @@ def test_pipe_adds_cookies_argument_only_when_given(ws, monkeypatch):
 
 
 def test_pipe_empty_audio_is_error_not_block(ws, monkeypatch):
-    _pipe(ws, monkeypatch, out=b"\x00" * 40)  # 10 сэмплов
+    _pipe(ws, monkeypatch, out=b"\x00" * 40)  # 10 samples
     with pytest.raises(RuntimeError, match="Нет звука"):
         src_youtube.decode_ytdlp_pipe("https://www.youtube.com/watch?v=abc", "bestaudio")
 
 
-# ---------------------------------------------------------------- очередь: worker
+# ---------------------------------------------------------------- queue: worker
 
 def _block_run(exc_factory, calls=None):
     def run(job):
@@ -730,7 +730,7 @@ def test_worker_second_block_uses_next_delay(ws, monkeypatch):
 
 def test_worker_exhausted_delays_become_error_with_text(ws, monkeypatch):
     monkeypatch.setattr(runners, "run_url_job", _block_run(lambda: YtBlocked(False)))
-    put_job(ws, youtube_job("b3", block_retries=2))  # две паузы уже прошли
+    put_job(ws, youtube_job("b3", block_retries=2))  # two pauses have already passed
     run_worker(ws, "b3")
     j = ws.JOBS["b3"]
     assert j["status"] == "error"
@@ -750,7 +750,7 @@ def test_worker_empty_delays_error_immediately(ws, monkeypatch):
 
 def test_worker_block_with_stop_requested_becomes_stopped(ws, monkeypatch):
     def run(job):
-        job["stop_requested"] = True  # «Остановить» нажали во время блокировки
+        job["stop_requested"] = True  # "Stop" was pressed during the block
         raise YtBlocked(True)
 
     monkeypatch.setattr(runners, "run_url_job", run)
@@ -809,7 +809,7 @@ def test_worker_runs_job_whose_retry_is_due_and_clears_retry_at(ws, monkeypatch)
 def test_worker_ignores_deleted_waiting_job(ws, monkeypatch):
     calls = []
     monkeypatch.setattr(runners, "run_url_job", lambda job: calls.append(job["id"]))
-    run_worker(ws, "ghost")  # id без записи: пропуск без исключения
+    run_worker(ws, "ghost")  # an id without a record: skipped without an exception
     assert calls == []
 
 
@@ -819,7 +819,7 @@ def test_release_blocked_only_due_predicate_and_queued_waiting(ws):
     put_job(ws, youtube_job("r1", retry_at=time.time() - 1, need_cookies=True))
     put_job(ws, youtube_job("r2", retry_at=time.time() + 900, need_cookies=True))
     put_job(ws, youtube_job("r3", status="stopped", retry_at=time.time() - 1))
-    put_job(ws, youtube_job("r4"))  # обычная очередь — не трогаем
+    put_job(ws, youtube_job("r4"))  # a plain queue — left alone
     released = ws.release_blocked(lambda j: j["retry_at"] <= time.time())
     assert released == ["r1"]
     assert "retry_at" not in ws.JOBS["r1"] and ws.JOBS["r1"]["stage"] == ""
@@ -858,7 +858,7 @@ def test_more_summary_jobs_ignores_waiting_summary(ws):
 
 
 def test_more_summary_jobs_ignores_due_but_not_yet_released_job(ws):
-    # срок повтора прошёл, retry_loop ещё не снял отметку: по спецификации такие задачи не учитываются
+    # the retry time has passed, retry_loop has not cleared the mark yet: by spec such jobs are not counted
     put_job(ws, youtube_job("m3", summary=True, retry_at=time.time() - 1))
     assert ws._more_summary_jobs() is False
 
@@ -908,7 +908,7 @@ def test_stop_waiting_job_is_stopped_and_not_run(ws, monkeypatch):
     assert ws.JOBS["st1"]["status"] == "stopped" and ws.JOBS["st1"]["stage"] == ""
     run_worker(ws, "st1")
     assert calls == []
-    assert ws.release_blocked(lambda j: True) == []  # retry_loop не воскрешает остановленную
+    assert ws.release_blocked(lambda j: True) == []  # retry_loop does not revive a stopped job
 
 
 def test_stop_all_includes_waiting_jobs(ws):
@@ -941,7 +941,7 @@ def test_delete_waiting_job_without_files_keeps_them(ws, tmp_path):
 
 
 def test_delete_pending_on_running_block_removes_job_and_files(ws, monkeypatch, tmp_path):
-    """✕ на идущей задаче, которую YouTube заблокировал: после остановки задача и файлы уходят."""
+    """✕ on a running job YouTube blocked: after the stop the job and its files go."""
     out = tmp_path / "partial.md"
     out.write_text("x", encoding="utf-8")
     gate = threading.Event()
@@ -965,7 +965,7 @@ def test_delete_pending_on_running_block_removes_job_and_files(ws, monkeypatch, 
 
 
 def test_stop_during_block_wait_race_is_stopped(ws, monkeypatch):
-    """«Остановить» пришло, пока yt_call ждёт ответа YouTube, — задача не уходит в отсрочку."""
+    """"Stop" arrived while yt_call waits for YouTube's answer — the job is not deferred."""
     gate = threading.Event()
 
     def run(job):
@@ -985,7 +985,7 @@ def test_stop_during_block_wait_race_is_stopped(ws, monkeypatch):
 
 
 def test_rerun_while_worker_still_running_does_not_double_queue(ws, monkeypatch):
-    """Блокировка завершилась (queued + retry_at), пользователь нажал ▶ — задача одна."""
+    """The block ended (queued + retry_at), the user pressed ▶ — one job."""
     calls = []
 
     def run(job):
@@ -1000,7 +1000,7 @@ def test_rerun_while_worker_still_running_does_not_double_queue(ws, monkeypatch)
     assert store.JOB_QUEUE.qsize() == 1
 
 
-# ---------------------------------------------------------------- перезапуск
+# ---------------------------------------------------------------- restart
 
 def _write_state(path, jobs):
     path.write_text(json.dumps({"version": 1, "jobs": jobs}, ensure_ascii=False), encoding="utf-8")
@@ -1015,7 +1015,7 @@ def test_restart_keeps_waiting_job_retry_time_and_stage(ws, tmp_path):
     j = ws.JOBS["rs1"]
     assert j["status"] == "queued" and j["retry_at"] == at
     assert j["stage"] == stage and j["block_retries"] == 1
-    assert j.get("resumed", 0) == 0  # ожидание YouTube — не прерывание
+    assert j.get("resumed", 0) == 0  # waiting for YouTube is not an interruption
     assert store.JOB_QUEUE.get_nowait() == "rs1"
 
 
@@ -1045,7 +1045,7 @@ def test_restart_after_block_persists_retry_fields(ws, monkeypatch):
     assert saved["block_retries"] == 1 and saved["need_cookies"] is True
 
 
-# ---------------------------------------------------------------- плейлист: abort и возобновление
+# ---------------------------------------------------------------- playlist: abort and resume
 
 def test_playlist_aborts_on_block_and_resumes_in_same_folder(ws, monkeypatch):
     monkeypatch.setattr(runners, "run_url_job", ORIG_RUN_URL)
@@ -1071,7 +1071,7 @@ def test_playlist_aborts_on_block_and_resumes_in_same_folder(ws, monkeypatch):
     run_worker(ws, "pl1")
     j = ws.JOBS["pl1"]
     assert j["status"] == "queued" and j["retry_at"] > time.time()
-    assert audio_calls == ["v1.mp4", "v2.mp4"]  # v3 не пробовали: плейлист прерван на блокировке
+    assert audio_calls == ["v1.mp4", "v2.mp4"]  # v3 was not tried: the playlist was aborted on the block
     assert j["items_done"] == 1
     first_root = j["output_dir"]
     assert Path(first_root, "v1.md").is_file()
@@ -1080,8 +1080,8 @@ def test_playlist_aborts_on_block_and_resumes_in_same_folder(ws, monkeypatch):
     run_worker(ws, "pl1")
     j = ws.JOBS["pl1"]
     assert j["status"] == "done", j.get("error")
-    assert audio_calls == ["v1.mp4", "v2.mp4", "v2.mp4", "v3.mp4"]  # v1 не распознавали заново
-    assert j["output_dir"] == first_root  # та же папка результатов
+    assert audio_calls == ["v1.mp4", "v2.mp4", "v2.mp4", "v3.mp4"]  # v1 was not transcribed again
+    assert j["output_dir"] == first_root  # the same results folder
     assert j["block_retries"] == 0
     assert {Path(p).name for p in j["written_files"]} == {"v1.md", "v2.md", "v3.md"}
 
@@ -1277,7 +1277,7 @@ def test_cookies_not_signed_in_does_not_release_jobs(ws):
     assert ws.JOBS["ck4"].get("retry_at")
 
 
-# ---------------------------------------------------------------- health и страница
+# ---------------------------------------------------------------- health and the page
 
 def test_health_reports_cookies_presence(ws, monkeypatch, tmp_path):
     assert ws.health()["youtube_cookies"] is False
@@ -1343,5 +1343,5 @@ def test_page_error_text_is_translated_for_error_jobs(ws):
 
 
 def test_page_error_handler_uses_stage_translation(ws):
-    # ошибки выводятся через tStage (как и этапы): иначе английская страница покажет русский текст
+    # errors are shown through tStage (like stages): otherwise the English page would show Russian text
     assert "esc(tStage(j.error))" in ws.WEB_PAGE

@@ -1,8 +1,8 @@
-"""Пачка с саммари (вариант А): граничные случаи поверх tests/test_summary.py.
+"""Batch with summaries (variant A): edge cases on top of tests/test_summary.py.
 
-Офлайн: Whisper, аудио, сеть и PowerShell — заглушки (фикстуры из test_summary); llama-server — фейк на
-127.0.0.1. Очередь — настоящий воркер; тесты, которые ждут его, ставят gate-события, чтобы порядок был
-детерминированным. Баги приложения помечены xfail(strict=True) с причиной «BUG: ...»."""
+Offline: Whisper, audio, network and PowerShell are stubs (fixtures from test_summary); llama-server is a fake on
+127.0.0.1. The queue is the real worker; tests that wait for it set gate events so the order is
+deterministic. Application bugs are marked xfail(strict=True) with the reason "BUG: ..."."""
 import queue
 import threading
 import time
@@ -20,15 +20,15 @@ from app.errors import JobStopped
 from app.jobs import runners, store
 from app.jobs import worker as worker_mod
 
-from test_summary import (  # фикстуры и хелперы тех же тестов
+from test_summary import (  # fixtures and helpers of the same tests
     AUDIO, _idle_worker, _order_spy, asgi_call, enqueue_local, fake_transcribe, llm_srv, local_env, put_job,
     real_runners, url_env, url_items)
 
 
-# ============================================================ хелперы
+# ============================================================ helpers
 
 def deferred_job(ws, env, name, **kw):
-    """Задача в состоянии «расшифровка готова, саммари отложено» (как после run_local_job)."""
+    """A job in the state "transcript ready, summary deferred" (as after run_local_job)."""
     out = env.tmp / "out"
     out.mkdir(exist_ok=True)
     stem = Path(name).stem
@@ -44,8 +44,8 @@ def deferred_job(ws, env, name, **kw):
 
 
 def marked_transcribe(monkeypatch, fail=(), calls=None):
-    """Заглушка Whisper: текст сегмента содержит метку задачи (видно в .md и в саммари); fail — подстроки
-    меток, на которых распознавание падает."""
+    """Whisper stub: the segment text holds the job label (visible in the .md and the summary); fail — substrings
+    of labels on which transcription fails."""
     def fake(audio, model_name, language=None, task="transcribe", prompt=None, vad_filter=True,
              progress=None, label="", hotwords=None, batched=False, should_stop=None, **kw):
         if calls is not None:
@@ -65,13 +65,13 @@ def zip_names(job):
     return sorted(zipfile.ZipFile(job["outputs"][0]).namelist())
 
 
-# ============================================================ 1. восстановление после перезапуска
+# ============================================================ 1. restore after a restart
 
 def test_restart_orders_deferred_summary_after_plain_jobs(ws, monkeypatch, tmp_path):
-    """После перезапуска отложенное саммари встаёт в очередь ПОСЛЕ всех прочих задач, даже если создано раньше."""
+    """After a restart a deferred summary is queued AFTER all other jobs, even if it was created earlier."""
     monkeypatch.setattr(config, "STATE_FILE", str(tmp_path / "state.json"))
     q = queue.Queue()
-    monkeypatch.setattr(store, "JOB_QUEUE", q)  # настоящий воркер ждёт на своей очереди — не мешает
+    monkeypatch.setattr(store, "JOB_QUEUE", q)  # the real worker waits on its own queue — it does not interfere
     _idle_worker(ws)
     put_job(ws, id="deferred1", status="queued", summary=True, summary_deferred=True, started="2026-12-01T10:05:00",
             created="2026-12-01T10:00:00", transcript_done={"outputs": [], "stem": "x", "info": {}})
@@ -86,7 +86,7 @@ def test_restart_orders_deferred_summary_after_plain_jobs(ws, monkeypatch, tmp_p
 
 
 def test_restart_deferred_job_does_summary_only_no_retranscription(ws, local_env, wait_for, tmp_path):
-    """Задача отложена, сервис перезапустили: при возобновлении расшифровка не повторяется, делается только саммари."""
+    """Job deferred, service restarted: on resume the transcription is not repeated, only the summary runs."""
     _idle_worker(ws)
     local_env.unloads.clear()
     job, md = deferred_job(ws, local_env, "lec.mp3", id="rst1")
@@ -98,14 +98,14 @@ def test_restart_deferred_job_does_summary_only_no_retranscription(ws, local_env
     restored = ws.JOBS["rst1"]
     wait_for(lambda: restored["status"] in ("done", "error"), msg="восстановленная задача")
     assert restored["status"] == "done", restored.get("error")
-    assert len(local_env.calls) == calls                       # без повторного распознавания
+    assert len(local_env.calls) == calls                       # no second transcription
     assert any(Path(x).name.startswith("summary_") for x in restored["outputs"])
     assert "summary_deferred" not in restored
-    assert local_env.mgr.unloads >= 1                          # Whisper выгружен перед саммари
+    assert local_env.mgr.unloads >= 1                          # Whisper unloaded before the summary
     assert local_env.llm.start_args == [llm_mod.LLM_BATCH_ARGS]
 
 
-# ============================================================ 2. удаление (✕) отложенной задачи
+# ============================================================ 2. deleting (✕) a deferred job
 
 def test_delete_deferred_queued_job_with_files_removes_transcript(ws, local_env):
     _idle_worker(ws)
@@ -126,7 +126,7 @@ def test_delete_deferred_job_without_files_keeps_transcript(ws, local_env):
 
 
 def test_delete_deferred_job_releases_wait_request(ws, local_env):
-    """✕ на отложенной задаче снимает и ждущий запрос (wait=true), иначе он висит навсегда."""
+    """✕ on a deferred job also releases the waiting request (wait=true), otherwise it hangs forever."""
     _idle_worker(ws)
     job, md = deferred_job(ws, local_env, "lec.mp3", id="del3")
     ev = threading.Event()
@@ -135,7 +135,7 @@ def test_delete_deferred_job_releases_wait_request(ws, local_env):
     assert ev.is_set()
 
 
-# ============================================================ 3. wait=true для папки из двух файлов
+# ============================================================ 3. wait=true for a folder of two files
 
 def test_wait_true_folder_returns_only_after_both_summaries(ws, local_env, monkeypatch, wait_for):
     monkeypatch.setattr(api, "check_allowed_path", lambda p: None)
@@ -145,7 +145,7 @@ def test_wait_true_folder_returns_only_after_both_summaries(ws, local_env, monke
     for n in ("alpha.mp3", "beta.mp3"):
         (folder / n).write_bytes(b"ID3")
     gate = threading.Event()
-    local_env.gates["alpha.mp3"] = gate  # распознавание alpha держим, пока обе задачи не поставлены
+    local_env.gates["alpha.mp3"] = gate  # hold the alpha transcription until both jobs are queued
     box = {}
     th = threading.Thread(target=lambda: box.update(r=asgi_call(
         ws, "POST", "/v1/local/transcribe",
@@ -163,21 +163,21 @@ def test_wait_true_folder_returns_only_after_both_summaries(ws, local_env, monke
     assert all(j["summary_outputs"] for j in jobs)
 
 
-# ============================================================ 4. остановка в момент отложения
+# ============================================================ 4. a stop at the moment of deferral
 
 def test_stop_at_moment_of_deferral_wins_and_job_is_not_requeued(ws, local_env, monkeypatch, wait_for):
-    """Стоп пришёл ровно между «саммари ждут другие» и постановкой в очередь: задача должна остаться остановленной."""
+    """The stop arrived exactly between "summaries wait for the others" and requeueing: the job must stay stopped."""
     _idle_worker(ws)
     orig = store.summary_jobs_queued
     state = {}
 
     def stop_then_check(exclude=None):
         if exclude is not None and exclude == state.get("a"):
-            ws.JOBS[exclude]["stop_requested"] = True  # пользователь нажал «Остановить» в этот миг
+            ws.JOBS[exclude]["stop_requested"] = True  # the user pressed "Stop" at this moment
         return orig(exclude=exclude)
     monkeypatch.setattr(store, "summary_jobs_queued", stop_then_check)
     gate = threading.Event()
-    local_env.gates["alpha.mp3"] = gate  # alpha ждёт, пока известен её id и поставлена beta
+    local_env.gates["alpha.mp3"] = gate  # alpha waits until its id is known and beta is queued
     ja, ea = enqueue_local(ws, local_env, "alpha.mp3")
     state["a"] = ja["id"]
     jb, eb = enqueue_local(ws, local_env, "beta.mp3")
@@ -186,13 +186,13 @@ def test_stop_at_moment_of_deferral_wins_and_job_is_not_requeued(ws, local_env, 
     assert ja["status"] == "stopped", ja.get("status")
     assert "summary_deferred" not in ja
     assert eb.wait(10) and jb["status"] == "done", jb.get("error")
-    assert local_env.calls.count(f"job {ja['id']} alpha.mp3") == 1  # распознан один раз
+    assert local_env.calls.count(f"job {ja['id']} alpha.mp3") == 1  # transcribed once
 
 
-# ============================================================ 5. обычная задача между задачами с саммари
+# ============================================================ 5. a plain job between jobs with summaries
 
 def test_plain_job_between_summary_jobs_is_transcribed_before_summaries(ws, local_env, monkeypatch):
-    """Очередь: alpha(саммари), beta(саммари), plain(без саммари). Саммари alpha не начинается, пока plain не распознана."""
+    """Queue: alpha(summary), beta(summary), plain(no summary). The alpha summary does not start until plain is transcribed."""
     _idle_worker(ws)
     local_env.unloads.clear()
     base = fake_transcribe(local_env.gates, local_env.calls)
@@ -212,17 +212,17 @@ def test_plain_job_between_summary_jobs_is_transcribed_before_summaries(ws, loca
     assert ea.wait(10) and ja["status"] == "done", ja.get("error")
     assert eb.wait(10) and jb["status"] == "done", jb.get("error")
     assert ep.wait(10) and jp["status"] == "done", jp.get("error")
-    assert snap.get("llm_before_plain") == []                 # саммари ещё не начинались
+    assert snap.get("llm_before_plain") == []                 # summaries have not started yet
     names = [c.split(" ", 2)[2] for c in local_env.calls]
-    assert names == ["alpha.mp3", "beta.mp3", "plain.mp3"]  # распознавание: все, саммари — потом
+    assert names == ["alpha.mp3", "beta.mp3", "plain.mp3"]  # transcription: all of them, summaries later
     assert "summary_deferred" not in ja and "summary_deferred" not in jb
     assert all(any(Path(x).name.startswith("summary_") for x in j["outputs"]) for j in (ja, jb))
 
 
-# ============================================================ 6. задачи по ссылке YouTube (retry_at)
+# ============================================================ 6. YouTube link jobs (retry_at)
 
 def test_youtube_retry_summary_job_does_not_defer_others(ws, local_env, monkeypatch):
-    """Задача с summary, ждущая снятия блокировки YouTube (retry_at), не считается «саммари в очереди»."""
+    """A job with a summary waiting for a YouTube block to lift (retry_at) does not count as "summary in the queue"."""
     _idle_worker(ws)
     put_job(ws, id="ytwait", status="queued", kind="url", summary=True, retry_at=time.time() + 3600,
             path="https://example.com/v/1")
@@ -247,7 +247,7 @@ def test_summary_jobs_queued_excludes_self_and_plain_jobs(ws):
     assert store.summary_jobs_queued(exclude="other") is True
 
 
-# ============================================================ 7. пачка по ссылке: сбои по элементам
+# ============================================================ 7. a link batch: per-item failures
 
 def test_url_batch_one_item_transcription_fails_others_summarised(ws, url_env, monkeypatch):
     url_env.items = url_items("a.mp4", "b.mp4", "c.mp4")
@@ -283,13 +283,13 @@ def test_url_batch_one_summary_fails_others_still_summarised(ws, url_env, monkey
     assert any(n.endswith("summary_a.md") for n in names)
     assert any(n.endswith("summary_c.md") for n in names)
     assert not any(n.endswith("summary_b.md") for n in names)
-    assert any(n.endswith("b.md") for n in names)              # расшифровка b сохранена
+    assert any(n.endswith("b.md") for n in names)              # the b transcript is saved
     assert "_errors.txt" in names
 
 
 def test_url_todo_on_resume_keeps_only_done_items_without_duplicates(ws, url_env, tmp_path):
-    """Состояние после перезапуска: в sum_todo попадают только распознанные элементы, без дублей
-    из старого поля sum_pending."""
+    """State after a restart: sum_todo gets only transcribed items, without duplicates
+    from the old sum_pending field."""
     items = url_items("a.mp4", "b.mp4")
     ka = runners._item_key(items[0])
     kb = runners._item_key(items[1])
@@ -324,7 +324,7 @@ def test_url_single_item_srt_only_still_gets_summary(ws, url_env, monkeypatch):
     assert job["summary_outputs"]
 
 
-# ============================================================ 8. локальная пачка: srt без .md
+# ============================================================ 8. a local batch: srt without .md
 
 def test_local_two_srt_only_summary_jobs_do_not_retranscribe(ws, local_env, monkeypatch):
     _idle_worker(ws)
@@ -334,7 +334,7 @@ def test_local_two_srt_only_summary_jobs_do_not_retranscribe(ws, local_env, monk
 
     def capped(*a, **kw):
         count["n"] += 1
-        if count["n"] > 6:  # предохранитель от бесконечного цикла
+        if count["n"] > 6:  # a guard against an endless loop
             raise RuntimeError("цикл: распознавание повторяется")
         return base(*a, **kw)
     monkeypatch.setattr(transcribe_mod, "transcribe_audio", capped)
@@ -352,18 +352,18 @@ def test_local_two_srt_only_summary_jobs_do_not_retranscribe(ws, local_env, monk
 def test_redone_transcript_clears_summary_deferred_flag(ws, local_env):
     _idle_worker(ws)
     job, md = deferred_job(ws, local_env, "lec.mp3", id="stale1")
-    md.unlink()  # расшифровка пропала с диска
+    md.unlink()  # the transcript disappeared from disk
     runners.run_local_job(job)
     assert job["status"] == "done", job.get("error")
     assert "summary_deferred" not in job
 
 
-# ============================================================ 9. VRAM: free_vram_for_whisper и transcribe_audio
+# ============================================================ 9. VRAM: free_vram_for_whisper and transcribe_audio
 
 def test_free_vram_after_external_stop_resets_flag(llm_srv):
     llm_mod.llm.ensure(full_gpu=True)
     assert llm_mod.llm.full_gpu
-    llm_srv.models = None                          # модель остановили снаружи: порт молчит
+    llm_srv.models = None                          # the model was stopped from outside: the port is silent
     llm_srv.scripts.clear()
     llm_mod.llm.free_vram_for_whisper()
     assert llm_mod.llm.full_gpu is False
@@ -372,7 +372,7 @@ def test_free_vram_after_external_stop_resets_flag(llm_srv):
 
 def test_free_vram_after_other_profile_took_port_resets_flag(llm_srv):
     llm_mod.llm.ensure(full_gpu=True)
-    llm_srv.models = ["qwen-coder"]                # на порту чужой профиль: наша модель выгружена
+    llm_srv.models = ["qwen-coder"]                # another profile on the port: our model is unloaded
     llm_srv.scripts.clear()
     llm_mod.llm.free_vram_for_whisper()
     assert llm_mod.llm.full_gpu is False
@@ -406,7 +406,7 @@ def test_transcribe_audio_stop_before_load_does_not_touch_text_model(ws, monkeyp
     assert order == []
 
 
-# ------------------------------------------------------------ правки после ревью: VRAM и пачка без .md
+# ------------------------------------------------------------ review fixes: VRAM and a batch without .md
 
 def test_free_vram_waits_for_busy_model_then_unloads(llm_srv, monkeypatch):
     llm_mod.llm.ensure(full_gpu=True)
@@ -415,7 +415,7 @@ def test_free_vram_waits_for_busy_model_then_unloads(llm_srv, monkeypatch):
     threading.Timer(0.8, lambda: setattr(llm_srv, "busy", False)).start()
     t0 = time.monotonic()
     llm_mod.llm.free_vram_for_whisper()
-    assert time.monotonic() - t0 >= 0.5                          # ждал, пока модель освободится
+    assert time.monotonic() - t0 >= 0.5                          # waited until the model was free
     assert llm_srv.scripts == [llm_srv.STOP] and not llm_mod.llm.full_gpu
 
 
@@ -431,14 +431,14 @@ def test_free_vram_silent_server_resets_flag_after_retries(llm_srv, monkeypatch)
     monkeypatch.setattr(llm_mod, "LLM_SILENT_SECONDS", 0.6)
     llm_mod.llm.ensure(full_gpu=True)
     llm_srv.scripts.clear()
-    llm_srv.models = None                                        # сервер не отвечает
+    llm_srv.models = None                                        # the server does not answer
     llm_mod.llm.free_vram_for_whisper()
     assert not llm_mod.llm.full_gpu and llm_srv.scripts == []
 
 
 def test_failed_start_with_model_up_keeps_full_gpu_flag(llm_srv):
     llm_srv.models = None
-    llm_srv.start_code = 1                                       # скрипт вернул ошибку, но сервер поднялся
+    llm_srv.start_code = 1                                       # the script returned an error, but the server came up
     with pytest.raises(RuntimeError):
         llm_mod.llm.ensure(full_gpu=True)
     assert llm_mod.llm.full_gpu
@@ -461,7 +461,7 @@ def test_stop_last_deferred_job_unloads_text_model(ws, local_env, wait_for):
     j2, e2 = enqueue_local(ws, local_env, "s2.mp3")
     ev1.set()
     wait_for(lambda: j1.get("summary_deferred") and j1["status"] == "queued", msg="first deferred")
-    worker_mod.stop(j2["id"])                                    # вторая ещё не распознана — снята
+    worker_mod.stop(j2["id"])                                    # the second one is not transcribed yet — removed
     ev2.set()
     wait_for(lambda: j1["status"] == "done", timeout=10)
     local_env.unloads.clear()
@@ -476,16 +476,16 @@ def test_url_batch_without_md_summarises_each_item_right_away(ws, url_env, monke
     job, ev = ws.enqueue_url_job("https://example.com/list", "large-v3", ["srt"], "ru", "transcribe", None,
                                  None, True, False, summary=True, summary_lang="ru")
     assert ev.wait(10) and job["status"] == "done", job.get("error")
-    assert [o[0] for o in order] == ["tr", "sum", "tr", "sum"]   # без .md — как раньше, без второй фазы
+    assert [o[0] for o in order] == ["tr", "sum", "tr", "sum"]   # without .md — as before, no second phase
     assert url_env.llm.start_args == []
 
 
 def test_free_vram_short_silence_is_not_treated_as_stopped(llm_srv, monkeypatch):
-    """Модель могла ещё грузиться после неудачного старта: короткое молчание — ждать, не отдавать VRAM."""
+    """The model may still be loading after a failed start: a short silence — wait, do not give away VRAM."""
     monkeypatch.setattr(llm_mod, "LLM_SILENT_SECONDS", 5)
     llm_mod.llm.ensure(full_gpu=True)
     llm_srv.scripts.clear()
     llm_srv.models = None
     threading.Timer(0.8, lambda: setattr(llm_srv, "models", [llm_mod.LLM_MODEL])).start()
     llm_mod.llm.free_vram_for_whisper()
-    assert llm_srv.scripts == [llm_srv.STOP] and not llm_mod.llm.full_gpu  # дождался ответа и выгрузил
+    assert llm_srv.scripts == [llm_srv.STOP] and not llm_mod.llm.full_gpu  # got an answer and unloaded

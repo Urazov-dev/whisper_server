@@ -1,4 +1,4 @@
-"""Страница собирается из web/index.html + web/style.css + web/app.js в один документ."""
+"""The page is assembled from web/index.html + web/style.css + web/app.js into one document."""
 import os
 import subprocess
 import sys

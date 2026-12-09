@@ -718,3 +718,17 @@ def test_dr_file_name_in_code_matches_whole_name_only(tmp_path):
     (tmp_path / "doc.md").write_text("`x.py` and `_errors.txt`\n", encoding="utf-8")
     res = check_doc_refs.check(["doc.md"], tmp_path)
     assert [m["ref"] for m in res["missing"]] == ["x.py"]
+
+
+def test_mi_example_index_inside_code_fence_is_not_ours(tmp_path):
+    """MANUAL §14 shows a transcript example with INDEX markers inside a ``` block: only the real block counts."""
+    text = ("# T\n<!-- INDEX:START -->\nold\n<!-- INDEX:END -->\n\n## A\n> about a\n\n```markdown\n"
+            "<!-- INDEX:START -->\n## Example\n<!-- INDEX:END -->\n```\n\n## B\n> about b\n")
+    p = tmp_path / "doc.md"
+    p.write_text(text, encoding="utf-8")
+    update_manual_index.build(p)
+    out = p.read_text(encoding="utf-8")
+    assert "old" not in out and "## Example" in out
+    assert out.count("| A | about a |") == 1 and out.count("| B | about b |") == 1
+    update_manual_index.build(p)
+    assert p.read_text(encoding="utf-8") == out

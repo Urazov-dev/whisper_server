@@ -1,21 +1,21 @@
-"""Исключения, общие для сервера и пакета app.
+"""Exceptions shared by the server and the app package.
 
-JobStopped: пользователь остановил задачу (не ошибка); его бросают и код app/jobs, и клиент
-LLM (app.summary.llm), а ловит app/jobs/worker.py. YtBlocked: YouTube просит подтвердить, что это не бот.
-err_text: текст ошибки без ANSI-кодов yt-dlp. Зависимостей нет (только re).
-Легко сломать: JobStopped и YtBlocked должны оставаться ОДНИМИ объектами: app/jobs и whisper_server.py импортируют их
-отсюда, а не определяет заново, иначе except JobStopped перестанет ловить остановку из LLM.
+JobStopped: the user stopped a job (not an error); raised by app/jobs code and by the LLM client
+(app.summary.llm), caught in app/jobs/worker.py. YtBlocked: YouTube asks to confirm this is not a bot.
+err_text: error text without yt-dlp ANSI codes. No dependencies (only re).
+Easy to break: JobStopped and YtBlocked must stay the SAME objects: app/jobs and whisper_server.py import them
+from here instead of defining them again, otherwise except JobStopped stops catching a stop from the LLM.
 """
 import re
 
 
 class JobStopped(Exception):
-    """Пользователь остановил задачу (POST /v1/jobs/{id}/stop) — не ошибка."""
+    """The user stopped the job (POST /v1/jobs/{id}/stop) — not an error."""
 
 
 class YtBlocked(RuntimeError):
-    """YouTube требует подтвердить, что запрос не от бота: ждать или обновить cookies.
-    need_cookies — cookies ещё не подключены (появятся — задачу можно повторить сразу)."""
+    """YouTube wants confirmation that the request is not from a bot: wait or refresh cookies.
+    need_cookies — cookies are not connected yet (once they are, the job can be retried at once)."""
 
     def __init__(self, need_cookies):
         self.need_cookies = need_cookies
@@ -24,5 +24,5 @@ class YtBlocked(RuntimeError):
 
 
 def err_text(e):
-    """Текст ошибки без цветовых ANSI-кодов yt-dlp."""
+    """Error text without yt-dlp ANSI colour codes."""
     return re.sub(r"\x1b\[[0-9;]*m", "", str(e))

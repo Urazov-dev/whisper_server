@@ -1,7 +1,7 @@
-"""Общие настройки тестов. Ничего не запускает на портах и не грузит модель Whisper.
+"""Shared test settings. Nothing listens on ports and the Whisper model is never loaded.
 
-Переменные окружения выставляются ДО импорта whisper_server: хранилище и лог — во временной папке,
-whisper.env не читается, API_KEY пуст (аутентификация выключена по умолчанию)."""
+Environment variables are set BEFORE whisper_server is imported: storage and log go to a temp folder,
+whisper.env is not read, API_KEY is empty (authentication off by default)."""
 import importlib
 import os
 import sys
@@ -23,22 +23,22 @@ os.environ["WHISPER_ENV_FILE"] = str(_TMP / "no-such.env")
 os.environ["API_KEY"] = ""
 os.environ["DEVICE"] = "cpu"
 os.environ["COMPUTE_TYPE"] = "int8"
-os.environ["STATE_FILE"] = str(_TMP / "jobs_state.json")  # не трогать боевой jobs_state.json
+os.environ["STATE_FILE"] = str(_TMP / "jobs_state.json")  # never touch the real jobs_state.json
 os.environ["URL_RETRY_DELAY"] = "0"
 
 
-# текстовая модель: порт 0 — соединение отказывает сразу (закрытый порт на Windows отказывает за ~2 с);
-# llama-server на 8080 не трогаем
+# text model: port 0 — the connection is refused at once (a closed port on Windows takes ~2 s to refuse);
+# llama-server on 8080 is left alone
 os.environ["LLM_URL"] = "http://127.0.0.1:0"
 
-# только после окружения и sys.path: app.config читает настройки при импорте
+# only after the environment and sys.path: app.config reads settings at import
 from app import config  # noqa: E402
 from app.jobs import runners
 
 
 @pytest.fixture(scope="session")
 def ws():
-    """Модуль whisper_server (импорт поднимает фоновый воркер очереди, модель не загружается)."""
+    """The whisper_server module (importing it starts the background queue worker; the model is not loaded)."""
     return importlib.import_module("whisper_server")
 
 
@@ -52,19 +52,19 @@ def _no_powershell(path):
 
 @pytest.fixture(autouse=True)
 def clean_jobs(ws, monkeypatch):
-    """Каждый тест получает пустой список задач; реальная транскрибация подменена заглушкой.
+    """Every test gets an empty job list; real transcription is replaced with a stub.
 
-    Фоновые потоки (выгрузка текстовой модели после остановки и т.п.) создаются с target «run» и
-    могут пережить тест: без ожидания они дёргают фейковый llama-server СЛЕДУЮЩЕГО теста (отсюда 503).
-    Поэтому в конце теста ждём такие потоки, созданные во время теста."""
+    Background threads (text model unload after a stop etc.) are created with target "run" and
+    may outlive the test: without waiting they hit the fake llama-server of the NEXT test (hence 503).
+    So at the end of a test we wait for such threads created during it."""
     before = set(threading.enumerate())
     monkeypatch.setattr(runners, "run_local_job", _noop_job)
     monkeypatch.setattr(runners, "run_url_job", _noop_job)
     monkeypatch.setattr(importlib.import_module("app.jobs.md_summary"), "run_md_job", _noop_job)
     monkeypatch.setattr(config, "API_KEY", "")
-    # llm_mod — модуль, который реально хранит экземпляр llm (в whisper_server его нет); импорт после env выше
+    # llm_mod — the module that really holds the llm instance (whisper_server does not have it); imported after the env above
     llm_mod = importlib.import_module("app.summary.llm")
-    monkeypatch.setattr(llm_mod.llm, "_script", _no_powershell)  # страховка: без своего фейка не запускать ps1
+    monkeypatch.setattr(llm_mod.llm, "_script", _no_powershell)  # safety net: never run ps1 without a fake
     with ws.JOBS_LOCK:
         ws.JOBS.clear()
         ws.JOB_EVENTS.clear()
@@ -79,7 +79,7 @@ def clean_jobs(ws, monkeypatch):
 
 @pytest.fixture
 def wait_for():
-    """Ждёт условие (опрос каждые 10 мс), иначе падает по таймауту."""
+    """Waits for a condition (polling every 10 ms), otherwise fails on timeout."""
     def _wait(pred, timeout=5.0, msg="condition"):
         end = time.time() + timeout
         while time.time() < end:

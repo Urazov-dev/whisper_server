@@ -1,7 +1,7 @@
-"""Граничные случаи саммари из готового .md: загрузка (POST /v1/summary/md), задача kind="md" (ошибки, повтор,
-стоп, удаление с файлами, stop-all), перезапуск (восстановление из STATE_FILE), пачка вместе с аудио в очереди,
-GET /v1/jobs/{id}/result, страница (node). Офлайн: Whisper, llama-server и выгрузки — заглушки из test_summary.py.
-Ошибки приложения помечены xfail(strict=True) с префиксом BUG."""
+"""Edge cases of a summary from a ready .md: upload (POST /v1/summary/md), a kind="md" job (errors, rerun,
+stop, delete with files, stop-all), restart (restore from STATE_FILE), a batch together with audio in the queue,
+GET /v1/jobs/{id}/result, the page (node). Offline: Whisper, llama-server and unloads are stubs from test_summary.py.
+Application bugs are marked xfail(strict=True) with the BUG prefix."""
 import json
 import queue
 import threading
@@ -15,19 +15,19 @@ import pytest
 import app.summary.llm as llm_mod
 from app import config, models as models_mod, transcribe as transcribe_mod, uploads
 from app.jobs import md_summary, store, worker as worker_mod
-from test_md_summary import MD, enqueue_md, post_md  # хелперы тех же тестов
-from test_summary import (  # фикстуры и хелперы тестов саммари
+from test_md_summary import MD, enqueue_md, post_md  # helpers of the same tests
+from test_summary import (  # fixtures and helpers of the summary tests
     FakeManager, _idle_worker, asgi_call, enqueue_local, llm_srv, local_env, multipart, needs_node,
     real_runners, run_page)
 
-REAL_QUEUE = store.JOB_QUEUE  # очередь, которую читает общий воркер (тесты подменяют store.JOB_QUEUE на время)
+REAL_QUEUE = store.JOB_QUEUE  # the queue the shared worker reads (tests replace store.JOB_QUEUE for a while)
 
 
-# ------------------------------------------------------------ помощники
+# ------------------------------------------------------------ helpers
 
 @pytest.fixture
 def parked(monkeypatch):
-    """Задачи попадают в очередь, которую воркер не читает: состояние «в очереди» без запуска."""
+    """Jobs go into a queue the worker does not read: the "queued" state without a start."""
     q = queue.Queue()
     monkeypatch.setattr(store, "JOB_QUEUE", q)
     return q
@@ -38,7 +38,7 @@ def use_real_queue(monkeypatch):
 
 
 def hold_chat(llm):
-    """Саммари держится на старте потока llama-server, пока тест не отпустит. Возвращает (entered, release)."""
+    """The summary is held at the start of the llama-server stream until the test releases it. Returns (entered, release)."""
     entered, release = threading.Event(), threading.Event()
 
     def hook():
@@ -49,21 +49,21 @@ def hold_chat(llm):
 
 
 def hold_audio(ws, env, name):
-    """Аудио без саммари, которое держит воркер, пока тест не отпустит (задача «занимает» очередь)."""
+    """Audio without a summary that holds the worker until the test releases it (the job "occupies" the queue)."""
     env.gates[name] = threading.Event()
     job, _ = enqueue_local(ws, env, name, summary=False)
     return job, env.gates[name]
 
 
 def spy(monkeypatch, env):
-    """Порядок шагов: ("tr", метка) распознавание, ("sum", имя) саммари, ("whisper_unload",) выгрузка Whisper."""
+    """Order of steps: ("tr", label) transcription, ("sum", name) summary, ("whisper_unload",) Whisper unload."""
     order = []
-    prev_tr = transcribe_mod.transcribe_audio  # уже подменён фейком из local_env (с воротами)
+    prev_tr = transcribe_mod.transcribe_audio  # already replaced by the fake from local_env (with gates)
     real_js = store.job_summary
     real_unload = env.mgr.unload
 
     def tr(audio, *a, label="", **kw):
-        name = label.split(" ")[-1]                          # метка: «job <id> <имя>»
+        name = label.split(" ")[-1]                          # label: "job <id> <name>"
         order.append(("tr", name))
         return prev_tr(audio, *a, label=label, **kw)
 
@@ -88,7 +88,7 @@ def md_file(folder, name, data=MD):
 
 
 def fixed_clock(monkeypatch):
-    """Суффикс времени детерминирован: 10:00:00 для всех запросов теста."""
+    """The time suffix is deterministic: 10:00:00 for all requests of the test."""
     class FixedDT(datetime):
         @classmethod
         def now(cls, tz=None):
@@ -102,7 +102,7 @@ def set_inbox(monkeypatch, tmp_path):
 
 
 def no_files(folder):
-    """Папки дня могут остаться (их создаёт day_dir); важно — что ни одного файла не сохранено."""
+    """Day folders may remain (day_dir creates them); what matters is that no file is saved."""
     return not folder.exists() or not any(p.is_file() for p in folder.rglob("*"))
 
 
@@ -111,7 +111,7 @@ def post_raw(ws, files, fields=None):
     return asgi_call(ws, "POST", "/v1/summary/md", multipart=(body, ctype))
 
 
-# ============================================================ 1. загрузка: имена и файлы
+# ============================================================ 1. upload: names and files
 
 def test_upper_case_extension_accepted(ws, monkeypatch, tmp_path):
     set_inbox(monkeypatch, tmp_path)
@@ -134,7 +134,7 @@ def test_windows_path_in_filename_is_cut_to_name(ws, monkeypatch, tmp_path):
     r = post_md(ws, [("..\\..\\evil\\lec.md", MD)])
     assert r["status"] == 200, r["body"]
     p = Path(r["json"]["jobs"][0]["path"])
-    assert p.name == "lec.md" and p.parent.parent == inbox   # внутри папки дня, не выше INBOX
+    assert p.name == "lec.md" and p.parent.parent == inbox   # inside the day folder, not above INBOX
 
 
 @pytest.mark.parametrize("name", ["notes.md.mp3", "lec.mdx", "lec.md.", "lec.md/evil.mp3", "lec.md "])
@@ -153,7 +153,7 @@ def test_bare_dot_md_name_keeps_md_suffix(ws, monkeypatch, tmp_path):
 
 
 def test_same_name_in_two_requests_no_overwrite(ws, monkeypatch, tmp_path):
-    """Повтор того же файла отдельным запросом: второй не затирает первый, получает суффикс времени."""
+    """The same file again in a separate request: the second does not overwrite the first, it gets a time suffix."""
     set_inbox(monkeypatch, tmp_path)
     fixed_clock(monkeypatch)
     a = post_md(ws, [("lec.md", b"# first\n")])["json"]["jobs"][0]
@@ -175,10 +175,10 @@ def test_three_same_name_files_in_one_request_none_overwritten(ws, monkeypatch, 
 
 def test_second_file_too_large_keeps_nothing(ws, monkeypatch, tmp_path):
     inbox = set_inbox(monkeypatch, tmp_path)
-    monkeypatch.setattr(md_summary, "MAX_MD_BYTES", 2 * uploads.CHUNK)  # лимит 2 МБ
+    monkeypatch.setattr(md_summary, "MAX_MD_BYTES", 2 * uploads.CHUNK)  # 2 MB limit
     r = post_md(ws, [("a.md", MD), ("b.md", b"x" * (2 * uploads.CHUNK + 1))])
     assert r["status"] == 400 and "больше" in r["body"].decode("utf-8")
-    assert no_files(inbox) and not ws.JOBS                         # и первый, и недокачанный — удалены
+    assert no_files(inbox) and not ws.JOBS                         # both the first and the partial one are deleted
 
 
 def test_size_limit_boundary_exact_ok_plus_one_rejected(ws, monkeypatch, tmp_path):
@@ -204,7 +204,7 @@ def test_bom_only_file_is_empty(ws, monkeypatch, tmp_path):
 
 
 def test_valid_md_then_audio_in_batch_keeps_nothing(ws, monkeypatch, tmp_path):
-    """Расширения проверяются до сохранения: ни один файл пачки не остаётся на диске."""
+    """Extensions are checked before saving: no file of the batch stays on disk."""
     inbox = set_inbox(monkeypatch, tmp_path)
     r = post_md(ws, [("a.md", MD), ("b.mp3", b"ID3")])
     assert r["status"] == 400 and "b.mp3" in r["body"].decode("utf-8")
@@ -228,7 +228,7 @@ def test_summary_lang_default_and_unknown_fall_back_to_en(ws, monkeypatch, tmp_p
 def test_api_key_missing_keeps_nothing(ws, monkeypatch, tmp_path):
     inbox = set_inbox(monkeypatch, tmp_path)
     monkeypatch.setattr(config, "API_KEY", "secret")
-    r = post_raw(ws, [("files", "a.md", MD)])  # без заголовка Authorization
+    r = post_raw(ws, [("files", "a.md", MD)])  # no Authorization header
     assert r["status"] == 401
     assert no_files(inbox) and not ws.JOBS
 
@@ -251,7 +251,7 @@ def test_parallel_uploads_with_distinct_names_all_kept(ws, monkeypatch, tmp_path
     assert len(list(inbox.rglob("lec *.md"))) == 5
 
 
-# ============================================================ 2. задача kind="md": выполнение и ошибки
+# ============================================================ 2. kind="md" job: execution and errors
 
 def test_md_summary_language_from_request_is_used(ws, local_env):
     _idle_worker(ws)
@@ -262,7 +262,7 @@ def test_md_summary_language_from_request_is_used(ws, local_env):
 
 
 def test_md_frontmatter_language_wins_over_request(ws, local_env):
-    """.md, сделанный этим сервером (frontmatter language), сохраняет язык записи."""
+    """.md made by this server (frontmatter language) keeps the recording language."""
     _idle_worker(ws)
     text = "---\nlanguage: ru\n---\n# Лекция\n\nтекст\n".encode("utf-8")
     p = md_file(local_env.tmp, "fm.md", text)
@@ -273,7 +273,7 @@ def test_md_frontmatter_language_wins_over_request(ws, local_env):
 
 def test_md_job_emptied_after_enqueue_is_error(ws, local_env):
     _idle_worker(ws)
-    _, gate = hold_audio(ws, local_env, "blocker.mp3")      # воркер занят, md ждёт в очереди
+    _, gate = hold_audio(ws, local_env, "blocker.mp3")      # the worker is busy, the md waits in the queue
     p = md_file(local_env.tmp, "emptied.md")
     job, ev = md_summary.enqueue_md_summary(p, local_env.tmp, "ru")
     p.write_bytes(b"  \n")
@@ -285,14 +285,14 @@ def test_md_job_too_big_at_run_is_error(ws, local_env, monkeypatch):
     _idle_worker(ws)
     _, gate = hold_audio(ws, local_env, "blocker2.mp3")
     job, ev = md_summary.enqueue_md_summary(md_file(local_env.tmp, "grew.md"), local_env.tmp, "ru")
-    monkeypatch.setattr(md_summary, "MAX_MD_BYTES", 5)      # лимит ужесточён после постановки
+    monkeypatch.setattr(md_summary, "MAX_MD_BYTES", 5)      # the limit was tightened after queueing
     gate.set()
     assert ev.wait(10) and job["status"] == "error" and "больше" in job["error"]
 
 
 def test_md_summary_empty_model_reply_is_error_without_file(ws, local_env):
     _idle_worker(ws)
-    local_env.llm.reply = []                                # модель ответила пусто
+    local_env.llm.reply = []                                # the model answered with nothing
     job, ev = enqueue_md(local_env, "empty_reply.md")
     assert ev.wait(10) and job["status"] == "error"
     assert "пуст" in job["error"]
@@ -326,7 +326,7 @@ def test_md_job_result_plain_404_summary_200(ws, local_env):
     _idle_worker(ws)
     job, ev = enqueue_md(local_env, "res.md")
     assert ev.wait(10) and job["status"] == "done", job.get("error")
-    assert asgi_call(ws, "GET", f"/v1/jobs/{job['id']}/result?fmt=md")["status"] == 404   # расшифровки нет
+    assert asgi_call(ws, "GET", f"/v1/jobs/{job['id']}/result?fmt=md")["status"] == 404   # there is no transcript
     summ = asgi_call(ws, "GET", f"/v1/jobs/{job['id']}/result?summary=1&fmt=md")
     assert summ["status"] == 200
     assert summ["body"] == (local_env.tmp / "summary_res.md").read_bytes()
@@ -342,7 +342,7 @@ def test_md_job_result_404_while_queued(ws, local_env):
     assert ev.wait(10)
 
 
-# ============================================================ 3. стоп, удаление, stop-all
+# ============================================================ 3. stop, delete, stop-all
 
 def test_stop_queued_md_never_runs(ws, local_env):
     _idle_worker(ws)
@@ -352,7 +352,7 @@ def test_stop_queued_md_never_runs(ws, local_env):
     assert r["status"] == 200 and r["json"]["was"] == "queued"
     assert job["status"] == "stopped"
     gate.set()
-    time.sleep(0.3)                                         # воркер доберётся до снятой задачи
+    time.sleep(0.3)                                         # the worker will reach the removed job
     assert job["status"] == "stopped"
     assert not (local_env.tmp / "summary_skip.md").exists()
     assert local_env.llm.requests == []
@@ -395,7 +395,7 @@ def test_delete_done_md_with_files_removes_summary_keeps_source(ws, local_env):
     r = asgi_call(ws, "DELETE", f"/v1/jobs/{job['id']}?files=true")
     assert r["status"] == 200 and r["json"]["deleted"] == 1
     assert not summary.exists()
-    assert Path(job["path"]).is_file()                      # загруженный .md не трогается (как исходник аудио)
+    assert Path(job["path"]).is_file()                      # the uploaded .md is left alone (like the audio source)
     assert job["id"] not in ws.JOBS
 
 
@@ -418,7 +418,7 @@ def test_delete_queued_md_with_files_removes_nothing(ws, local_env, parked):
 
 
 def test_delete_running_md_with_files_removes_old_summary_after_stop(ws, local_env, wait_for):
-    """Повтор готовой задачи, ✕ с файлами во время прогона: прежнее саммари снимается после остановки."""
+    """Rerun of a finished job, ✕ with files during the run: the previous summary is removed after the stop."""
     _idle_worker(ws)
     job, ev = enqueue_md(local_env, "rdel.md")
     assert ev.wait(10) and job["status"] == "done"
@@ -441,12 +441,12 @@ def test_stop_all_with_running_and_queued_md(ws, local_env, wait_for):
     entered, release = hold_chat(local_env.llm)
     j1, e1 = enqueue_md(local_env, "sa1.md")
     assert entered.wait(10)
-    # второй — в очереди за первым (воркер занят первым)
+    # the second is queued behind the first (the worker is busy with the first)
     j2, _ = md_summary.enqueue_md_summary(md_file(local_env.tmp, "sa2.md"), local_env.tmp, "ru", deferred=True)
     r = asgi_call(ws, "POST", "/v1/jobs/stop-all")
     assert r["status"] == 200
     assert r["json"]["stopping"] == [j1["id"]] and r["json"]["stopped"] == [j2["id"]]
-    assert local_env.mgr.unloads == 0 and local_env.unloads == []  # выгрузит воркер, когда остановит идущую
+    assert local_env.mgr.unloads == 0 and local_env.unloads == []  # the worker unloads when it stops the running one
     release.set()
     local_env.llm.before_stream = None
     assert e1.wait(10) and j1["status"] == "stopped"
@@ -475,12 +475,12 @@ def test_stop_last_deferred_md_unloads_llm_only_when_last(ws, parked, monkeypatc
     a = md_summary.enqueue_md_summary(md_file(tmp_path, "s1.md"), tmp_path, "ru", deferred=True)[0]
     b = md_summary.enqueue_md_summary(md_file(tmp_path, "s2.md"), tmp_path, "ru", deferred=True)[0]
     assert asgi_call(ws, "POST", f"/v1/jobs/{a['id']}/stop")["status"] == 200
-    assert unloads == []                                    # b ещё ждёт саммари пачки
+    assert unloads == []                                    # b still waits for the batch summary
     assert asgi_call(ws, "POST", f"/v1/jobs/{b['id']}/stop")["status"] == 200
-    assert unloads == [1]                                   # последняя отложенная снята — модель выгружена
+    assert unloads == [1]                                   # the last deferred one is removed — the model is unloaded
 
 
-# ============================================================ 4. перезапуск (STATE_FILE)
+# ============================================================ 4. restart (STATE_FILE)
 
 def _write_state(jobs):
     Path(config.STATE_FILE).write_text(
@@ -489,7 +489,7 @@ def _write_state(jobs):
 
 
 def _md_job(env, name, deferred=False, **changes):
-    """Задача kind=md в том виде, как её сохранил бы save_jobs (очередь подменена — воркер её не берёт)."""
+    """A kind=md job as save_jobs would have saved it (the queue is replaced — the worker does not take it)."""
     job, _ = md_summary.enqueue_md_summary(md_file(env.tmp, name), env.tmp, "ru", deferred=deferred)
     job = dict(job)
     job.update(changes)
@@ -513,7 +513,7 @@ def test_restart_queued_md_summarized_without_whisper(ws, local_env, parked, mon
     wait_for(lambda: restored["status"] in ("done", "error"), timeout=10, msg="restored finished")
     assert restored["status"] == "done", restored.get("error")
     assert (local_env.tmp / "summary_restart.md").is_file()
-    assert local_env.calls == [] and local_env.mgr.unloads == 0   # Whisper не вызывался
+    assert local_env.calls == [] and local_env.mgr.unloads == 0   # Whisper was not called
 
 
 def test_restart_running_md_resumes_and_counts(ws, local_env, parked, monkeypatch, wait_for):
@@ -531,11 +531,11 @@ def test_restart_running_md_resumes_and_counts(ws, local_env, parked, monkeypatc
 def test_restart_running_md_with_stop_requested_is_stopped(ws, local_env, parked, monkeypatch):
     _idle_worker(ws)
     job = _md_job(local_env, "stopped_restart.md", status="running", stop_requested=True)
-    parked.queue.clear()                                    # постановка задачи в тесте — не то, что проверяем
+    parked.queue.clear()                                    # queueing the job in the test is not what we check
     _reset_with_state(ws, [job])
     assert store.restore_jobs() == 0
     assert ws.JOBS[job["id"]]["status"] == "stopped"
-    assert parked.empty()                                   # restore не ставит остановленную в очередь
+    assert parked.empty()                                   # restore does not queue a stopped job
 
 
 def test_restart_md_over_max_resumes_is_error(ws, local_env, parked, monkeypatch):
@@ -566,13 +566,13 @@ def test_restart_done_md_summary_still_downloadable(ws, local_env, parked, monke
     job = _md_job(local_env, "kept.md", status="done", progress=100, outputs=[str(summary)],
                   summary_outputs=[str(summary)])
     _reset_with_state(ws, [job])
-    assert store.restore_jobs() == 0                        # готовая — не в очередь
+    assert store.restore_jobs() == 0                        # a finished one is not queued
     r = asgi_call(ws, "GET", f"/v1/jobs/{job['id']}/result?summary=1&fmt=md")
     assert r["status"] == 200 and r["body"] == summary.read_bytes()
 
 
 def test_restart_orders_audio_and_plain_md_before_deferred_batch(ws, local_env, parked, monkeypatch):
-    """Восстановление: отложенное саммари пачки — после всех распознаваний и обычных задач."""
+    """Restore: a deferred batch summary goes after all transcriptions and plain jobs."""
     _idle_worker(ws)
     audio = {"id": "aud00001", "kind": None, "path": str(local_env.tmp / "x.mp3"), "status": "queued",
              "created": "2026-12-09T09:00:00", "started": None, "summary": True, "formats": ["md"],
@@ -589,10 +589,10 @@ def test_restart_orders_audio_and_plain_md_before_deferred_batch(ws, local_env, 
     assert order == [audio["id"], plain_md["id"], batch["id"]]
 
 
-# ============================================================ 5. пачка .md вместе с аудио в очереди
+# ============================================================ 5. a .md batch together with audio in the queue
 
 def test_mixed_queue_audio_then_md_batch_then_audio_summary(ws, local_env, monkeypatch, wait_for):
-    """Очередь: распознавание A (держим) → пачка .md из двух → аудио B с саммари."""
+    """Queue: transcription A (held) → a batch of two .md → audio B with a summary."""
     _idle_worker(ws)
     order = spy(monkeypatch, local_env)
     jx, gate = hold_audio(ws, local_env, "gate.mp3")
@@ -606,8 +606,8 @@ def test_mixed_queue_audio_then_md_batch_then_audio_summary(ws, local_env, monke
     assert order[0] == ("tr", "gate.mp3")
     i = order.index
     assert i(("sum", "m1.md")) < i(("sum", "m2.md")) < i(("tr", "y.mp3")) < i(("sum", "y.mp3"))
-    assert i(("whisper_unload",)) < i(("sum", "m1.md"))     # перед саммари пачки Whisper выгружен
-    assert local_env.unloads == [1]                         # модель выгружена один раз — после последней саммари
+    assert i(("whisper_unload",)) < i(("sum", "m1.md"))     # Whisper is unloaded before the batch summary
+    assert local_env.unloads == [1]                         # the model is unloaded once — after the last summary
     assert local_env.llm.start_args[0] == llm_mod.LLM_BATCH_ARGS
 
 
@@ -618,19 +618,19 @@ def test_md_batch_only_unloads_llm_once_and_md_not_transcribed(ws, local_env, mo
     m2, e2 = enqueue_md(local_env, "bb2.md", deferred=True)
     assert e1.wait(10) and e2.wait(10)
     assert m1["status"] == m2["status"] == "done"
-    assert [o for o in order if o[0] == "tr"] == []         # .md не распознаются
+    assert [o for o in order if o[0] == "tr"] == []         # .md files are not transcribed
     assert local_env.unloads == [1]
 
 
 def test_single_md_does_not_switch_model_to_full_gpu(ws, local_env):
-    """Одиночная .md (не пачка) не переводит текстовую модель на весь GPU."""
+    """A single .md (not a batch) does not move the text model onto the whole GPU."""
     _idle_worker(ws)
     job, ev = enqueue_md(local_env, "single.md")
     assert ev.wait(10) and job["status"] == "done"
     assert local_env.llm.start_args == []
 
 
-# ============================================================ 6. страница (node): .md в выборе файлов
+# ============================================================ 6. page (node): .md in the file picker
 
 @needs_node
 def test_page_md_with_transcribe_shows_message_and_posts_nothing(ws):
@@ -638,7 +638,7 @@ def test_page_md_with_transcribe_shows_message_and_posts_nothing(ws):
                    expr="JSON.stringify({up: __api.byId.up.textContent, want: __api.t('mdNeedsSum')})",
                    files=["Лекция.md"])
     out = json.loads(res["result"])
-    assert out["up"] == out["want"] and out["up"]           # текст сообщения, не пусто
+    assert out["up"] == out["want"] and out["up"]           # the message text, not empty
     assert [f for f in res["fetches"] if f["method"] == "POST"] == []
     assert res["xhr"] == []
 

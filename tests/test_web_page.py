@@ -1,4 +1,4 @@
-"""Веб-страница GET / : простые проверки строк разметки и JS (браузера здесь нет)."""
+"""Web page GET / : simple string checks of the markup and JS (no browser here)."""
 from fastapi.routing import APIRoute
 
 
@@ -6,7 +6,7 @@ def test_root_route_returns_html_page(ws):
     routes = [r for r in ws.app.routes if isinstance(r, APIRoute) and r.path == "/"]
     assert routes and "GET" in routes[0].methods
     assert routes[0].endpoint is ws.web_page
-    assert ws.web_page() == ws.WEB_PAGE  # response_class=HTMLResponse оборачивает строку
+    assert ws.web_page() == ws.WEB_PAGE  # response_class=HTMLResponse wraps the string
     assert ws.WEB_PAGE.startswith("<!DOCTYPE html>")
 
 
@@ -22,10 +22,10 @@ def test_page_remove_button_calls_delete_endpoint(ws):
     assert "function delJob(id,running)" in page
     assert 'method:"DELETE"' in page
     assert '"/v1/jobs/"+id' in page
-    assert "delJob('\"+id+\"'," in page  # id (экранированный esc) и флаг «идёт ли задача» — в onclick
+    assert "delJob('\"+id+\"'," in page  # id (escaped with esc) and the "is the job running" flag — in onclick
     assert '(j.status=="running")+")"' in page
     assert "const id=esc(j.id)" in page
-    assert "function delDo(files)" in page and "delQRun" in page  # окно подтверждения
+    assert "function delDo(files)" in page and "delQRun" in page  # the confirmation dialog
 
 
 def test_page_shows_delete_button_for_every_status(ws):
@@ -36,7 +36,7 @@ def test_page_has_dec_helper_using_decodeURI(ws):
     page = ws.WEB_PAGE
     assert "function dec(u)" in page
     assert "decodeURI(u)" in page
-    assert "return u}" in page  # при ошибке декодирования вернуть исходную строку
+    assert "return u}" in page  # on a decoding error return the original string
     assert "esc(dec(j.path))" in page
 
 

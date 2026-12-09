@@ -1,12 +1,12 @@
-"""Очередь и воркер: фоновые потоки, постановка задач, остановка, повторный запуск, удаление.
+"""Queue and worker: background threads, queueing jobs, stop, rerun, delete.
 
-Главное: job_worker (берёт задачу из store.JOB_QUEUE, вызывает runners.run_*_job или md_summary.run_md_job, разбирает JobStopped/
-YtBlocked/ошибки), retry_loop + release_blocked (отложенные из-за блокировки YouTube), enqueue_job/
-enqueue_url_job, stop/stop_all/rerun/delete (логика эндпоинтов; api.py лишь проверяет ключ), start().
-Зависимости: app.jobs.store, app.jobs.runners, app.jobs.md_summary, app.models, app.summary.llm, app.config, app.errors.
-Легко сломать: потоки стартуют ОДИН раз через start() (его зовёт whisper_server при импорте); run_*_job
-вызывать как runners.run_*_job, очередь — как store.JOB_QUEUE (тесты подменяют их); unload_llm_async и time —
-в этом модуле; замок JOBS_LOCK берётся при взятии задачи и в stop/delete: не вызывать save_jobs под ним.
+Main: job_worker (takes a job from store.JOB_QUEUE, calls runners.run_*_job or md_summary.run_md_job, handles JobStopped/
+YtBlocked/errors), retry_loop + release_blocked (jobs deferred by a YouTube block), enqueue_job/
+enqueue_url_job, stop/stop_all/rerun/delete (endpoint logic; api.py only checks the key), start().
+Depends on: app.jobs.store, app.jobs.runners, app.jobs.md_summary, app.models, app.summary.llm, app.config, app.errors.
+Easy to break: threads start ONCE through start() (whisper_server calls it at import); call run_*_job
+as runners.run_*_job, the queue as store.JOB_QUEUE (tests patch them); unload_llm_async and time —
+in this module; JOBS_LOCK is taken when a job is picked and in stop/delete: never call save_jobs under it.
 """
 import logging
 import threading
@@ -29,7 +29,7 @@ log = logging.getLogger("whisper")
 
 
 def unload_llm_async():
-    """Выгрузка текстовой модели в фоне (stop-llama.ps1 — несколько секунд)."""
+    """Unload the text model in the background (stop-llama.ps1 takes a few seconds)."""
     def run():
         try:
             llm_mod.llm.unload_if_idle()
@@ -39,8 +39,8 @@ def unload_llm_async():
 
 
 def drop_replaced(job):
-    """Перезапуск готовой задачи закончился успешно: удалить прежний результат (кроме файлов,
-    которые новый прогон записал под теми же именами)."""
+    """A rerun of a finished job succeeded: delete the previous result (except files
+    the new run wrote under the same names)."""
     old = job.pop("replaces", None)
     if not old:
         return
@@ -58,15 +58,15 @@ def drop_replaced(job):
 
 
 def job_worker(q=None):
-    """q — своя очередь (тесты); по умолчанию общая store.JOB_QUEUE."""
+    """q — own queue (tests); by default the shared store.JOB_QUEUE."""
     while True:
         job_id = (q if q is not None else store.JOB_QUEUE).get()
-        with JOBS_LOCK:  # под замком: DELETE /v1/jobs не должен снять задачу, которую воркер уже взял
+        with JOBS_LOCK:  # under the lock: DELETE /v1/jobs must not remove a job the worker has already taken
             job = JOBS.get(job_id)
-            # снята из очереди, остановлена в очереди или устаревшая запись (задачу уже перезапускали)
+            # removed from the queue, stopped while queued, or a stale entry (the job was already rerun)
             if job is None or job["status"] != "queued":
                 continue
-            if (job.get("retry_at") or 0) > time.time():  # ждёт снятия блокировки YouTube: поставит retry_loop
+            if (job.get("retry_at") or 0) > time.time():  # waiting for a YouTube block to lift: retry_loop will queue it
                 continue
             job.pop("retry_at", None)
             job["status"] = "running"
@@ -76,7 +76,7 @@ def job_worker(q=None):
         try:
             run = {"url": runners.run_url_job, "md": md_summary.run_md_job}.get(job.get("kind"), runners.run_local_job)
             run(job)
-            # пачка: расшифровка готова, саммари — после распознавания остальных файлов (в конец очереди)
+            # batch: transcript ready, summary after the other files are transcribed (end of the queue)
             deferred = job["status"] == "queued" and bool(job.get("summary_deferred"))
             if not deferred:
                 drop_replaced(job)
@@ -93,7 +93,7 @@ def job_worker(q=None):
                     job.update(status="stopped", stage="")
                 elif n >= len(config.YT_BLOCK_DELAYS):
                     job.update(status="error", error=err_text(e), stage="")
-                else:  # обратно в очередь с отсрочкой: остальные задачи идут дальше
+                else:  # back to the queue with a delay: other jobs go on
                     at = time.time() + config.YT_BLOCK_DELAYS[n]
                     job.update(status="queued", retry_at=at, block_retries=n + 1,
                                need_cookies=e.need_cookies,
@@ -104,31 +104,31 @@ def job_worker(q=None):
             with JOBS_LOCK:
                 job.update(status="error", error=err_text(e))
         finally:
-            with JOBS_LOCK:  # «Запустить снова» мог уже поставить задачу в очередь — её поля не трогать
+            with JOBS_LOCK:  # "Run again" may have queued the job already — leave its fields alone
                 if job["status"] != "queued":
                     job["finished"] = now_iso()
-                # остановку могли запросить на последнем сегменте: задача успела завершиться,
-                # но видеопамять всё равно надо освободить
+                # the stop may have been requested on the last segment: the job managed to finish,
+                # but VRAM must be freed anyway
                 unload = bool(job.pop("stop_requested", None)) or stopped
                 if job["status"] == "done":
-                    # у остановленной и упавшей состояние нужно: ▶ продолжит со следующего файла
+                    # a stopped or failed job needs its state: ▶ continues with the next file
                     job.pop("resume", None)
                     job.pop("transcript_done", None)
                 pdel = job.pop("pending_delete", None)
-                if pdel is not None:  # ✕ на идущей задаче: остановлена — убрать (и файлы, если просили)
+                if pdel is not None:  # ✕ on a running job: once stopped, remove it (and the files, if asked)
                     store._remove_job(job_id, job)
                 else:
                     job.pop("planned_outputs", None)
             if pdel is not None and pdel.get("files"):
                 store.delete_job_files(job)
             store.save_jobs()
-            if unload:  # остановка = сразу освободить видеопамять: и Whisper, и текстовую модель
+            if unload:  # a stop frees VRAM at once: both Whisper and the text model
                 models.manager.unload()
                 unload_llm_async()
             elif job.get("summary") and not _more_summary_jobs():
-                unload_llm_async()  # файл или пачка с саммари готовы — текстовая модель больше не нужна
+                unload_llm_async()  # a file or a batch with summaries is done — the text model is no longer needed
             if deferred and pdel is None:
-                store.JOB_QUEUE.put(job_id)  # ждущий результата (wait) получит его после саммари
+                store.JOB_QUEUE.put(job_id)  # a caller waiting for the result (wait) gets it after the summary
             else:
                 ev = JOB_EVENTS.pop(job_id, None)
                 if ev:
@@ -136,7 +136,7 @@ def job_worker(q=None):
 
 
 def release_blocked(pred):
-    """Вернуть в очередь отложенные из-за блокировки YouTube задачи, для которых pred(job)."""
+    """Requeue jobs deferred by a YouTube block for which pred(job) is true."""
     with JOBS_LOCK:
         ids = [j["id"] for j in JOBS.values()
                if j["status"] == "queued" and j.get("retry_at") and pred(j)]
@@ -165,7 +165,7 @@ def _more_summary_jobs():
 
 
 def find_hint(start_dir, stop_dir, filename):
-    """Ищет файл-подсказку в папке аудио и выше, но не выше stop_dir (папки запроса)."""
+    """Looks for a hint file in the audio folder and above, but not above stop_dir (the request folder)."""
     d = Path(start_dir)
     stop = Path(stop_dir) if stop_dir else d
     while True:
@@ -215,9 +215,9 @@ def enqueue_url_job(url, model, formats, language, task, prompt, hotwords, vad_f
 
 
 def delete(job_id, files=False):
-    """Убирает задачу из списка. В очереди — снимается (воркер её пропустит). Идущая — останавливается
-    и убирается после остановки (ответ "pending": true). files=true — удалить и файлы результатов
-    (исходник не трогается); без него файлы остаются на диске."""
+    """Removes a job from the list. Queued — taken off (the worker skips it). Running — stopped
+    and removed after the stop (response "pending": true). files=true — also delete result files
+    (the source is never touched); without it the files stay on disk."""
     with JOBS_LOCK:
         job = JOBS.get(job_id)
         if not job:
@@ -226,7 +226,7 @@ def delete(job_id, files=False):
         if was == "running":
             job["stop_requested"] = True
             prev = job.get("pending_delete") or {}
-            job["pending_delete"] = {"files": bool(files) or bool(prev.get("files"))}  # двойной клик не отменяет
+            job["pending_delete"] = {"files": bool(files) or bool(prev.get("files"))}  # a double click does not cancel
             pending = True
         else:
             store._remove_job(job_id, job)
@@ -235,7 +235,7 @@ def delete(job_id, files=False):
         store.save_jobs()
         log.info("Job %s: stop + remove requested (files=%s)", job_id, files)
         return {"ok": True, "removed": job_id, "was": was, "pending": True}
-    deleted = store.delete_job_files(job) if files else 0  # сначала файлы, потом запись о задаче
+    deleted = store.delete_job_files(job) if files else 0  # files first, then the job record
     store.save_jobs()
     ev = JOB_EVENTS.pop(job_id, None)
     if ev:
@@ -245,9 +245,9 @@ def delete(job_id, files=False):
 
 
 def stop(job_id):
-    """Остановить задачу: в очереди — сразу, идущую — после текущего сегмента (обычно секунды),
-    затем модель выгружается из видеопамяти. Задачу можно запустить снова: POST /v1/jobs/{id}/rerun
-    (ссылка на папку продолжит со следующего непройденного файла, текущий файл — заново)."""
+    """Stop a job: queued — at once, running — after the current segment (usually seconds),
+    then the model is unloaded from VRAM. The job can be started again: POST /v1/jobs/{id}/rerun
+    (a folder link continues with the next unfinished file, the current file starts over)."""
     with JOBS_LOCK:
         job = JOBS.get(job_id)
         if not job:
@@ -267,7 +267,7 @@ def stop(job_id):
             ev.set()
         with JOBS_LOCK:
             running = any(j["status"] == "running" for j in JOBS.values())
-        # снята последняя отложенная саммари пачки: текстовая модель (целиком на GPU) больше не нужна
+        # the last deferred batch summary was removed: the text model (fully on GPU) is no longer needed
         if job.get("summary_deferred") and not running and not _more_summary_jobs():
             unload_llm_async()
     log.info("Job %s: stop requested (%s)", job_id, was)
@@ -275,9 +275,9 @@ def stop(job_id):
 
 
 def stop_all():
-    """«Остановить все»: очередь — сразу в stopped (следующая задача не загрузит модель снова),
-    идущая — после текущего сегмента, затем модель выгружается. Если ничего не шло — выгрузка сразу."""
-    with JOBS_LOCK:  # под тем же замком, под которым воркер берёт задачу: новая не проскочит
+    """"Stop all": queued jobs go to stopped at once (the next job will not load the model again),
+    the running one after the current segment, then the model is unloaded. If nothing ran — unload at once."""
+    with JOBS_LOCK:  # under the same lock the worker uses to take a job: a new one cannot slip through
         stopped = [j for j in JOBS.values() if j["status"] == "queued"]
         running = [j for j in JOBS.values() if j["status"] == "running"]
         for j in stopped:
@@ -290,7 +290,7 @@ def stop_all():
         ev = JOB_EVENTS.pop(j["id"], None)
         if ev:
             ev.set()
-    unloaded = [] if running else models.manager.unload()  # идущая выгрузит модель сама, когда остановится
+    unloaded = [] if running else models.manager.unload()  # the running job unloads the model itself when it stops
     if not running:
         unload_llm_async()
     log.info("Stop all: %d queued stopped, %d running stopping, unloaded %s",
@@ -300,17 +300,17 @@ def stop_all():
 
 
 def rerun(job_id):
-    """Снова поставить в очередь остановленную задачу или задачу с ошибкой (в конец очереди)."""
+    """Queue a stopped or failed job again (at the end of the queue)."""
     with JOBS_LOCK:
         job = JOBS.get(job_id)
         if not job:
             raise HTTPException(404, "Job not found")
-        waiting = job["status"] == "queued" and job.get("retry_at")  # ждёт YouTube: «запустить сейчас»
+        waiting = job["status"] == "queued" and job.get("retry_at")  # waiting for YouTube: "run now"
         if job["status"] not in ("stopped", "error", "done") and not waiting:
             raise HTTPException(409, f"Запустить снова можно только завершённую, остановленную задачу "
                                      f"или с ошибкой (статус {job['status']})")
-        if job["status"] == "done":  # готовую — заново целиком; прежний результат удалится после успеха
-            if not job.get("replaces"):  # прежний прогон не завершился — заменять всё ещё самый первый
+        if job["status"] == "done":  # a finished job — redo it whole; the previous result is deleted after success
+            if not job.get("replaces"):  # the previous run did not finish — the very first result is still the one to replace
                 job["replaces"] = {"files": list(job.get("outputs") or []),
                                    "written": list(job.get("written_files") or []),
                                    "dir": job.get("output_dir") if job.get("kind") == "url"
@@ -319,9 +319,9 @@ def rerun(job_id):
                       "summary_deferred"):
                 job.pop(k, None)
             job.update(outputs=[], errors=[], items_done=0, progress=0)
-            job["started"] = None  # новый прогон: прежний started не считается его началом (иначе сбой
-            # посреди прогона после перезапуска примет старый файл за готовый результат)
-            if job.get("kind") == "url":  # новая папка/имена: прежние результаты не перезаписываются
+            job["started"] = None  # a new run: the previous started is not its start (otherwise a crash
+            # mid-run after a restart would take the old file for a finished result)
+            if job.get("kind") == "url":  # new folder/names: previous results are not overwritten
                 job.pop("output_dir", None)
         job.pop("summary_error", None)
         job.update(status="queued", error=None, stage="", finished=None, interrupts=0,
@@ -340,7 +340,7 @@ _started = False
 
 
 def start():
-    """Фоновые потоки: воркер очереди и retry_loop. Зовётся один раз при импорте whisper_server."""
+    """Background threads: the queue worker and retry_loop. Called once when whisper_server is imported."""
     global _started
     if _started:
         return

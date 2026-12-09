@@ -1,7 +1,7 @@
-"""DELETE /v1/jobs/{id}, защита от удаления выполняющейся задачи и снятие queued-задачи воркером.
+"""DELETE /v1/jobs/{id}, protection against deleting a running job and the worker skipping a removed queued job.
 
-Эндпоинт вызывается как функция (delete_job), потому что httpx не установлен и TestClient недоступен.
-Отдельно проверяется регистрация маршрута в приложении."""
+The endpoint is called as a function (delete_job) because httpx is not installed and TestClient is unavailable.
+Route registration in the app is checked separately."""
 import threading
 from pathlib import Path
 from types import SimpleNamespace
@@ -14,8 +14,8 @@ from app.jobs import runners
 
 @pytest.fixture
 def gate(ws, monkeypatch):
-    """Подменяет run_local_job: файлы block*.mp3 держат воркер (статус running) до release,
-    boom*.mp3 падают с ошибкой, остальные завершаются сразу. calls — порядок реального запуска."""
+    """Replaces run_local_job: block*.mp3 files hold the worker (status running) until release,
+    boom*.mp3 fail with an error, the rest finish at once. calls — the real start order."""
     g = SimpleNamespace(release=threading.Event(), calls=[])
 
     def fake_run(job):
@@ -83,14 +83,14 @@ def test_delete_queued_job_sets_event_and_never_runs(ws, gate, wait_for):
     assert queued["id"] not in ws.JOBS
 
     gate.release.set()
-    after, _ = enqueue(ws, "after.mp3")  # FIFO: воркер дойдёт до удалённой задачи раньше этой
+    after, _ = enqueue(ws, "after.mp3")  # FIFO: the worker reaches the deleted job before this one
     wait_for(lambda: status_of(ws, after["id"]) == "done", msg="later job done")
     assert queued["id"] not in gate.calls, "removed queued job must not be run by the worker"
     assert blocker["id"] in gate.calls and after["id"] in gate.calls
 
 
 def test_delete_running_job_is_pending_then_removed_after_run(ws, gate, wait_for):
-    """Идущую задачу не отказываемся удалять: она останавливается и снимается после остановки."""
+    """A running job is not refused: it is stopped and removed after the stop."""
     job, _ = enqueue(ws, "block-run.mp3")
     wait_for(lambda: status_of(ws, job["id"]) == "running", msg="job running")
     res = ws.delete_job(job["id"], authorization=None)
@@ -173,7 +173,7 @@ def test_api_key_required_when_set(ws, gate, monkeypatch):
     assert e.value.status_code == 401
 
     with pytest.raises(Exception) as e:
-        ws.delete_job(job["id"], authorization="secret")  # без схемы Bearer
+        ws.delete_job(job["id"], authorization="secret")  # no Bearer scheme
     assert e.value.status_code == 401
     assert job["id"] in ws.JOBS
 
@@ -195,14 +195,14 @@ def test_no_auth_needed_when_api_key_empty(ws, gate, wait_for):
 
 
 def test_removed_queued_job_gets_removed_status_and_health_ignores_it(ws, gate, wait_for):
-    """Ревью: waiter с wait=true видит status=removed; /health не считает снятые задачи."""
+    """Review: a waiter with wait=true sees status=removed; /health does not count removed jobs."""
     blocker, _ = enqueue(ws, "block_h.mp3")
     wait_for(lambda: status_of(ws, blocker["id"]) == "running", msg="blocker running")
     queued, ev = enqueue(ws, "later_h.mp3")
     assert ws.health()["jobs_queued"] == 1
     res = ws.delete_job(queued["id"], authorization=None)
     assert res["was"] == "queued"
-    assert queued["status"] == "removed"  # тот же dict, который держит waiter
+    assert queued["status"] == "removed"  # the same dict the waiter holds
     assert ev.is_set()
     assert ws.health()["jobs_queued"] == 0
     gate.release.set()

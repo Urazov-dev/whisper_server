@@ -1,20 +1,20 @@
 """
-Whisper server (faster-whisper + FastAPI). Мануал: MANUAL.md
+Whisper server (faster-whisper + FastAPI). Manual: MANUAL.md
 
-Режимы:
-  A) Файл или папка на диске сервера -> результаты (md/txt/srt/vtt/json) рядом с аудио:
-     POST /v1/local/transcribe  (JSON), статус: GET /v1/jobs/{id}
-  B) Загрузка файла по HTTP, результат в ответе (OpenAI-совместимо):
+Modes:
+  A) A file or folder on the server disk -> results (md/txt/srt/vtt/json) next to the audio:
+     POST /v1/local/transcribe  (JSON), status: GET /v1/jobs/{id}
+  B) File upload over HTTP, result in the response (OpenAI-compatible):
      POST /v1/audio/transcriptions (multipart)
-  C) Ссылка: онлайн-видео/плейлист (yt-dlp), Google Drive, Яндекс Диск (файл или папка с подпапками).
-     Медиа идёт потоком в ffmpeg, на диск не пишется; несколько файлов -> zip со структурой папок.
+  C) A link: online video/playlist (yt-dlp), Google Drive, Yandex Disk (file or folder with subfolders).
+     Media is streamed into ffmpeg and never written to disk; several files -> zip with the folder structure.
      POST /v1/url/transcribe (JSON)
 
-Модель грузится при первом запросе, выгружается после IDLE_TIMEOUT секунд простоя.
+The model loads on the first request and unloads after IDLE_TIMEOUT seconds idle.
 
-Точка входа: загружает whisper.env, подключает пакет app (API — app/api.py, задачи — app/jobs/),
-поднимает воркер очереди и запускает uvicorn. Имя файла менять нельзя: его ищут планировщик и
-whisper_service.ps1.
+Entry point: loads whisper.env, imports the app package (API — app/api.py, jobs — app/jobs/),
+starts the queue worker and runs uvicorn. Do not rename this file: the Task Scheduler and
+whisper_service.ps1 look for it.
 """
 import logging
 import os
@@ -23,7 +23,7 @@ from pathlib import Path
 BASE_DIR = Path(__file__).resolve().parent
 
 
-# --- Настройки из whisper.env (KEY=VALUE) рядом со скриптом; переменные окружения имеют приоритет
+# --- Settings from whisper.env (KEY=VALUE) next to the script; environment variables take priority
 def _load_env_file(path):
     if not path.is_file():
         return
@@ -38,7 +38,7 @@ def _load_env_file(path):
 _load_env_file(Path(os.getenv("WHISPER_ENV_FILE", str(BASE_DIR / "whisper.env"))))
 
 
-# --- Windows: подключаем CUDA DLL из pip-пакетов nvidia-cublas-cu12 / nvidia-cudnn-cu12
+# --- Windows: add CUDA DLLs from the pip packages nvidia-cublas-cu12 / nvidia-cudnn-cu12
 def _add_nvidia_dll_dirs():
     if os.name != "nt":
         return
@@ -59,8 +59,8 @@ _add_nvidia_dll_dirs()
 import uvicorn  # noqa: E402
 from fastapi import HTTPException  # noqa: E402,F401
 
-# Пакет app: импортировать только ПОСЛЕ загрузки whisper.env выше (LLM_* и SUMMARY_* читаются при импорте).
-from app import config  # noqa: E402  (настройки; log и логирование настраиваются при его импорте)
+# The app package: import only AFTER whisper.env is loaded above (LLM_* and SUMMARY_* are read at import).
+from app import config  # noqa: E402  (settings; log and logging are configured when it is imported)
 from app.api import (  # noqa: E402,F401
     LocalRequest, UrlRequest, app, get_job, health, list_jobs, rerun_job, stop_all_jobs, stop_job,
     delete_job, web_page, WEB_PAGE)
@@ -80,19 +80,19 @@ from app.summary.llm import LLMTruncated  # noqa: E402,F401
 from app.summary.summarize import summarize_md, write_summary  # noqa: E402,F401
 from app.transcribe import _decode_segments  # noqa: E402,F401
 
-# Только для чтения (тесты, скрипты). Имена, которые тесты подменяют (transcribe_audio, load_audio, JOB_QUEUE,
-# save_jobs, run_*_job, item_audio, retry_pause, ...), здесь НЕ экспортируются: подменять их нужно в модулях,
-# где они вызываются (app.jobs.runners / store / worker, app.api, app.audio, app.transcribe).
+# Read-only (tests, scripts). Names tests patch (transcribe_audio, load_audio, JOB_QUEUE,
+# save_jobs, run_*_job, item_audio, retry_pause, ...) are NOT exported here: patch them in the modules
+# where they are called (app.jobs.runners / store / worker, app.api, app.audio, app.transcribe).
 
 log = logging.getLogger("whisper")
 
-worker.start()  # воркер очереди и retry_loop стартуют при импорте, как и раньше (модель не грузится)
+worker.start()  # the queue worker and retry_loop start at import, as before (the model is not loaded)
 
 
 if __name__ == "__main__":
     log.info("Device=%s compute=%s default_model=%s idle=%ss decoder=%s storage=%s",
              config.DEVICE, config.COMPUTE_TYPE, config.DEFAULT_MODEL, config.IDLE_TIMEOUT, config.FFMPEG or "PyAV", config.INBOX_DIR)
     clean_cookie_copies()
-    restore_jobs()  # незаконченная очередь после перезапуска / отключения питания
-    # log_config=None: uvicorn не перенастраивает логи, всё идёт в наши обработчики (консоль + файл)
+    restore_jobs()  # an unfinished queue after a restart / power loss
+    # log_config=None: uvicorn does not reconfigure logging, everything goes to our handlers (console + file)
     uvicorn.run(app, host=config.HOST, port=config.PORT, log_config=None)

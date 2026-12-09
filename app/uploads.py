@@ -1,11 +1,11 @@
-"""Сохранение загруженных файлов в хранилище: INBOX_DIR/<дата>/<безопасное имя>.
+"""Saving uploaded files into storage: INBOX_DIR/<date>/<safe name>.
 
-Главное: day_dir() — папка сегодняшнего дня (создаётся); save_upload(uf, folder, max_bytes, suffix) — копирует
-UploadFile кусками по 1 МБ, имя через _safe_name (+ suffix, если его нет), при совпадении — суффикс времени
-(и номер); больше max_bytes — файл
-удаляется, UploadTooLarge. Используют: /v1/upload (аудио и видео) и /v1/summary/md (готовые .md).
-Зависимости: app.config (INBOX_DIR — при каждом вызове), app.sources.common._safe_name.
-Легко сломать: имя файла приходит от клиента — только через _safe_name (без путей и запрещённых символов).
+Main: day_dir() — today's folder (created); save_upload(uf, folder, max_bytes, suffix) — copies
+an UploadFile in 1 MB chunks, the name through _safe_name (+ suffix if missing), on a clash — a time suffix
+(and a number); over max_bytes — the file
+is deleted, UploadTooLarge. Used by: /v1/upload (audio and video) and /v1/summary/md (ready .md files).
+Depends on: app.config (INBOX_DIR — on every call), app.sources.common._safe_name.
+Easy to break: the file name comes from the client — only through _safe_name (no paths or forbidden characters).
 """
 import shutil
 from datetime import datetime
@@ -28,8 +28,8 @@ def day_dir():
 
 
 def _free_path(folder, name, suffix=None):
-    """Путь для нового файла: безопасное имя, нужное расширение (имя «.md» не теряет его), не занятое —
-    иначе суффикс времени и номер (несколько одноимённых файлов в одном запросе не перезаписывают друг друга)."""
+    """Path for a new file: safe name, the required extension (a name ".md" keeps it), not taken —
+    otherwise a time suffix and a number (several same-named files in one request do not overwrite each other)."""
     name = _safe_name(name)
     if suffix and not name.lower().endswith(suffix):
         name += suffix

@@ -1,8 +1,8 @@
-"""Пакетный режим (batched), очередь на диске (STATE_FILE), возобновление задач после перезапуска
-и кнопка/тег «пакетно» на веб-странице.
+"""Batched mode, the queue on disk (STATE_FILE), resuming jobs after a restart
+and the "batched" button/tag on the web page.
 
-Офлайн: модель Whisper, сеть, yt-dlp подменены заглушками. TestClient здесь недоступен (нет httpx),
-поэтому HTTP-маршруты вызываются напрямую через ASGI-приложение (хелпер asgi_call)."""
+Offline: the Whisper model, network and yt-dlp are stubs. TestClient is unavailable here (no httpx),
+so HTTP routes are called directly through the ASGI app (the asgi_call helper)."""
 import asyncio
 import json
 import os
@@ -27,7 +27,7 @@ from app import audio as audio_mod
 from app.jobs import runners
 from app.jobs import store
 
-# Оригиналы берутся при импорте модуля (до autouse-фикстуры conftest, которая подменяет воркер заглушкой).
+# Originals are taken at module import (before the conftest autouse fixture that replaces the worker with a stub).
 _WS = importlib.import_module("whisper_server")
 ORIG_RUN_LOCAL = runners.run_local_job
 ORIG_RUN_URL = runners.run_url_job
@@ -36,10 +36,10 @@ NODE = shutil.which("node")
 
 
 class Crash(BaseException):
-    """Имитация выключения питания / KeyboardInterrupt посреди задачи (не перехватывается except Exception)."""
+    """Simulates a power loss / KeyboardInterrupt in the middle of a job (not caught by except Exception)."""
 
 
-# ---------------------------------------------------------------- общие хелперы
+# ---------------------------------------------------------------- shared helpers
 
 def job_dict(jid="a1b2c3d4", status="queued", **kw):
     base = {
@@ -73,7 +73,7 @@ def read_state(path):
 
 
 def asgi_call(ws, method, path, json_body=None, multipart=None):
-    """Один запрос к приложению без сервера и без httpx. Возвращает status, body, json."""
+    """One request to the app without a server and without httpx. Returns status, body, json."""
     if json_body is not None:
         body, ctype = json.dumps(json_body).encode("utf-8"), "application/json"
     elif multipart is not None:
@@ -111,7 +111,7 @@ def asgi_call(ws, method, path, json_body=None, multipart=None):
 
 
 def multipart(fields=None, files=()):
-    """files: (имя поля, имя файла, байты). Возвращает (тело, content-type)."""
+    """files: (field name, file name, bytes). Returns (body, content-type)."""
     b = "----whisperTestBoundary"
     parts = []
     for k, v in (fields or {}).items():
@@ -124,7 +124,7 @@ def multipart(fields=None, files=()):
 
 
 class TimeProxy:
-    """Подмена ws.time: sleep пишется в список, остальное — настоящий модуль time."""
+    """A ws.time stand-in: sleep is recorded in a list, the rest is the real time module."""
 
     def __init__(self, sleeps):
         self.sleeps = sleeps
@@ -138,7 +138,7 @@ class TimeProxy:
 
 @pytest.fixture
 def state(_ws_module, monkeypatch, tmp_path):
-    """Изоляция: свой STATE_FILE, своя очередь (воркер не трогает задачи теста), своя INBOX_DIR."""
+    """Isolation: own STATE_FILE, own queue (the worker does not touch the test's jobs), own INBOX_DIR."""
     ws = _ws_module
     path = tmp_path / "jobs_state.json"
     q = queue.Queue()
@@ -163,7 +163,7 @@ def drain(q):
 # ================================================================ 1. transcribe_audio, batched
 
 class Engine:
-    """Заглушка faster-whisper: transcribe() возвращает ленивый генератор, как настоящий."""
+    """faster-whisper stub: transcribe() returns a lazy generator, like the real one."""
 
     def __init__(self, errors=(), gen_fail=None, segs=None):
         self.model = None
@@ -228,7 +228,7 @@ def test_batched_uses_pipeline_with_forced_vad_and_batch_size(tx):
     segs, info = transcribe_mod.transcribe_audio(AUDIO, "large-v3", language="ru", vad_filter=False, batched=True)
     assert len(tx.pipes) == 1 and tx.model.calls == []
     kw = tx.pipes[0].calls[0]
-    assert kw["vad_filter"] is True  # без VAD пакетный режим не режет запись: форсируется
+    assert kw["vad_filter"] is True  # without VAD batched mode does not cut the recording: forced
     assert kw["batch_size"] == config.BATCH_SIZE >= 1
     assert kw["language"] == "ru" and kw["beam_size"] == config.BEAM_SIZE
     assert [s.text for s in segs] == ["Привет", "мир"] and info.language == "ru"
@@ -238,7 +238,7 @@ def test_sequential_default_does_not_create_pipeline(tx):
     transcribe_mod.transcribe_audio(AUDIO, "large-v3", language="ru", vad_filter=False)
     assert tx.pipes == []
     kw = tx.model.calls[0]
-    assert kw["vad_filter"] is False  # исходный параметр не трогается в обычном режиме
+    assert kw["vad_filter"] is False  # the original parameter is untouched in sequential mode
     assert "batch_size" not in kw
 
 
@@ -248,7 +248,7 @@ def test_pipeline_created_once_and_cached_in_slot(tx):
     assert len(tx.pipes) == 1
     assert len(tx.pipes[0].calls) == 2
     assert tx.mgr.slot["batched"] is tx.pipes[0]
-    assert tx.pipes[0].model is tx.model  # обёртка вокруг загруженной модели
+    assert tx.pipes[0].model is tx.model  # a wrapper around the loaded model
 
 
 def test_oom_falls_back_to_sequential_with_original_kwargs(tx, monkeypatch):
@@ -256,10 +256,10 @@ def test_oom_falls_back_to_sequential_with_original_kwargs(tx, monkeypatch):
     monkeypatch.setattr(transcribe_mod, "BatchedInferencePipeline",
                         lambda model: _with_errors(model, pipe_err, tx.pipes))
     segs, _ = transcribe_mod.transcribe_audio(AUDIO, "large-v3", language="ru", vad_filter=False, batched=True)
-    assert len(tx.pipes[0].calls) == 1  # пакетная попытка была
-    assert len(tx.model.calls) == 1     # и откат на обычный режим
+    assert len(tx.pipes[0].calls) == 1  # there was a batched attempt
+    assert len(tx.model.calls) == 1     # and a fallback to sequential mode
     seq = tx.model.calls[0]
-    assert "batch_size" not in seq and seq["vad_filter"] is False  # исходные kwargs, не пакетные
+    assert "batch_size" not in seq and seq["vad_filter"] is False  # the original kwargs, not the batched ones
     assert len(segs) == 2
 
 
@@ -290,12 +290,12 @@ def test_non_oom_error_propagates_without_fallback(tx, monkeypatch, exc):
     monkeypatch.setattr(transcribe_mod, "BatchedInferencePipeline", lambda model: _with_errors(model, [exc], tx.pipes))
     with pytest.raises(type(exc)):
         transcribe_mod.transcribe_audio(AUDIO, "large-v3", language="ru", batched=True)
-    assert tx.model.calls == []  # не замалчиваем и не пробуем второй раз
-    assert tx.mgr.released == 1  # слот освобождён даже при ошибке
+    assert tx.model.calls == []  # not swallowed and not retried
+    assert tx.mgr.released == 1  # the slot is released even on an error
 
 
 def test_oom_raised_lazily_during_iteration_still_falls_back(tx, monkeypatch):
-    """faster-whisper возвращает ленивый генератор: OOM может прийти уже при чтении сегментов."""
+    """faster-whisper returns a lazy generator: OOM may arrive only while reading segments."""
     monkeypatch.setattr(transcribe_mod, "BatchedInferencePipeline",
                         lambda model: _gen_pipe(model, tx.pipes))
     segs, _ = transcribe_mod.transcribe_audio(AUDIO, "large-v3", language="ru", batched=True)
@@ -355,7 +355,7 @@ def _empty_pipe(model, pipes):
     return p
 
 
-# ---- выгрузка модели сбрасывает пакетный конвейер
+# ---- unloading the model resets the batched pipeline
 
 def _slot(model=None, batched=None, active=0):
     return {"model": model, "batched": batched, "active": active, "last_used": 0.0,
@@ -381,12 +381,12 @@ def test_unload_skips_busy_slot_and_keeps_pipeline(_ws_module):
 def test_rebuilt_pipeline_after_unload(tx, monkeypatch):
     transcribe_mod.transcribe_audio(AUDIO, "large-v3", language="ru", batched=True)
     assert len(tx.pipes) == 1
-    tx.mgr.slot["batched"] = None  # как после unload(): конвейер пересоздаётся для новой модели
+    tx.mgr.slot["batched"] = None  # as after unload(): the pipeline is recreated for the new model
     transcribe_mod.transcribe_audio(AUDIO, "large-v3", language="ru", batched=True)
     assert len(tx.pipes) == 2
 
 
-# ================================================================ 2. флаг batched в API и воркере
+# ================================================================ 2. the batched flag in the API and the worker
 
 def test_request_models_default_and_coerce_batched(_ws_module):
     ws = _ws_module
@@ -406,7 +406,7 @@ def test_local_transcribe_stores_batched_flag(state, _ws_module, tmp_path):
     jid = r["json"]["jobs"][0]["id"]
     assert r["json"]["jobs"][0]["batched"] is True
     assert ws.JOBS[jid]["batched"] is True
-    assert read_state(state.path)["jobs"][0]["batched"] is True  # и в STATE_FILE
+    assert read_state(state.path)["jobs"][0]["batched"] is True  # and in STATE_FILE
 
     r = asgi_call(ws, "POST", "/v1/local/transcribe", {"path": str(f)})
     assert r["json"]["jobs"][0]["batched"] is False
@@ -431,7 +431,7 @@ def test_upload_form_batched_flag(state, _ws_module):
     r = asgi_call(ws, "POST", "/v1/upload", multipart=body)
     assert r["json"]["jobs"][0]["batched"] is False
 
-    body = multipart({}, [("files", "clip3.mp3", b"ID3data")])  # поле не передано — по умолчанию
+    body = multipart({}, [("files", "clip3.mp3", b"ID3data")])  # field not sent — the default
     r = asgi_call(ws, "POST", "/v1/upload", multipart=body)
     assert r["json"]["jobs"][0]["batched"] is False
 
@@ -467,7 +467,7 @@ def test_run_local_job_passes_batched_from_job(_ws_module, monkeypatch, tmp_path
     base = dict(path=str(tmp_path / "a.mp3"), output_dir=str(tmp_path / "out"), formats=["txt"])
     ORIG_RUN_LOCAL(job_dict("l1", batched=True, **base))
     legacy = job_dict("l2", **base)
-    legacy.pop("batched")  # задача, сохранённая до появления флага
+    legacy.pop("batched")  # a job saved before the flag existed
     ORIG_RUN_LOCAL(legacy)
     assert seen == [True, False]
 
@@ -485,7 +485,7 @@ def test_run_url_job_passes_batched_from_job(state, _ws_module, monkeypatch):
     assert seen == [True]
 
 
-# ================================================================ 3. сохранение очереди (save_jobs)
+# ================================================================ 3. saving the queue (save_jobs)
 
 def test_save_writes_only_persisted_statuses(state, _ws_module):
     ws = _ws_module
@@ -508,7 +508,7 @@ def test_save_keeps_resume_state_and_unicode_paths(state, _ws_module):
     j = read_state(state.path)["jobs"][0]
     assert j["resume"] == resume
     assert j["path"].endswith("%D0%97%D0%B0%D0%BF%D0%B8%D1%81%D1%8C")
-    assert not Path(str(state.path) + ".tmp").exists()  # tmp заменён атомарно, не остался
+    assert not Path(str(state.path) + ".tmp").exists()  # tmp replaced atomically, not left behind
 
 
 def test_save_disabled_when_state_file_empty(state, _ws_module, monkeypatch):
@@ -531,12 +531,12 @@ def test_failed_write_keeps_previous_state_file(state, _ws_module, monkeypatch):
         raise PermissionError("файл занят")
 
     monkeypatch.setattr(os, "replace", boom)
-    store.save_jobs()  # не должно бросать исключение наружу
+    store.save_jobs()  # must not raise outward
     assert state.path.read_text(encoding="utf-8") == before
 
 
 def _flaky_replace(real, failures, exc_factory):
-    """os.replace, который первые `failures` раз падает, потом работает по-настоящему."""
+    """An os.replace that fails the first `failures` times, then works for real."""
     calls = {"n": 0}
 
     def replace(src, dst):
@@ -548,8 +548,8 @@ def _flaky_replace(real, failures, exc_factory):
 
 
 def test_save_retries_replace_after_transient_permission_error(state, _ws_module, monkeypatch, caplog):
-    """Антивирус/индексатор на миг держит STATE_FILE: os.replace падает с WinError 5 дважды,
-    третья попытка проходит — состояние записано, ошибки в логе нет."""
+    """An antivirus/indexer briefly holds STATE_FILE: os.replace fails with WinError 5 twice,
+    the third attempt passes — the state is written, no error in the log."""
     ws = _ws_module
     ws.JOBS["q1"] = job_dict("q1")
     store.save_jobs()
@@ -564,7 +564,7 @@ def test_save_retries_replace_after_transient_permission_error(state, _ws_module
 
 
 def test_save_gives_up_after_all_replace_attempts_and_logs(state, _ws_module, monkeypatch, caplog):
-    """replace падает всегда: пять попыток, ошибка в логе, исключения наружу нет, прежний файл цел."""
+    """replace always fails: five attempts, an error in the log, no exception outward, the previous file intact."""
     ws = _ws_module
     ws.JOBS["q1"] = job_dict("q1")
     store.save_jobs()
@@ -574,15 +574,15 @@ def test_save_gives_up_after_all_replace_attempts_and_logs(state, _ws_module, mo
     monkeypatch.setattr(os, "replace", replace)
     start = time.time()
     with caplog.at_level("ERROR", logger="whisper"):
-        store.save_jobs()  # не бросает
+        store.save_jobs()  # does not raise
     assert calls["n"] == 5
-    assert time.time() - start < 1.0  # паузы короткие
+    assert time.time() - start < 1.0  # the pauses are short
     assert [r for r in caplog.records if "Cannot save job state" in r.getMessage()]
     assert state.path.read_text(encoding="utf-8") == before
 
 
 def test_save_does_not_retry_non_transient_os_error(state, _ws_module, monkeypatch, caplog):
-    """Диск полон и т.п. — не «занято»: без повторов, сразу в лог."""
+    """Disk full etc. — not "busy": no retries, straight to the log."""
     ws = _ws_module
     ws.JOBS["q1"] = job_dict("q1")
     replace, calls = _flaky_replace(os.replace, 10**6, lambda: OSError(28, "No space left on device"))
@@ -612,8 +612,8 @@ def test_concurrent_saves_leave_valid_json(state, _ws_module):
 
 
 def test_slow_writer_cannot_overwrite_newer_state(state, _ws_module, monkeypatch):
-    """Регрессия: снимок и запись идут под STATE_LOCK, поэтому медленный поток со старым снимком
-    не может записать файл после более нового и вернуть задачу в «running»."""
+    """Regression: the snapshot and the write happen under STATE_LOCK, so a slow thread with an old snapshot
+    cannot write the file after a newer one and bring a job back to "running"."""
     ws = _ws_module
     job = job_dict("s1", status="running")
     ws.JOBS["s1"] = job
@@ -627,7 +627,7 @@ def test_slow_writer_cannot_overwrite_newer_state(state, _ws_module, monkeypatch
 
         def dumps(self, *a, **k):
             calls["n"] += 1
-            if calls["n"] == 1:  # первый (старый) снимок «застревает» после копирования
+            if calls["n"] == 1:  # the first (old) snapshot "gets stuck" after copying
                 started.set()
                 release.wait(5)
             return real_dumps(*a, **k)
@@ -637,13 +637,13 @@ def test_slow_writer_cannot_overwrite_newer_state(state, _ws_module, monkeypatch
     t.start()
     assert started.wait(5)
     job["status"] = "done"
-    store.save_jobs()  # новый снимок записан первым
+    store.save_jobs()  # the new snapshot is written first
     release.set()
     t.join(5)
     assert read_state(state.path)["jobs"][0]["status"] == "done"
 
 
-# ================================================================ 4. восстановление (restore_jobs)
+# ================================================================ 4. restore (restore_jobs)
 
 def test_restore_missing_file_returns_zero_and_creates_nothing(state, _ws_module):
     assert _ws_module.restore_jobs() == 0
@@ -658,7 +658,7 @@ def test_restore_done_and_error_as_is(state, _ws_module):
     assert ws.restore_jobs() == 0
     assert ws.JOBS["d1"]["status"] == "done" and ws.JOBS["d1"]["resumed"] == 2
     assert ws.JOBS["e1"]["error"] == "boom"
-    assert drain(state.queue) == []  # ни одна не попала в очередь
+    assert drain(state.queue) == []  # none got into the queue
 
 
 def test_restore_queued_is_requeued_without_resume_mark(state, _ws_module):
@@ -677,15 +677,15 @@ def test_restore_running_is_resumed_and_marked(state, _ws_module):
     j = ws.JOBS["r1"]
     assert j["status"] == "queued" and j["resumed"] == 1
     assert j["stage"] == "ждёт продолжения после перезапуска"
-    assert j["started"] == "2026-11-30T10:05:00"  # время первого старта сохраняется до нового запуска
+    assert j["started"] == "2026-11-30T10:05:00"  # the first start time is kept until a new run
     assert drain(state.queue) == ["r1"]
-    # отметка сразу на диске: при следующем сбое счётчик не потеряется
+    # the mark is on disk at once: the counter is not lost on the next failure
     assert read_state(state.path)["jobs"][0]["resumed"] == 1
 
 
 @pytest.mark.parametrize("prev, expected_status, resumed", [
-    (2, "queued", 3),   # 2 -> 3: ещё в пределах MAX_RESUMES=3
-    (3, "error", 4),    # 3 -> 4: превышен, задача становится ошибкой
+    (2, "queued", 3),   # 2 -> 3: still within MAX_RESUMES=3
+    (3, "error", 4),    # 3 -> 4: exceeded, the job becomes an error
 ])
 def test_restore_max_resumes_boundary(state, _ws_module, prev, expected_status, resumed):
     ws = _ws_module
@@ -728,11 +728,11 @@ def test_restore_skips_duplicate_and_malformed_entries(state, _ws_module):
     ws = _ws_module
     entries = [
         job_dict("dup", status="queued"),
-        job_dict("dup", status="queued"),          # тот же id второй раз
+        job_dict("dup", status="queued"),          # the same id a second time
         "не словарь",
-        {"status": "queued"},                       # без id
-        {"id": 42, "status": "queued"},             # id не строка
-        job_dict("rm", status="removed"),           # не персистентный статус
+        {"status": "queued"},                       # no id
+        {"id": 42, "status": "queued"},             # id is not a string
+        job_dict("rm", status="removed"),           # not a persistent status
         job_dict("weird", status="paused"),
     ]
     write_state(state.path, entries)
@@ -781,7 +781,7 @@ def test_restore_keeps_batched_flag_and_resume_state(state, _ws_module):
 
 
 def test_roundtrip_enqueue_save_restart_restore(state, _ws_module, tmp_path):
-    """Полный цикл: постановка через API, «перезапуск» (JOBS пуст), восстановление из файла."""
+    """Full cycle: queueing through the API, a "restart" (JOBS empty), restoring from the file."""
     ws = _ws_module
     f = tmp_path / "lecture.mp3"
     f.write_bytes(b"x")
@@ -819,7 +819,7 @@ def test_prune_keeps_newest_finished_and_all_active(state, _ws_module, monkeypat
         ws.JOBS[f"d{i}"] = job_dict(f"d{i}", status="done", created=f"2026-11-30T10:0{i}:00")
     ws.JOBS["r"] = job_dict("r", status="running", created="2026-11-30T09:00:00")
     ws.prune_jobs()
-    assert sorted(ws.JOBS) == ["d3", "r"]  # из 5 задач (лимит 2) удалены 3 старейших завершённых
+    assert sorted(ws.JOBS) == ["d3", "r"]  # of 5 jobs (limit 2) the 3 oldest finished ones are removed
     assert sorted(j["id"] for j in read_state(state.path)["jobs"]) == ["d3", "r"]
 
 
@@ -830,7 +830,7 @@ def test_public_hides_resume_in_get_and_list(state, _ws_module):
     assert r["status"] == 200 and "resume" not in r["json"] and r["json"]["resumed"] == 2
     r = asgi_call(ws, "GET", "/v1/jobs")
     assert r["status"] == 200 and all("resume" not in j for j in r["json"])
-    assert ws.JOBS["u1"]["resume"] == {"done": ["x"]}  # в памяти и на диске остаётся
+    assert ws.JOBS["u1"]["resume"] == {"done": ["x"]}  # stays in memory and on disk
 
 
 def test_public_helper_is_copy_without_resume(_ws_module):
@@ -839,7 +839,7 @@ def test_public_helper_is_copy_without_resume(_ws_module):
     assert out == {"id": "z", "status": "queued"} and "resume" in src
 
 
-# ================================================================ 5. run_local_job при возобновлении
+# ================================================================ 5. run_local_job on resume
 
 def _local_env(state, monkeypatch, tmp_path, ws):
     seen = {"load": 0, "tr": 0}
@@ -879,7 +879,7 @@ def test_resumed_job_with_fresh_outputs_marked_done_without_transcribing(state, 
 def test_resumed_job_with_stale_outputs_is_transcribed(state, _ws_module, monkeypatch, tmp_path):
     ws = _ws_module
     seen, out = _local_env(state, monkeypatch, tmp_path, ws)
-    _touch(out / "lecture.md", ago_s=3600)  # от прошлого прогона, старше начала этой задачи
+    _touch(out / "lecture.md", ago_s=3600)  # from the previous run, older than the start of this job
     _touch(out / "lecture.srt", ago_s=3600)
     job = job_dict("res2", path=str(tmp_path / "lecture.mp3"), output_dir=str(out), resumed=1,
                    started=(datetime.now() - timedelta(minutes=5)).isoformat(timespec="seconds"))
@@ -890,7 +890,7 @@ def test_resumed_job_with_stale_outputs_is_transcribed(state, _ws_module, monkey
 def test_resumed_job_with_one_format_missing_is_transcribed(state, _ws_module, monkeypatch, tmp_path):
     ws = _ws_module
     seen, out = _local_env(state, monkeypatch, tmp_path, ws)
-    _touch(out / "lecture.md")  # srt не успел записаться
+    _touch(out / "lecture.md")  # the srt did not get written
     job = job_dict("res3", path=str(tmp_path / "lecture.mp3"), output_dir=str(out), resumed=1,
                    started=(datetime.now() - timedelta(minutes=5)).isoformat(timespec="seconds"))
     ORIG_RUN_LOCAL(job)
@@ -898,7 +898,7 @@ def test_resumed_job_with_one_format_missing_is_transcribed(state, _ws_module, m
 
 
 def test_not_resumed_job_ignores_existing_outputs(state, _ws_module, monkeypatch, tmp_path):
-    """Обычная (не продолжаемая) задача: готовые файлы не считаются результатом, а имя с датой."""
+    """A plain (non-resumed) job: existing files are not taken as the result, and the name gets a date."""
     ws = _ws_module
     seen, out = _local_env(state, monkeypatch, tmp_path, ws)
     _touch(out / "lecture.md")
@@ -907,7 +907,7 @@ def test_not_resumed_job_ignores_existing_outputs(state, _ws_module, monkeypatch
                    started=None)
     ORIG_RUN_LOCAL(job)
     assert seen["tr"] == 1
-    assert any("lecture_" in Path(p).name for p in job["outputs"])  # не перезаписан, а с суффиксом
+    assert any("lecture_" in Path(p).name for p in job["outputs"])  # not overwritten, but with a suffix
 
 
 def test_resumed_job_without_started_is_transcribed(state, _ws_module, monkeypatch, tmp_path):
@@ -921,8 +921,8 @@ def test_resumed_job_without_started_is_transcribed(state, _ws_module, monkeypat
 
 
 def test_resumed_job_with_suffixed_outputs_is_not_transcribed_again(state, _ws_module, monkeypatch, tmp_path):
-    """Сбой после записи файлов с суффиксом даты (старый lecture.md уже был). Перед записью задача
-    запоминает planned_outputs, поэтому при возобновлении находит именно их и не распознаёт заново."""
+    """A failure after writing files with a date suffix (the old lecture.md already existed). Before writing, the job
+    remembers planned_outputs, so on resume it finds exactly them and does not transcribe again."""
     ws = _ws_module
     seen, out = _local_env(state, monkeypatch, tmp_path, ws)
     _touch(out / "lecture.md", ago_s=86400)
@@ -940,7 +940,7 @@ def test_resumed_job_with_suffixed_outputs_is_not_transcribed_again(state, _ws_m
 
 
 def test_local_job_records_planned_outputs_before_writing(state, _ws_module, monkeypatch, tmp_path):
-    """planned_outputs сохраняются до записи файлов и не попадают в ответ API."""
+    """planned_outputs are saved before writing the files and do not appear in the API response."""
     ws = _ws_module
     seen, out = _local_env(state, monkeypatch, tmp_path, ws)
     _touch(out / "lecture.md", ago_s=86400)
@@ -948,31 +948,31 @@ def test_local_job_records_planned_outputs_before_writing(state, _ws_module, mon
     ORIG_RUN_LOCAL(job)
     assert seen["tr"] == 1
     assert job["planned_outputs"] == job["outputs"]
-    assert "_20" in Path(job["outputs"][0]).name  # старый lecture.md не перезаписан
+    assert "_20" in Path(job["outputs"][0]).name  # the old lecture.md is not overwritten
     assert "planned_outputs" not in ws.public(job)
 
 
 
-# ================================================================ 6. run_url_job: повторы, возобновление
+# ================================================================ 6. run_url_job: retries, resume
 
 def live_url(*a, **kw):
-    """Задача, которую видит save_jobs (как в реальной очереди: JOBS содержит задачу)."""
+    """A job that save_jobs sees (as in the real queue: JOBS contains the job)."""
     job = url_job_dict(*a, **kw)
     _WS.JOBS[job["id"]] = job
     return job
 
 
 class FakeWeb:
-    """Заглушка источника ссылки: список файлов, скачивание, распознавание с точками сбоя."""
+    """Link source stub: file list, download, transcription with failure points."""
 
     def __init__(self, items, title="Курс 1/2"):
         self.items = items
         self.title = title
         self.transcribed = []
         self.downloads = []
-        self.fail_download = {}   # rel -> список исключений (по одному на попытку скачивания)
-        self.fail_transcribe = {}  # rel -> список исключений (по одному на распознавание)
-        self.crash_on = None      # rel: при распознавании бросить Crash один раз
+        self.fail_download = {}   # rel -> list of exceptions (one per download attempt)
+        self.fail_transcribe = {}  # rel -> list of exceptions (one per transcription)
+        self.crash_on = None      # rel: raise Crash once during transcription
         self.listing_failures = 0
         self.batched_flags = []
 
@@ -1026,7 +1026,7 @@ def web(state, _ws_module, monkeypatch):
     monkeypatch.setattr(transcribe_mod, "transcribe_audio", transcribe)
     monkeypatch.setattr(config, "URL_RETRY_DELAY", 30.0)
     monkeypatch.setattr(runners, "time", TimeProxy(sleeps))
-    monkeypatch.setattr(runners, "retry_pause", lambda job, d: sleeps.append(d))  # пауза целиком, без шагов
+    monkeypatch.setattr(runners, "retry_pause", lambda job, d: sleeps.append(d))  # the whole pause, without steps
     w.sleeps = sleeps
     return w
 
@@ -1066,7 +1066,7 @@ def test_listing_retries_with_growing_delay(web, _ws_module, state):
     job = live_url("l1")
     ORIG_RUN_URL(job)
     assert job["status"] == "done"
-    assert web.sleeps == [30.0, 60.0]  # URL_RETRY_DELAY * (попытка + 1)
+    assert web.sleeps == [30.0, 60.0]  # URL_RETRY_DELAY * (attempt + 1)
 
 
 def test_item_download_retried_once_then_succeeds(web, _ws_module, state):
@@ -1125,7 +1125,7 @@ def test_crash_mid_folder_then_restart_transcribes_only_remaining(web, _ws_modul
     assert len(job["resume"]["done"]) == 2
     root_before = job["output_dir"]
 
-    # перезапуск: задача снова в памяти из файла состояния
+    # restart: the job is back in memory from the state file
     ws.JOBS.clear()
     assert ws.restore_jobs() == 1
     restored = ws.JOBS["crash1"]
@@ -1133,11 +1133,11 @@ def test_crash_mid_folder_then_restart_transcribes_only_remaining(web, _ws_modul
     web.transcribed, web.downloads = [], []
     ORIG_RUN_URL(restored)
 
-    assert web.transcribed == [ITEMS[2]["rel"], ITEMS[3]["rel"]]  # уже готовые не распознаются
-    assert web.downloads == [ITEMS[2]["rel"], ITEMS[3]["rel"]]    # и не скачиваются
+    assert web.transcribed == [ITEMS[2]["rel"], ITEMS[3]["rel"]]  # finished ones are not transcribed
+    assert web.downloads == [ITEMS[2]["rel"], ITEMS[3]["rel"]]    # and not downloaded
     assert restored["status"] == "done" and restored["items_done"] == 4
-    assert restored["output_dir"] == root_before                  # та же папка результатов
-    assert restored["duration"] == 16.0                           # суммарная длительность с первого прогона
+    assert restored["output_dir"] == root_before                  # the same results folder
+    assert restored["duration"] == 16.0                           # total duration since the first run
     with zipfile.ZipFile(restored["outputs"][0]) as z:
         names = z.namelist()
     assert len([n for n in names if n.endswith(".md")]) == 4
@@ -1146,7 +1146,7 @@ def test_crash_mid_folder_then_restart_transcribes_only_remaining(web, _ws_modul
 
 def test_resume_retries_previously_failed_item(web, _ws_module, state):
     ws = _ws_module
-    web.fail_transcribe[ITEMS[1]["rel"]] = [ValueError("временно")]  # один сбой, без повтора скачивания
+    web.fail_transcribe[ITEMS[1]["rel"]] = [ValueError("временно")]  # one failure, no download retry
     web.crash_on = ITEMS[2]["rel"]
     job = live_url("retry1")
     with pytest.raises(Crash):
@@ -1167,8 +1167,8 @@ def test_resume_retries_previously_failed_item(web, _ws_module, state):
 
 
 def test_resume_keeps_items_written_before_crash_even_if_checkpoint_is_old(web, _ws_module, state):
-    """Крайний случай: сохранение состояния после каждого файла — значит после перезапуска
-    ровно те файлы, что записаны до сбоя, попадают в zip, без повторного распознавания."""
+    """Edge case: the state is saved after each file — so after a restart
+    exactly the files written before the failure go into the zip, without transcribing again."""
     ws = _ws_module
     web.crash_on = ITEMS[1]["rel"]
     job = live_url("chk1")
@@ -1185,8 +1185,8 @@ def test_resume_keeps_items_written_before_crash_even_if_checkpoint_is_old(web, 
 
 
 def test_file_deleted_between_runs_is_transcribed_again(web, _ws_module, state):
-    """Файл, записанный до сбоя, потом удалён вручную: при возобновлении его item распознаётся
-    заново и снова попадает в zip."""
+    """A file written before the failure, then deleted by hand: on resume its item is transcribed
+    again and goes into the zip again."""
     ws = _ws_module
     web.crash_on = ITEMS[2]["rel"]
     job = live_url("gone1")
@@ -1207,7 +1207,7 @@ def test_batched_flag_applies_to_every_item(web, _ws_module, state):
     assert web.batched_flags == [True] * 4
 
 
-# ---- чистые функции имён и ссылок
+# ---- pure functions for names and links
 
 @pytest.mark.parametrize("raw, expected", [
     ("Курс: 1?", "Курс_ 1_"),
@@ -1235,7 +1235,7 @@ def test_BUG_title_with_slash_keeps_its_text(_ws_module):
 @pytest.mark.xfail(reason="BUG: зарезервированные имена Windows (CON, NUL, COM1) не экранируются "
                           "в _safe_name/_part (app/sources/common.py)", strict=True)
 def test_BUG_windows_reserved_device_names_not_sanitized(_ws_module):
-    """Папка «CON» или «NUL» не создаётся в Windows (зарезервированные имена устройств)."""
+    """A folder "CON" or "NUL" cannot be created on Windows (reserved device names)."""
     for reserved in ("CON", "nul", "COM1"):
         assert _ws_module._part(reserved).upper() not in ("CON", "NUL", "COM1")
 
@@ -1243,7 +1243,7 @@ def test_BUG_windows_reserved_device_names_not_sanitized(_ws_module):
 @pytest.mark.parametrize("rel, expected", [
     ("Папка/Подпапка/Доклад.mp4", ("Папка/Подпапка", "Доклад")),
     ("Доклад.mp3", ("", "Доклад")),
-    ("a/b/readme.txt", ("a/b", "readme.txt")),  # не медиа: расширение остаётся
+    ("a/b/readme.txt", ("a/b", "readme.txt")),  # not media: the extension stays
 ])
 def test_split_rel(_ws_module, rel, expected):
     assert _ws_module._split_rel(rel) == expected
@@ -1304,7 +1304,7 @@ def test_duplicate_url_requests_create_separate_jobs(state, _ws_module):
     assert ids[0] != ids[1] and len(ws.JOBS) == 2
 
 
-# ================================================================ 7. веб-страница: режим и теги (node)
+# ================================================================ 7. web page: mode and tags (node)
 
 RUNNER_JS = r"""
 const fs = require('fs');
@@ -1393,7 +1393,7 @@ def test_js_url_request_sends_batched_only_in_batch_mode(_ws_module, mode, sent)
     assert body["url"] == "https://www.youtube.com/watch?v=a"
     assert ("batched" in body) is sent
     if sent:
-        assert body["batched"] is True  # JSON-булево, не строка
+        assert body["batched"] is True  # a JSON boolean, not a string
 
 
 @needs_node
@@ -1448,7 +1448,7 @@ def test_js_job_list_shows_batched_and_resumed_tags(_ws_module):
     assert "пакетно" in html and "продолжена после перезапуска" in html
     assert html.count("продолжена после перезапуска") == 1
     assert html.count("пакетно") == 1
-    assert "a.mp3" in html and "b.mp3" in html  # обе строки отрисованы
+    assert "a.mp3" in html and "b.mp3" in html  # both rows rendered
 
 
 @needs_node
@@ -1459,10 +1459,10 @@ def test_js_tags_absent_for_plain_jobs(_ws_module):
     assert "пакетно" not in out["jobsHtml"] and "продолжена" not in out["jobsHtml"]
 
 
-# ---- исправления по ревью
+# ---- review fixes
 
 def test_permanent_error_is_not_retried(web, _ws_module, state):
-    """Удалённое видео / неподдерживаемая ссылка — сразу в ошибки, без пауз 30+60+90 с."""
+    """A deleted video / unsupported link — straight to errors, without the 30+60+90 s pauses."""
     web.fail_download[ITEMS[1]["rel"]] = [RuntimeError("yt-dlp/ffmpeg: ERROR: Video unavailable")]
     job = live_url("perm1")
     ORIG_RUN_URL(job)
@@ -1489,7 +1489,7 @@ def test_permanent_errors_are_not_network(_ws_module, err):
 
 
 def test_interrupts_reset_after_progress(web, _ws_module, state, monkeypatch):
-    """MAX_RESUMES считает прерывания подряд: после каждого готового файла папки счётчик обнуляется."""
+    """MAX_RESUMES counts interruptions in a row: the counter resets after each finished file of a folder."""
     ws = _ws_module
     monkeypatch.setattr(config, "MAX_RESUMES", 1)
     web.crash_on = ITEMS[1]["rel"]
@@ -1497,14 +1497,14 @@ def test_interrupts_reset_after_progress(web, _ws_module, state, monkeypatch):
     with pytest.raises(Crash):
         ORIG_RUN_URL(job)
     ws.JOBS.clear()
-    assert ws.restore_jobs() == 1          # 1-е прерывание: в пределах лимита
+    assert ws.restore_jobs() == 1          # 1st interruption: within the limit
     j = ws.JOBS["int1"]
     web.crash_on = ITEMS[3]["rel"]
     with pytest.raises(Crash):
-        ORIG_RUN_URL(j)                    # продвинулись (файлы 2 и 3), потом снова сбой
+        ORIG_RUN_URL(j)                    # progress made (files 2 and 3), then another failure
     assert j["interrupts"] == 0
     ws.JOBS.clear()
-    assert ws.restore_jobs() == 1          # снова 1 подряд, а не 2 — задача продолжается
+    assert ws.restore_jobs() == 1          # 1 in a row again, not 2 — the job continues
     j = ws.JOBS["int1"]
     assert j["status"] == "queued" and j["resumed"] == 2 and j["interrupts"] == 1
 
@@ -1519,7 +1519,7 @@ def test_give_up_drops_internal_state(state, _ws_module):
 
 
 def test_case_insensitive_stems_survive_restart(web, _ws_module, state):
-    """«Intro» и «intro» в одной папке: после перезапуска второй не перезаписывает первый."""
+    """"Intro" and "intro" in one folder: after a restart the second does not overwrite the first."""
     ws = _ws_module
     web.items = [{"rel": "V/Intro.mp3", "url": "https://x.example/a"},
                  {"rel": "V/intro.mp3", "url": "https://x.example/b"}]
@@ -1537,12 +1537,12 @@ def test_case_insensitive_stems_survive_restart(web, _ws_module, state):
 
 
 def test_partial_outputs_of_interrupted_run_are_replaced(state, _ws_module, monkeypatch, tmp_path):
-    """Сбой посреди записи: недописанный файл удаляется, результат пишется под тем же именем, без дубля."""
+    """A failure mid-write: the partial file is deleted, the result is written under the same name, no duplicate."""
     ws = _ws_module
     seen, out = _local_env(state, monkeypatch, tmp_path, ws)
     started = datetime.now() - timedelta(minutes=5)
     partial = out / "lecture.md"
-    _touch(partial)  # .srt не успел записаться
+    _touch(partial)  # the .srt did not get written
     job = job_dict("part1", path=str(tmp_path / "lecture.mp3"), output_dir=str(out), resumed=1,
                    started=started.isoformat(timespec="seconds"),
                    planned_outputs=[str(partial), str(out / "lecture.srt")])
@@ -1559,7 +1559,7 @@ def test_public_copies_job_before_filtering(_ws_module):
 
 
 def test_batched_keeps_segment_timestamps(_ws_module, monkeypatch):
-    """Пакетный режим запрашивает таймкоды внутри кусков (иначе SRT — блоки по 30 с)."""
+    """Batched mode asks for timestamps inside chunks (otherwise SRT gets 30 s blocks)."""
     ws = _ws_module
     calls = []
 

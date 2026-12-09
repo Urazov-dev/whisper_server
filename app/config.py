@@ -1,11 +1,11 @@
-"""Настройки сервера: переменные окружения, пути, логирование.
+"""Server settings: environment variables, paths, logging.
 
-Главное: константы (HOST, PORT, DEFAULT_MODEL, STATE_FILE, INBOX_DIR, FFMPEG, MD_*, ...), выбор DEVICE
-и COMPUTE_TYPE, логгер "whisper" (консоль + whisper.log), фильтр шума uvicorn.access.
-Зависимости: ctranslate2 (число GPU для DEVICE=auto); ничего из app.* и whisper_server.
-Легко сломать: пакет app импортируется ПОСЛЕ загрузки whisper.env в whisper_server.py (настройки
-читаются при импорте); читать настройки только как config.X (не from app.config import X),
-иначе подмена в тестах (monkeypatch.setattr(config, ...)) не подействует.
+Main: constants (HOST, PORT, DEFAULT_MODEL, STATE_FILE, INBOX_DIR, FFMPEG, MD_*, ...), choice of DEVICE
+and COMPUTE_TYPE, the "whisper" logger (console + whisper.log), a uvicorn.access noise filter.
+Depends on: ctranslate2 (GPU count for DEVICE=auto); nothing from app.* or whisper_server.
+Easy to break: the app package is imported AFTER whisper.env is loaded in whisper_server.py (settings
+are read at import); read settings only as config.X (not from app.config import X),
+otherwise test patches (monkeypatch.setattr(config, ...)) do not apply.
 """
 import logging
 import os
@@ -29,28 +29,28 @@ DEVICE = os.getenv("DEVICE", "auto")
 COMPUTE_TYPE = os.getenv("COMPUTE_TYPE", "")
 CPU_THREADS = int(os.getenv("CPU_THREADS", "0"))
 BEAM_SIZE = int(os.getenv("BEAM_SIZE", "5"))
-BATCH_SIZE = max(1, int(os.getenv("BATCH_SIZE", "16")))  # кусков за раз в пакетном режиме (batched=true)
+BATCH_SIZE = max(1, int(os.getenv("BATCH_SIZE", "16")))  # chunks per step in batched mode (batched=true)
 MODEL_DIR = os.getenv("MODEL_DIR", str(BASE_DIR / "models"))
 API_KEY = os.getenv("API_KEY", "")
-# Папки, из которых режим A может читать аудио и куда писать результат. Через ';'. Пусто = любые.
+# Folders mode A may read audio from and write results to. Separated by ';'. Empty = any.
 ALLOWED_ROOTS = [os.path.normcase(str(Path(p.strip()).resolve()))
                  for p in os.getenv("ALLOWED_ROOTS", "").split(";") if p.strip()]
 MAX_JOBS_KEPT = int(os.getenv("MAX_JOBS_KEPT", "200"))
-# Очередь на диске: после перезапуска или отключения питания незаконченные задачи продолжаются.
-STATE_FILE = os.getenv("STATE_FILE", str(BASE_DIR / "jobs_state.json"))  # пусто = не сохранять
-MAX_RESUMES = int(os.getenv("MAX_RESUMES", "3"))  # столько раз подряд задача может прерваться, потом — ошибка
-URL_RETRIES = int(os.getenv("URL_RETRIES", "3"))  # повторы при обрыве связи (ссылки, режим C)
-COOKIES_FILE = os.getenv("COOKIES_FILE", str(BASE_DIR / "cookies.txt"))  # cookies YouTube (их шлёт расширение Chrome)
-# YouTube принял сервер за бота: паузы до автоповтора, минут; пусто = сразу ошибка
+# Queue on disk: after a restart or power loss unfinished jobs continue.
+STATE_FILE = os.getenv("STATE_FILE", str(BASE_DIR / "jobs_state.json"))  # empty = do not save
+MAX_RESUMES = int(os.getenv("MAX_RESUMES", "3"))  # how many times in a row a job may be interrupted before it becomes an error
+URL_RETRIES = int(os.getenv("URL_RETRIES", "3"))  # retries on a lost connection (links, mode C)
+COOKIES_FILE = os.getenv("COOKIES_FILE", str(BASE_DIR / "cookies.txt"))  # YouTube cookies (sent by the Chrome extension)
+# YouTube took the server for a bot: pauses before auto-retry, minutes; empty = fail at once
 YT_BLOCK_DELAYS = [float(x) * 60 for x in os.getenv("YT_BLOCK_DELAYS", "30,60,120,240").split(",") if x.strip()]
-# ID расширения chrome-extension/ (задан полем key в его manifest.json): cookies принимаются только от него
+# ID of the chrome-extension/ extension (set by the key field in its manifest.json): cookies are accepted only from it
 EXTENSION_ID = os.getenv("EXTENSION_ID", "piofoippdcapfejdhdenldhoocpifhka")
-URL_RETRY_DELAY = float(os.getenv("URL_RETRY_DELAY", "30"))  # пауза перед повтором, растёт: 30, 60, 90 с
+URL_RETRY_DELAY = float(os.getenv("URL_RETRY_DELAY", "30"))  # pause before a retry, growing: 30, 60, 90 s
 
 
 def _storage_dir():
-    """Всё, что сервер сохраняет сам (загрузки, результаты ссылок, временные файлы):
-    INBOX_DIR, если задан; иначе D:\\Storage\\Whisper; если диска D: нет (или туда нельзя писать) — inbox рядом."""
+    """Everything the server saves itself (uploads, link results, temp files):
+    INBOX_DIR if set; otherwise D:\\Storage\\Whisper; if there is no drive D: (or it is not writable) — inbox next to the code."""
     if os.getenv("INBOX_DIR"):
         return os.getenv("INBOX_DIR")
     if os.path.isdir("D:\\"):
@@ -63,13 +63,13 @@ def _storage_dir():
 
 
 INBOX_DIR = _storage_dir()
-TMP_DIR = Path(INBOX_DIR) / "_tmp"  # временные файлы режима B (удаляются сразу после декодирования)
-URL_MAX_ITEMS = int(os.getenv("URL_MAX_ITEMS", "500"))  # максимум файлов по одной ссылке (папка/плейлист)
-YTDLP_FORMAT = os.getenv("YTDLP_FORMAT", "bestaudio/best")  # формат yt-dlp: только звук, если сайт отдаёт
+TMP_DIR = Path(INBOX_DIR) / "_tmp"  # mode B temp files (deleted right after decoding)
+URL_MAX_ITEMS = int(os.getenv("URL_MAX_ITEMS", "500"))  # max files per link (folder/playlist)
+YTDLP_FORMAT = os.getenv("YTDLP_FORMAT", "bestaudio/best")  # yt-dlp format: audio only if the site offers it
 DEFAULT_FORMATS = os.getenv("DEFAULT_FORMATS", "md,srt")
-MD_BLOCK_MINUTES = int(os.getenv("MD_BLOCK_MINUTES", "10"))  # размер блока в .md и строки индекса
-MD_PARAGRAPH_GAP = float(os.getenv("MD_PARAGRAPH_GAP", "2.0"))  # пауза (с), после которой новый абзац
-MD_PARAGRAPH_MAX = float(os.getenv("MD_PARAGRAPH_MAX", "60"))  # макс. длина абзаца (с)
+MD_BLOCK_MINUTES = int(os.getenv("MD_BLOCK_MINUTES", "10"))  # block size in .md and index rows
+MD_PARAGRAPH_GAP = float(os.getenv("MD_PARAGRAPH_GAP", "2.0"))  # pause (s) that starts a new paragraph
+MD_PARAGRAPH_MAX = float(os.getenv("MD_PARAGRAPH_MAX", "60"))  # max paragraph length (s)
 AUDIO_EXTS = {".mp3", ".wav", ".m4a", ".ogg", ".opus", ".flac", ".aac", ".wma", ".webm",
               ".mp4", ".mkv", ".mov", ".avi", ".m4v", ".amr", ".3gp"}
 
@@ -80,7 +80,7 @@ if DEVICE == "auto":
 if not COMPUTE_TYPE:
     COMPUTE_TYPE = "float16" if DEVICE == "cuda" else "int8"
 
-LOG_FILE = os.getenv("LOG_FILE", str(BASE_DIR / "whisper.log"))  # пусто = только консоль
+LOG_FILE = os.getenv("LOG_FILE", str(BASE_DIR / "whisper.log"))  # empty = console only
 _handlers = [logging.StreamHandler()]
 if LOG_FILE:
     from logging.handlers import RotatingFileHandler
@@ -92,7 +92,7 @@ log = logging.getLogger("whisper")
 
 
 class _QuietPolling(logging.Filter):
-    """Не писать в лог частые опросы статуса (GET /v1/jobs, /health)."""
+    """Do not log frequent status polls (GET /v1/jobs, /health)."""
     def filter(self, record):
         msg = record.getMessage()
         return not ('"GET /v1/jobs' in msg or '"GET /health' in msg)
