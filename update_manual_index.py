@@ -47,12 +47,24 @@ def sections(lines):
     return res
 
 
+def markers(lines, marker):
+    """Line indexes of marker lines outside ``` fences (an example index inside a code block is not ours)."""
+    res, fence = [], False
+    for i, line in enumerate(lines):
+        if line.strip().startswith("```"):
+            fence = not fence
+        elif not fence and line.strip() == marker:
+            res.append(i)
+    return res
+
+
 def build(path):
     lines = Path(path).read_text(encoding="utf-8").splitlines()
-    if START in lines or END in lines:
-        if lines.count(START) != 1 or lines.count(END) != 1 or lines.index(END) < lines.index(START):
+    starts, ends = markers(lines, START), markers(lines, END)
+    if starts or ends:
+        if len(starts) != 1 or len(ends) != 1 or ends[0] < starts[0]:
             raise ValueError(f"{path}: expected one {START} followed by one {END}; file left unchanged")
-        a, b = lines.index(START), lines.index(END)
+        a, b = starts[0], ends[0]
         lines = lines[:a] + lines[b + 1:]
         insert_at = a
     else:

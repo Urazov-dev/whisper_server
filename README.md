@@ -1,96 +1,95 @@
 # Whisper Server
 
-Локальный сервер распознавания речи для Windows-ПК с видеокартой NVIDIA: [faster-whisper](https://github.com/SYSTRAN/faster-whisper) (Whisper large-v3 на CTranslate2) + FastAPI.
-Распознаёт аудио и видео с диска, загруженные через браузер или по ссылке (YouTube, Google Drive, Яндекс Диск) и сохраняет текст в Markdown и субтитры.
+A local speech-to-text server for a Windows PC with an NVIDIA GPU: [faster-whisper](https://github.com/SYSTRAN/faster-whisper) (Whisper large-v3 on CTranslate2) + FastAPI.
+It transcribes audio and video from disk, uploaded through a browser or given by link (YouTube, Google Drive, Yandex Disk), and saves the text as Markdown and subtitles. Optional bullet summaries by a local LLM.
 
-*Local speech-to-text server (faster-whisper + FastAPI) for a Windows PC with an NVIDIA GPU: files on disk, browser uploads, links (YouTube, Google Drive, Yandex Disk); Markdown and SRT output; OpenAI-compatible API.*
+## Features
 
-## Возможности
+- **Three ways to hand over a recording:**
+  - **A — a file or folder on the server disk.** The result appears next to each source, finished files are skipped. For long recordings and batches.
+  - **B — HTTP upload.** The web page or the OpenAI-compatible `POST /v1/audio/transcriptions`.
+  - **C — by link.** YouTube and ~1800 other sites via yt-dlp, playlists, public Google Drive and Yandex Disk files and folders (with subfolders). The video is never saved: the audio streams straight into recognition. A folder or playlist → one zip with the same folder structure.
+- **Web page** `http://<IP>:9000/`: multi-file upload with progress, a links field, a job list with result links, a queue indicator in the header: a green dot and the file number, e.g. `2/76`. English and Russian interface.
+- **Formats:** `md` (for reading and analysis: an index of 10-minute blocks, paragraphs with timecodes, language tags), `srt`, `vtt`, `txt`, `json`.
+- **Languages:** Russian, English, Hebrew; auto-detection or `multi` mode for recordings with mixed languages.
+- **Hints:** terms and names via `hotwords` / `prompt` or glossary files `whisper_hotwords.txt` / `whisper_prompt.txt` in the recordings folder.
+- **Two speed modes:** per file (more accurate) or batched inference (3–4× faster) — a switch on the page or `batched: true` in the API.
+- **Summaries:** the "Summary" button writes a bullet summary with a clickable index using a local llama-server model; also from a ready `.md`.
+- **Fault tolerance:** the queue is saved to disk and continues after a restart or power loss; link downloads are retried on a lost connection.
+- **Saves VRAM:** the model loads on the first request and unloads after 30 minutes idle (`POST /unload` — at once).
+- **Runs as a service:** a Windows Task Scheduler task, starts with the PC without a logon; access from the home network and via Tailscale.
 
-- **Три способа отдать запись:**
-  - **A — файл или папка на диске сервера.** Результат появляется рядом с каждым исходником, уже готовые файлы пропускаются. Для длинных записей и пакетов.
-  - **B — загрузка по HTTP.** Веб-страница или OpenAI-совместимый `POST /v1/audio/transcriptions`.
-  - **C — по ссылке.** YouTube и ещё ~1800 сайтов через yt-dlp, плейлисты, публичные файлы и папки (с подпапками) Google Drive и Яндекс Диска. Видео не сохраняется: звук идёт потоком прямо в распознавание. Папка или плейлист → один zip с той же структурой папок.
-- **Веб-страница** `http://<IP>:9000/`: загрузка нескольких файлов с прогрессом, поле для ссылок, список задач со ссылками на результаты, в заголовке — индикатор очереди: зелёная точка и номер файла, например `2/76`.
-- **Форматы:** `md` (для чтения и анализа: индекс 10-минутных блоков, абзацы с таймкодами, метки языка), `srt`, `vtt`, `txt`, `json`.
-- **Языки:** русский, английский, иврит; автоопределение или режим `multi` для записей, где языки смешаны.
-- **Подсказки:** термины и имена через `hotwords` / `prompt` или файлы-глоссарии `whisper_hotwords.txt` / `whisper_prompt.txt` в папке с записями.
-- **Два режима скорости:** пофайлово (точнее) или пакетно (batched inference, в 3–4 раза быстрее) — переключатель на странице или `batched: true` в API.
-- **Отказоустойчивость:** очередь сохраняется на диск и продолжается после перезапуска или отключения питания; при обрыве связи скачивание по ссылке повторяется.
-- **Бережёт видеопамять:** модель грузится при первом запросе и выгружается после 30 минут простоя (`POST /unload` — сразу).
-- **Работает как служба:** задача Планировщика Windows, старт вместе с ПК без входа в систему; доступ из домашней сети и через Tailscale.
+## Quick start
 
-## Быстрый старт
-
-Нужно: Windows 10/11, Python 3.9–3.13, видеокарта NVIDIA с драйвером для CUDA 12 (без неё — на CPU, медленно), ffmpeg в PATH (для ссылок обязателен; для файлов без него декодирует PyAV).
+Requires: Windows 10/11, Python 3.9–3.13, an NVIDIA GPU with a CUDA 12 driver (without it — on the CPU, slowly), ffmpeg in PATH (required for links; for files PyAV decodes without it).
 
 ```powershell
 git clone https://github.com/Urazov-dev/whisper_server.git C:\Projects\whisper-server
 cd C:\Projects\whisper-server
 pip install faster-whisper fastapi "uvicorn[standard]" python-multipart
 pip install nvidia-cublas-cu12 "nvidia-cudnn-cu12==9.*"
-pip install requests yt-dlp yt-dlp-ejs        # для ссылок
-winget install DenoLand.Deno                  # нужен yt-dlp для YouTube
-copy whisper.env.example whisper.env          # по желанию: без файла работают значения по умолчанию
+pip install requests yt-dlp yt-dlp-ejs        # for links
+winget install DenoLand.Deno                  # yt-dlp needs it for YouTube
+copy whisper.env.example whisper.env          # optional: defaults work without the file
 
-# PowerShell от администратора: служба + firewall + запуск
+# PowerShell as administrator: service + firewall + start
 Get-ChildItem *.ps1 | Unblock-File
-.\whisper_service.ps1 install              # спросит пароль Windows (запуск без входа); без пароля: install -S4U
+.\whisper_service.ps1 install              # asks for the Windows password (start without logon); without a password: install -S4U
 .\whisper_service.ps1 firewall
 .\whisper_service.ps1 start
-.\whisper_service.ps1 status                  # покажет адрес вида http://192.168.x.x:9000/
+.\whisper_service.ps1 status                  # shows an address like http://192.168.x.x:9000/
 ```
 
-Подробности установки и настройки — разделы 2–5 [MANUAL.md](MANUAL.md). Для проверки без службы: `start_whisper.bat`. Первый запрос скачает модель (~3 ГБ) в `models\`.
+Installation and settings in detail — sections 2–5 of [MANUAL.md](MANUAL.md). To try it without the service: `start_whisper.bat`. The first request downloads the model (~3 GB) into `models\`.
 
-## Как пользоваться
+## Usage
 
-**Из браузера** (с ПК, ноутбука, телефона): открыть `http://<IP>:9000/`, выбрать файлы или вставить ссылки, нажать «Распознать». Результаты скачиваются из списка задач.
+**From a browser** (PC, laptop, phone): open `http://<IP>:9000/`, choose files or paste links, press "Transcribe". Download the results from the job list.
 
-**Файл или папка на сервере:** перетащить файл или папку на `transcribe.bat`, или:
+**A file or folder on the server:** drop a file or folder onto `transcribe.bat`, or:
 ```powershell
-.\transcribe.ps1 "D:\Записи\Лекция.mp3"
-.\transcribe.ps1 "D:\Записи" -Recursive -Language multi
+.\transcribe.ps1 "D:\Recordings\Lecture.mp3"
+.\transcribe.ps1 "D:\Recordings" -Recursive -Language multi
 ```
 
-**По ссылке через API:**
+**By link through the API:**
 ```powershell
 $b = '{"url": "https://disk.yandex.ru/d/XXXX", "formats": "md,srt"}'
 Invoke-RestMethod -Method Post -Uri http://<IP>:9000/v1/url/transcribe -ContentType 'application/json; charset=utf-8' -Body ([Text.Encoding]::UTF8.GetBytes($b))
 ```
 
-**Как OpenAI API** (в PowerShell именно `curl.exe`: просто `curl` там — другая команда):
+**As an OpenAI API** (in PowerShell use `curl.exe`: plain `curl` is a different command there):
 ```powershell
 curl.exe http://<IP>:9000/v1/audio/transcriptions -F file=@meeting.m4a -F response_format=srt -o meeting.srt
 ```
 
-Все эндпоинты: `GET /docs` на сервере или раздел 8 [MANUAL.md](MANUAL.md).
+All endpoints: `GET /docs` on the server or section 8 of [MANUAL.md](MANUAL.md).
 
-## Управление
+## Management
 
 ```powershell
 .\whisper_service.ps1 status | start | stop | restart | log | uninstall
 ```
-Очередь хранится на диске: после перезапуска, сбоя или отключения питания сервер сам продолжит незаконченные задачи (папка по ссылке — со следующего файла), ссылки на готовые результаты сохраняются.
-Настройки — `whisper.env` (полный список в разделе 3 MANUAL.md), после правки — `restart`.
-Результаты загрузок и ссылок — `D:\Storage\Whisper\<дата>\`, без диска D: — `inbox\`.
+The queue is stored on disk: after a restart, a crash or a power loss the server continues unfinished jobs by itself (a folder link — from the next file), links to finished results are kept.
+Settings — `whisper.env` (the full list in section 3 of MANUAL.md), then `restart`.
+Upload and link results — `D:\Storage\Whisper\<date>\`, without drive D: — `inbox\`.
 
-## Документация
+## Documentation
 
-[MANUAL.md](MANUAL.md) — подробный мануал с индексом разделов: установка, настройки, сеть и Tailscale, режимы A/B/C, API, выбор модели и языка, формат `.md`, подсказки, диагностика, безопасность.
+[MANUAL.md](MANUAL.md) — the detailed manual with a section index: installation, settings, network and Tailscale, modes A/B/C, API, model and language choice, the `.md` format, hints, summaries, troubleshooting, security, developer tools.
 
-## Тесты
+## Tests
 
 ```powershell
 pip install pytest
 $env:PYTHONIOENCODING = 'utf-8'; python -m pytest -q tests
 ```
-Тесты офлайн: сеть, модель и GPU не нужны. Для тестов страницы нужен Node.js, без него они пропускаются.
+The tests are offline: no network, model or GPU needed. The page tests need Node.js and are skipped without it.
 
-## Связанный проект
+## Related project
 
-[ytdl_server](https://github.com/Urazov-dev/ytdl_server) — локальная страница скачивания видео (yt-dlp). Её кнопка «Распознать» отправляет скачанный файл в этот сервер.
+[ytdl_server](https://github.com/Urazov-dev/ytdl_server) — a local video download page (yt-dlp). Its "Transcribe" button sends the downloaded file to this server.
 
-## Лицензия
+## License
 
 [MIT](LICENSE)
