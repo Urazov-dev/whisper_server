@@ -56,7 +56,7 @@
 | Файл | Назначение |
 |---|---|
 | `whisper_server.py` | точка запуска сервера (читает `whisper.env`, поднимает очередь и веб-сервер) |
-| `app\` | код сервера: `api.py` эндпоинты; `jobs\` очередь, выполнение и сохранение задач; `sources\` YouTube, Google Drive, Яндекс Диск; `summary\` саммари; `config.py` настройки; `models.py`, `transcribe.py` Whisper; `render.py`, `audio.py` форматы и ffmpeg. Запускать по-прежнему `whisper_server.py` |
+| `app\` | код сервера: `api.py` эндпоинты, `routes\` новые группы эндпоинтов (`md_summary.py` — саммари из .md), `auth.py` ключ API, `uploads.py` сохранение загрузок; `jobs\` очередь, выполнение и сохранение задач (`md_summary.py` — задача «только саммари»); `sources\` YouTube, Google Drive, Яндекс Диск; `summary\` саммари; `config.py` настройки; `models.py`, `transcribe.py` Whisper; `render.py`, `audio.py` форматы и ffmpeg. Запускать по-прежнему `whisper_server.py` |
 | `web\` | веб-страница (`index.html`, `app.js`, `style.css`) |
 | `whisper.env` | настройки сервера (`КЛЮЧ=значение`) |
 | `whisper_service.ps1` | управление сервером как задачей Планировщика: install / start / stop / restart / status / log / firewall |
@@ -379,7 +379,12 @@ unloaded: [выгруженные модели]}`. Каждую задачу п�
 
 **`GET /`** — веб-страница загрузки и списка задач.
 **`POST /v1/upload`** — multipart: `files` (один или несколько), `language`, `formats`, `model`, `prompt`, `hotwords`, `batched`.
-Сохраняет в `INBOX_DIR\<дата>\` и ставит задачи в очередь; ответ `{jobs: [...]}`.
+Сохраняет в `INBOX_DIR\<дата>\` и ставит задачи в очередь; ответ `{jobs: [...]}`. Одноимённый файл не перезаписывается:
+к имени добавляется `_ЧЧММСС`, затем `_2`, `_3`… (и для нескольких одноимённых файлов в одном запросе).
+**`POST /v1/summary/md`** — саммари из готового `.md`, без распознавания (раздел «Саммари»). multipart: `files` (только
+`*.md`, до 10 МБ каждый), `summary_lang` (язык, если в шапке `.md` нет `language:`; по умолчанию `en`). Ответ `{jobs: [...]}`,
+задачи `kind: "md"`; 400 — не `.md`, пустой, не UTF-8 или больше 10 МБ (файлы этого запроса удаляются, задачи не ставятся),
+401 — неверный ключ, 422 — нет файлов.
 **`POST /v1/url/transcribe`** — режим C (по ссылке), JSON: `url` + те же `language`/`model`/`formats`/`task`/`prompt`/`hotwords`/`vad_filter`/`batched`/`wait`; раздел 18.
 **`GET /v1/jobs/{id}/result?fmt=md`** — скачать результат готовой задачи (`md`/`srt`/`txt`/`vtt`/`json`, для папок и плейлистов по ссылке — `zip`);
 при `API_KEY` — заголовок `Authorization` или параметр `&key=<ключ>` (для ссылок из браузера).
@@ -721,6 +726,15 @@ VS Code и GitHub), номера строк, о чём, ссылка для Obsi
 
 API: `summary` (bool) в `POST /v1/url/transcribe`, `POST /v1/local/transcribe` и
 `POST /v1/upload` (`summary_lang` принимается, но не используется); в задаче — `summary_outputs[]` и `summary_error`; скачать — `GET /v1/jobs/{id}/result?summary=1&fmt=md`.
+
+**Саммари из готового .md** (страница: выбрать `.md` в поле «Файлы» и нажать «Саммари»; «Распознать» для `.md` только
+подсказывает нажать «Саммари»; API — `POST /v1/summary/md`). Файл сохраняется в `INBOX_DIR\<дата>\`, рядом пишется
+`summary_<имя>.md`; Whisper не загружается. Язык саммари — из строки `language:` в шапке `.md` (её пишет сервер в своих
+расшифровках), иначе язык страницы. Несколько `.md` разом — пачка: Whisper выгружается, текстовая модель целиком на GPU
+(как у пачки записей). Задача видна в списке как обычная (`kind: "md"`, без языка и длительности): остановка, «Остановить
+все», «Запустить снова» (саммари заново) и продолжение после перезапуска работают так же; ошибка саммари — ошибка
+задачи. «Удалить с файлами» удаляет саммари, загруженный `.md` остаётся. Скачать — `GET /v1/jobs/{id}/result?summary=1&fmt=md`
+(без `summary=1` — 404: расшифровки у задачи нет).
 
 Настройки (`whisper.env`): `LLM_URL`, `LLM_MODEL` (`qwen-text`), `LLM_SWITCHABLE` (`qwen-vision`),
 `LLM_START_SCRIPT`, `LLM_STOP_SCRIPT`, `LLM_TIMEOUT` (600 с), `LLM_MAX_TOKENS` (4096), `SUMMARY_CHUNK_CHARS` (60000),

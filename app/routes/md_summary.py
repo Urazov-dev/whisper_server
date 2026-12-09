@@ -24,7 +24,7 @@ def summarize_md_files(
     authorization: str = Header(None),
 ):
     check_auth(authorization)
-    bad = [uf.filename for uf in files if not (uf.filename or "").lower().endswith(".md")]
+    bad = [uf.filename or "?" for uf in files if not (uf.filename or "").lower().endswith(".md")]
     if bad:
         raise HTTPException(400, "Только файлы .md: " + ", ".join(bad))
     folder = uploads.day_dir()
@@ -33,10 +33,12 @@ def summarize_md_files(
         for uf in files:
             saved.append(uploads.save_upload(uf, folder, max_bytes=md_summary.MAX_MD_BYTES, suffix=".md"))
             md_summary.read_md(saved[-1])
-    except (uploads.UploadTooLarge, md_summary.MdError) as e:
+    except Exception as e:  # ничего из этого запроса не оставлять: ни при плохом файле, ни при ошибке диска
         for p in saved:
             p.unlink(missing_ok=True)
-        raise HTTPException(400, str(e))
+        if isinstance(e, (uploads.UploadTooLarge, md_summary.MdError)):
+            raise HTTPException(400, str(e))
+        raise
     batch = len(saved) > 1
     jobs = [md_summary.enqueue_md_summary(p, folder, summary_lang, deferred=batch)[0] for p in saved]
     store.prune_jobs()

@@ -14,14 +14,14 @@ const isMd=f=>/\.md$/i.test(f.name);
 function submit(summary){
  const all=Array.from($("files").files), links=$("urls").value.trim();
  const md=all.filter(isMd), media=all.filter(f=>!isMd(f));
- $("up").textContent="";$("ul").textContent="";
+ $("up").textContent="";$("ul").textContent="";$("um").textContent="";
  if(!all.length&&!links){$("up").textContent=t("pick");return}
  if(md.length&&!summary){$("up").textContent=t("mdNeedsSum");return}  // .md нечего распознавать
  try{localStorage.setItem("whisperKey",$("key").value.trim())}catch(e){}
  if(links) sendUrls(links,summary);
- // .md — сразу саммари (POST /v1/summary/md), аудио и видео — распознавание; по очереди, одна полоса загрузки
- const mediaUp=()=>{if(media.length)upload(media,summary)};
- if(md.length) postFiles("/v1/summary/md",md,{summary_lang:LANG},mediaUp); else mediaUp();
+ // .md — сразу саммари (POST /v1/summary/md), аудио и видео — распознавание; независимо, у каждой своя строка
+ if(md.length) postFiles("/v1/summary/md",md,{summary_lang:LANG},"um");
+ if(media.length) upload(media,summary);
 }
 $("go").onclick=()=>submit(false);
 $("sum").onclick=()=>submit(true);  // распознать + саммари на языке страницы
@@ -48,17 +48,17 @@ function upload(fs,summary){
  if(summary) f.summary="true";
  postFiles("/v1/upload",fs,f);
 }
-// загрузка файлов с полосой прогресса: url, файлы, поля формы, next — после успешной загрузки
-function postFiles(url,fs,fields,next){
+// загрузка файлов с прогрессом: url, файлы, поля формы, out — id строки состояния (по умолчанию "up")
+function postFiles(url,fs,fields,out){
+ const st=$(out||"up"), busy=b=>{$("go").disabled=$("sum").disabled=b};
  const fd=new FormData(); for(const f of fs) fd.append("files",f);
  for(const [k,v] of Object.entries(fields||{})) fd.append(k,v);
  const x=new XMLHttpRequest(); x.open("POST",url);
  for(const [k,v] of Object.entries(hdr())) x.setRequestHeader(k,v);
- const busy=b=>{$("go").disabled=$("sum").disabled=b};
- x.upload.onprogress=e=>{if(e.lengthComputable)$("up").textContent=t("uploading")+": "+Math.round(e.loaded/e.total*100)+"%"};
- x.onload=()=>{busy(false);const ok=x.status==200;$("up").textContent=ok?t("uploaded"):t("err")+" "+x.status+": "+x.responseText;
-  $("files").value=""; if(ok&&next)next(); poll()};  // поле очищается сразу: повторный клик не отправит те же файлы
- x.onerror=()=>{busy(false);$("up").textContent=t("netErr")};
+ x.upload.onprogress=e=>{if(e.lengthComputable)st.textContent=t("uploading")+": "+Math.round(e.loaded/e.total*100)+"%"};
+ x.onload=()=>{busy(false);st.textContent=x.status==200?t("uploaded"):t("err")+" "+x.status+": "+x.responseText;
+  $("files").value="";poll()};  // выбор очищается: повторный клик не отправит те же файлы
+ x.onerror=()=>{busy(false);st.textContent=t("netErr")};
  busy(true); x.send(fd);
 }
 function esc(s){return String(s).replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]))}

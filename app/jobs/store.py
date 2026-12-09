@@ -1,7 +1,8 @@
 """Хранилище задач: JOBS, замки, очередь, сохранение в STATE_FILE и восстановление после перезапуска.
 
 Главное: JOBS/JOB_EVENTS/JOB_QUEUE/JOBS_LOCK/STATE_LOCK, save_jobs (tmp + replace под STATE_LOCK),
-restore_jobs, prune_jobs, public (ответ API без служебных ключей), job_summary (саммари для задачи),
+add_job (новая задача: список, событие, очередь), summary_jobs_queued, restore_jobs, prune_jobs, public (ответ API
+без служебных ключей), job_summary (саммари для задачи),
 delete_job_files/_job_result_paths/prune_empty_dirs (файлы результатов; нужны restore_jobs).
 Зависимости: app.config, app.render, app.errors, app.summary.summarize. Других модулей app.jobs тут нет (цикл).
 Легко сломать: JOBS/JOBS_LOCK/JOB_EVENTS — по одному объекту на процесс (не пересоздавать); JOB_QUEUE

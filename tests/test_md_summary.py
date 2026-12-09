@@ -152,3 +152,23 @@ def test_md_job_rerun_after_done_makes_summary_again(ws, local_env, wait_for):
     wait_for(lambda: job["status"] in ("done", "error"), timeout=10)
     assert job["status"] == "done", job.get("error")
     assert out.is_file()                                           # пересоздан; прежний результат тот же путь
+
+
+def test_upload_endpoint_same_names_in_one_request_all_kept(ws, monkeypatch, tmp_path):
+    """Общий save_upload: /v1/upload с тремя одноимёнными файлами — три разных файла и три задачи."""
+    monkeypatch.setattr(config, "INBOX_DIR", str(tmp_path / "inbox"))
+    body, ctype = multipart({"formats": "md"}, files=[("files", "a.wav", b"one"), ("files", "a.wav", b"two"),
+                                                      ("files", "a.wav", b"three")])
+    r = asgi_call(ws, "POST", "/v1/upload", multipart=(body, ctype))
+    assert r["status"] == 200
+    paths = [Path(j["path"]) for j in r["json"]["jobs"]]
+    assert len(set(paths)) == 3 and sorted(p.read_bytes() for p in paths) == [b"one", b"three", b"two"]
+    assert paths[0].name == "a.wav" and all(p.suffix == ".wav" for p in paths)
+
+
+def test_md_batch_job_prepares_gpu_and_clears_flag_when_done(ws, local_env):
+    """Флаг пачки снимается только по готовности: после перезапуска посреди задачи GPU готовится снова."""
+    _idle_worker(ws)
+    job, ev = enqueue_md(local_env, "a.md", deferred=True)
+    assert ev.wait(10) and job["status"] == "done"
+    assert "summary_deferred" not in job and local_env.mgr.unloads >= 1

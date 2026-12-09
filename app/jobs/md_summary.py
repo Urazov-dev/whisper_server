@@ -62,7 +62,7 @@ def run_md_job(job):
     job.update(status="running", started=now_iso())
     md = Path(job["path"])
     text = read_md(md)
-    if job.pop("summary_deferred", None):
+    if job.get("summary_deferred"):  # снимается в конце: после перезапуска пачка снова готовит GPU
         runners.enter_summary_phase(job)
     job.pop("summary_error", None)
     # язык саммари: из шапки .md (language:), иначе выбранный на странице (summary_lang), а не en
@@ -70,4 +70,5 @@ def run_md_job(job):
                                 detected=_md_lang(text) or job.get("summary_lang"))
     if not outputs:  # у задачи «только саммари» другого результата нет — это ошибка задачи
         raise RuntimeError(job.pop("summary_error", None) or "саммари не сделано")
+    job.pop("summary_deferred", None)
     job.update(status="done", progress=100, outputs=list(outputs), summary_outputs=list(outputs), stage="")

@@ -1,9 +1,9 @@
 """Очередь и воркер: фоновые потоки, постановка задач, остановка, повторный запуск, удаление.
 
-Главное: job_worker (берёт задачу из store.JOB_QUEUE, вызывает runners.run_*_job, разбирает JobStopped/
+Главное: job_worker (берёт задачу из store.JOB_QUEUE, вызывает runners.run_*_job или md_summary.run_md_job, разбирает JobStopped/
 YtBlocked/ошибки), retry_loop + release_blocked (отложенные из-за блокировки YouTube), enqueue_job/
 enqueue_url_job, stop/stop_all/rerun/delete (логика эндпоинтов; api.py лишь проверяет ключ), start().
-Зависимости: app.jobs.store, app.jobs.runners, app.models, app.summary.llm, app.config, app.errors.
+Зависимости: app.jobs.store, app.jobs.runners, app.jobs.md_summary, app.models, app.summary.llm, app.config, app.errors.
 Легко сломать: потоки стартуют ОДИН раз через start() (его зовёт whisper_server при импорте); run_*_job
 вызывать как runners.run_*_job, очередь — как store.JOB_QUEUE (тесты подменяют их); unload_llm_async и time —
 в этом модуле; замок JOBS_LOCK берётся при взятии задачи и в stop/delete: не вызывать save_jobs под ним.
