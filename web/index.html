@@ -1,0 +1,36 @@
+<!DOCTYPE html>
+<html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Whisper</title>
+<style>{{INLINE_STYLE_CSS}}</style></head><body>
+<h1><span data-i18n="h1">Whisper — распознавание речи</span> <select id=uilang title="Language / Язык"><option value=en>EN</option><option value=ru>RU</option></select> <span id=live class=live title="Очередь пуста"><i class=dot></i><span id=livetxt></span></span></h1>
+<div class="card">
+ <label data-i18n="files">Файлы (аудио или видео, можно несколько)</label><input id="files" type="file" multiple accept="audio/*,video/*">
+ <label data-i18n="links">…или ссылки, по одной в строке: YouTube и другие видеосайты, плейлист, Google Диск, Яндекс Диск (файл или папка)</label>
+ <textarea id="urls" rows="3" style="width:100%;box-sizing:border-box;padding:8px;border:1px solid #ccc;border-radius:6px" placeholder="https://disk.yandex.ru/d/...&#10;https://drive.google.com/drive/folders/...&#10;https://www.youtube.com/watch?v=..."></textarea>
+ <div class="muted" data-i18n="linksNote">Видео по ссылке не сохраняется на сервере — звук идёт потоком прямо в распознавание. Папка или плейлист → один zip, внутри та же структура папок.</div>
+ <div class="row">
+  <div><label data-i18n="lang">Язык</label><select id="lang"><option value="" data-i18n="langAuto">авто (ru/en/he)</option><option value="multi" data-i18n="langMulti">смешанные языки</option>
+   <option value="ru" data-i18n="langRu">русский</option><option value="en" data-i18n="langEn">английский</option><option value="he" data-i18n="langHe">иврит</option></select></div>
+  <div><label data-i18n="formats">Форматы</label><select id="fmt"><option value="md,srt">md + srt</option><option value="md">md</option>
+   <option value="txt">txt</option><option value="srt">srt</option><option value="md,txt">md + txt</option>
+   <option value="md,srt,txt,json" data-i18n="fmtAll">все</option></select></div>
+  <div><label data-i18n="mode">Режим</label><select id="mode" data-i18n-title="modeTip" title="Пофайлово: каждый кусок распознаётся с учётом предыдущего текста — ровнее пунктуация и термины. Пакетно: видеокарта считает много кусков разом — в 3–4 раза быстрее, куски независимы.">
+   <option value="" data-i18n="modeSeq">пофайлово — точнее</option><option value="batch" data-i18n="modeBatch">пакетно — в 3–4 раза быстрее</option></select></div>
+ </div>
+ <label data-i18n="hot">Термины (hotwords), через запятую — необязательно</label><input id="hot" type="text" placeholder="Claude, RAG, MCP">
+ <details><summary class="muted" data-i18n="more">Ещё</summary>
+  <label data-i18n="prompt">Подсказка-контекст (prompt)</label><input id="prompt" type="text" data-i18n-ph="promptPh" placeholder="Доклад про ИИ-агентов.">
+  <label data-i18n="key">API-ключ (если задан на сервере; запоминается в этом браузере)</label><input id="key" type="text">
+ </details>
+ <button id="go" data-i18n="go">Распознать</button>
+ <button id="sum" class="sum" data-i18n="sum" data-i18n-title="sumTip" title="Распознать и сделать тезисное саммари локальной моделью (на языке страницы)">Саммари</button>
+ <button id="stopall" class="stopall" disabled data-i18n="stopAll" data-i18n-title="stopAllTip" title="Остановить идущую задачу и все задачи в очереди, выгрузить модель из видеопамяти. Каждую потом можно запустить снова (▶)">■ Остановить все</button>
+ <div id="up" class="muted"></div><div id="ul" class="muted"></div>
+</div>
+<div class="card"><b data-i18n="jobs">Задачи</b> <span class="muted" data-i18n="jobsNote">(обновляется сама; можно закрыть страницу и вернуться)</span>
+ <table id="jobs"></table><div id="pages"></div></div>
+<dialog id=deldlg><p id=delq></p>
+<button onclick="delDo(true)" data-i18n=delFiles class=danger></button>
+<button onclick="delDo(false)" data-i18n=delList></button>
+<button onclick="delDo(null)" data-i18n=delCancel class=muted></button></dialog>
+<script>{{INLINE_APP_JS}}</script></body></html>
