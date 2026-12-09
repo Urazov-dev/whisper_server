@@ -3,7 +3,7 @@
 Главное: ytdlp_list (ролик/плейлист -> элементы), decode_ytdlp (yt_call + pipe, запасной прямой URL),
 decode_ytdlp_pipe (yt-dlp -o - | ffmpeg), decode_ytdlp_direct, yt_call (сначала без cookies, при
 блокировке — с копией cookies; _yt_blocked_until запоминает блокировку на 30 минут), has_cookies,
-clean_cookie_copies. Сам эндпоинт /v1/cookies остаётся в whisper_server.py.
+clean_cookie_copies, write_cookies_file (запись файла по запросу /v1/cookies; сам эндпоинт — в app/api.py).
 Зависимости: app.config, app.errors, app.audio, app.sources.common, yt_dlp (запуском и импортом).
 Легко сломать: _yt_blocked_until переприсваивается (global) — читать/подменять только как
 youtube._yt_blocked_until; decode_ytdlp_pipe/direct, subprocess, time и _ffmpeg_cmd тесты подменяют в этом модуле.
@@ -18,6 +18,7 @@ import sys
 import tempfile
 import threading
 import time
+import uuid
 from pathlib import Path
 
 from app import config
@@ -49,6 +50,43 @@ def clean_cookie_copies():
             for p in src.parent.glob(f"{src.name}.*.{ext}"):
                 with contextlib.suppress(OSError):
                     p.unlink()
+
+
+class NotSignedIn(Exception):
+    """В присланных cookies нет признаков входа в аккаунт YouTube."""
+
+
+def write_cookies_file(cookies):
+    """Netscape-файл из cookies расширения (только youtube.com) в config.COOKIES_FILE; возвращает их число.
+    NotSignedIn — вышли из аккаунта (прежний файл не трогаем), PermissionError — файл занят 5 попыток."""
+    lines, names = ["# Netscape HTTP Cookie File"], set()
+    for c in cookies:
+        host = c.domain.lstrip(".").lower()
+        if host != "youtube.com" and not host.endswith(".youtube.com"):
+            continue
+        if not c.name or any(ch < " " or ch == "\x7f" for ch in c.domain + c.name + c.value + c.path):
+            continue
+        names.add(c.name)
+        yn = lambda v: "TRUE" if v else "FALSE"
+        lines.append("\t".join([c.domain, yn(c.domain.startswith(".")), c.path, yn(c.secure),
+                                str(int(c.expires) if 0 < c.expires < 1e12 else 0), c.name, c.value]))
+    if not {"LOGIN_INFO", "SAPISID"} & names:
+        raise NotSignedIn()
+    tmp = f"{config.COOKIES_FILE}.{uuid.uuid4().hex[:8]}.tmp"
+    try:
+        Path(tmp).write_text("\n".join(lines) + "\n", encoding="utf-8")
+        for attempt in range(5):
+            try:
+                os.replace(tmp, config.COOKIES_FILE)
+                break
+            except PermissionError:  # Windows: файл как раз копирует yt_call
+                if attempt == 4:
+                    raise
+                time.sleep(0.2)
+    finally:
+        with contextlib.suppress(OSError):
+            os.unlink(tmp)
+    return len(lines) - 1
 
 
 def yt_call(url, fn):

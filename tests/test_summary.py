@@ -30,10 +30,16 @@ from app import models as models_mod
 import app.summary.llm as llm_mod
 import app.summary.summarize as summ
 from app import config
+from app import api
+from app import audio as audio_mod
+from app.jobs import runners
+from app.jobs import store
+from app import transcribe as transcribe_mod
+from app.jobs import worker as worker_mod
 
 _WS = importlib.import_module("whisper_server")
-ORIG_RUN_LOCAL = _WS.run_local_job
-ORIG_RUN_URL = _WS.run_url_job
+ORIG_RUN_LOCAL = runners.run_local_job
+ORIG_RUN_URL = runners.run_url_job
 
 AUDIO = np.zeros(16000, dtype=np.float32)
 NODE = shutil.which("node")
@@ -285,13 +291,13 @@ def multipart(fields=None, files=()):
 @pytest.fixture
 def real_runners(ws, monkeypatch):
     """conftest подменяет run_*_job заглушкой; здесь возвращаем настоящие (Whisper/сеть — заглушки ниже)."""
-    monkeypatch.setattr(ws, "run_local_job", ORIG_RUN_LOCAL)
-    monkeypatch.setattr(ws, "run_url_job", ORIG_RUN_URL)
+    monkeypatch.setattr(runners, "run_local_job", ORIG_RUN_LOCAL)
+    monkeypatch.setattr(runners, "run_url_job", ORIG_RUN_URL)
 
     def no_network(*a, **kw):
         raise RuntimeError("сеть в тестах отключена")
-    monkeypatch.setattr(ws, "list_url_items", no_network)  # страховка от задач, оставшихся в общей очереди
-    monkeypatch.setattr(ws, "item_audio", no_network)
+    monkeypatch.setattr(runners, "list_url_items", no_network)  # страховка от задач, оставшихся в общей очереди
+    monkeypatch.setattr(runners, "item_audio", no_network)
 
 
 def fake_transcribe(gates=None, calls=None):
@@ -317,13 +323,13 @@ def local_env(ws, real_runners, llm_srv, monkeypatch, tmp_path):
     """Настоящий воркер очереди + локальные задачи; Whisper, аудио и выгрузки — заглушки."""
     monkeypatch.setattr(config, "STATE_FILE", str(tmp_path / "state.json"))
     monkeypatch.setattr(config, "INBOX_DIR", str(tmp_path / "inbox"))
-    monkeypatch.setattr(ws, "load_audio", lambda p: AUDIO)
+    monkeypatch.setattr(audio_mod, "load_audio", lambda p: AUDIO)
     mgr = FakeManager()
     monkeypatch.setattr(models_mod, "manager", mgr)
     unloads = []
-    monkeypatch.setattr(ws, "unload_llm_async", lambda: unloads.append(1))
+    monkeypatch.setattr(worker_mod, "unload_llm_async", lambda: unloads.append(1))
     env = SimpleNamespace(mgr=mgr, unloads=unloads, llm=llm_srv, tmp=tmp_path, calls=[], gates={})
-    monkeypatch.setattr(ws, "transcribe_audio", fake_transcribe(env.gates, env.calls))
+    monkeypatch.setattr(transcribe_mod, "transcribe_audio", fake_transcribe(env.gates, env.calls))
     return env
 
 
@@ -341,16 +347,16 @@ def url_env(ws, real_runners, llm_srv, monkeypatch, tmp_path):
     mgr = FakeManager()
     monkeypatch.setattr(models_mod, "manager", mgr)
     unloads = []
-    monkeypatch.setattr(ws, "unload_llm_async", lambda: unloads.append(1))
+    monkeypatch.setattr(worker_mod, "unload_llm_async", lambda: unloads.append(1))
     env = SimpleNamespace(mgr=mgr, unloads=unloads, llm=llm_srv, tmp=tmp_path, items=[], title="Курс")
 
     def list_url_items(url):
         return env.title, [dict(i) for i in env.items]
 
-    monkeypatch.setattr(ws, "list_url_items", list_url_items)
-    monkeypatch.setattr(ws, "item_audio", lambda item: AUDIO)
-    monkeypatch.setattr(ws, "load_audio", lambda p: AUDIO)
-    monkeypatch.setattr(ws, "transcribe_audio", fake_transcribe())
+    monkeypatch.setattr(runners, "list_url_items", list_url_items)
+    monkeypatch.setattr(runners, "item_audio", lambda item: AUDIO)
+    monkeypatch.setattr(audio_mod, "load_audio", lambda p: AUDIO)
+    monkeypatch.setattr(transcribe_mod, "transcribe_audio", fake_transcribe())
     return env
 
 
@@ -600,7 +606,7 @@ def test_unload_async_swallows_exceptions(ws, monkeypatch):
         raise RuntimeError("stop script exploded")
 
     monkeypatch.setattr(llm_mod.llm, "unload_if_idle", boom)
-    ws.unload_llm_async()
+    worker_mod.unload_llm_async()
     assert done.wait(5), "фоновая выгрузка не запустилась"
 
 
@@ -813,7 +819,7 @@ def test_write_one_megabyte_summary(ws, tmp_path):
 
 def test_job_summary_success_returns_files_and_sets_stage(ws, llm_srv, tmp_path):
     job = make_job(ws, tmp_path, formats=("md", "srt"), lang="ru")
-    paths = ws.job_summary(job, ws.render("md", _segs(), SimpleNamespace(duration=4.0, language="ru"), META), tmp_path, "lec",
+    paths = store.job_summary(job, runners.render("md", _segs(), SimpleNamespace(duration=4.0, language="ru"), META), tmp_path, "lec",
                            "lec.mp3")
     assert [Path(p).name for p in paths] == ["summary_lec.md"]
     assert "summary_error" not in job
@@ -823,7 +829,7 @@ def test_job_summary_success_returns_files_and_sets_stage(ws, llm_srv, tmp_path)
 def test_job_summary_empty_answer_is_error_not_exception(ws, llm_srv, tmp_path):
     llm_srv.reply = ["   "]
     job = make_job(ws, tmp_path)
-    paths = ws.job_summary(job, ws.render("md", _segs(), SimpleNamespace(duration=4.0, language="ru"), META), tmp_path, "lec", "x")
+    paths = store.job_summary(job, runners.render("md", _segs(), SimpleNamespace(duration=4.0, language="ru"), META), tmp_path, "lec", "x")
     assert paths == []
     assert job["summary_error"] == "модель вернула пустой ответ"
     assert not list(tmp_path.glob("summary_*"))
@@ -832,7 +838,7 @@ def test_job_summary_empty_answer_is_error_not_exception(ws, llm_srv, tmp_path):
 def test_job_summary_llm_error_keeps_job_running(ws, llm_srv, tmp_path):
     llm_srv.chat_code = 500
     job = make_job(ws, tmp_path)
-    paths = ws.job_summary(job, ws.render("md", _segs(), SimpleNamespace(duration=4.0, language="ru"), META), tmp_path, "lec", "x")
+    paths = store.job_summary(job, runners.render("md", _segs(), SimpleNamespace(duration=4.0, language="ru"), META), tmp_path, "lec", "x")
     assert paths == [] and job["summary_error"]
 
 
@@ -840,7 +846,7 @@ def test_job_summary_start_failure_message_reaches_job(ws, llm_srv, tmp_path):
     llm_srv.models = None
     llm_srv.start_code = 5
     job = make_job(ws, tmp_path)
-    ws.job_summary(job, ws.render("md", _segs(), SimpleNamespace(duration=4.0, language="ru"), META), tmp_path, "lec", "x")
+    store.job_summary(job, runners.render("md", _segs(), SimpleNamespace(duration=4.0, language="ru"), META), tmp_path, "lec", "x")
     assert "код 5" in job["summary_error"]
 
 
@@ -848,7 +854,7 @@ def test_job_summary_stop_during_llm_error_becomes_jobstopped(ws, llm_srv, tmp_p
     llm_srv.chat_code = 500
     job = make_job(ws, tmp_path, stop_requested=True)
     with pytest.raises(ws.JobStopped):
-        ws.job_summary(job, ws.render("md", _segs(), SimpleNamespace(duration=4.0, language="ru"), META), tmp_path, "lec", "x")
+        store.job_summary(job, runners.render("md", _segs(), SimpleNamespace(duration=4.0, language="ru"), META), tmp_path, "lec", "x")
     assert "summary_error" not in job
 
 
@@ -856,7 +862,7 @@ def test_job_summary_stop_in_stream_propagates(ws, llm_srv, tmp_path):
     job = make_job(ws, tmp_path)
     llm_srv.before_stream = lambda: job.__setitem__("stop_requested", True)
     with pytest.raises(ws.JobStopped):
-        ws.job_summary(job, ws.render("md", _segs(), SimpleNamespace(duration=4.0, language="ru"), META), tmp_path, "lec", "x")
+        store.job_summary(job, runners.render("md", _segs(), SimpleNamespace(duration=4.0, language="ru"), META), tmp_path, "lec", "x")
     assert "summary_error" not in job
 
 
@@ -970,7 +976,7 @@ def test_local_restart_mid_summary_must_not_drop_summary(ws, local_env):
     job["started"] = ws.now_iso()
     (out / "lec.md").write_text("# транскрипт\n", encoding="utf-8")  # записан уже после старта прогона
     job["planned_outputs"] = [str(out / "lec.md")]
-    ws.run_local_job(job)
+    runners.run_local_job(job)
     assert job["status"] == "done"
     assert (out / "summary_lec.md").is_file()
     assert job["summary_outputs"]
@@ -1089,7 +1095,7 @@ def test_unload_between_ensure_and_chat_must_not_kill_summary(ws, llm_srv, monke
 
     monkeypatch.setattr(llm_mod.llm, "n_ctx", n_ctx_with_neighbour_unload)
     job = make_job(ws, tmp_path)
-    paths = ws.job_summary(job, ws.render("md", _segs(), SimpleNamespace(duration=4.0, language="ru"), META), tmp_path, "lec", "x")
+    paths = store.job_summary(job, runners.render("md", _segs(), SimpleNamespace(duration=4.0, language="ru"), META), tmp_path, "lec", "x")
     assert "summary_error" not in job
     assert [Path(p).name for p in paths] == ["summary_lec.md"]
 
@@ -1120,7 +1126,7 @@ def test_url_endpoint_summary_lang_null_is_422(ws):
 
 
 def test_local_endpoint_summary_fields(ws, monkeypatch, tmp_path):
-    monkeypatch.setattr(ws, "check_allowed_path", lambda p: None)
+    monkeypatch.setattr(api, "check_allowed_path", lambda p: None)
     f = tmp_path / "lec.mp3"
     f.write_bytes(b"ID3")
     r = asgi_call(ws, "POST", "/v1/local/transcribe",
@@ -1214,7 +1220,7 @@ def test_result_summary_file_deleted_from_disk_404(ws, tmp_path):
 def test_summary_fields_survive_restart(ws, tmp_path, monkeypatch):
     monkeypatch.setattr(config, "STATE_FILE", str(tmp_path / "state.json"))
     job = make_done_summary_job(ws, tmp_path)
-    ws.save_jobs()
+    store.save_jobs()
     saved = json.loads((tmp_path / "state.json").read_text(encoding="utf-8"))
     rec = next(j for j in saved["jobs"] if j["id"] == job["id"])
     assert rec["summary"] is True and rec["summary_lang"] == "ru" and rec["summary_outputs"] == job["summary_outputs"]
@@ -1251,7 +1257,7 @@ def test_stop_all_without_running_job_unloads_llm(ws, monkeypatch):
     mgr = FakeManager()
     monkeypatch.setattr(models_mod, "manager", mgr)
     calls = []
-    monkeypatch.setattr(ws, "unload_llm_async", lambda: calls.append(1))
+    monkeypatch.setattr(worker_mod, "unload_llm_async", lambda: calls.append(1))
     put_job(ws, id="sq1", status="queued", summary=True)
     r = asgi_call(ws, "POST", "/v1/jobs/stop-all")
     assert r["status"] == 200
@@ -1264,7 +1270,7 @@ def test_stop_all_with_running_job_defers_unload_to_worker(ws, monkeypatch):
     mgr = FakeManager()
     monkeypatch.setattr(models_mod, "manager", mgr)
     calls = []
-    monkeypatch.setattr(ws, "unload_llm_async", lambda: calls.append(1))
+    monkeypatch.setattr(worker_mod, "unload_llm_async", lambda: calls.append(1))
     put_job(ws, id="sr1", status="running", summary=True, stage="делаю саммари: x")
     put_job(ws, id="sq2", status="queued", summary=True)
     r = asgi_call(ws, "POST", "/v1/jobs/stop-all")

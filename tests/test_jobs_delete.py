@@ -9,6 +9,7 @@ from types import SimpleNamespace
 import pytest
 from fastapi.routing import APIRoute
 from app import config
+from app.jobs import runners
 
 
 @pytest.fixture
@@ -26,7 +27,7 @@ def gate(ws, monkeypatch):
             raise RuntimeError("boom")
         job.update(status="done", progress=100)
 
-    monkeypatch.setattr(ws, "run_local_job", fake_run)
+    monkeypatch.setattr(runners, "run_local_job", fake_run)
     yield g
     g.release.set()
 

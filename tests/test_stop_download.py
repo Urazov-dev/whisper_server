@@ -22,10 +22,14 @@ import pytest
 from app import models as models_mod
 import yt_dlp
 from app import config
+from app.jobs import runners
+from app.jobs import store
+from app import transcribe as transcribe_mod
+from app.jobs import worker as worker_mod
 from app.sources import cloud, common as src_common, youtube as src_youtube
 
 WS = importlib.import_module("whisper_server")
-REAL_RUN_URL = WS.run_url_job  # до фикстур conftest: conftest подменяет run_url_job заглушкой
+REAL_RUN_URL = runners.run_url_job  # до фикстур conftest: conftest подменяет run_url_job заглушкой
 JobStopped = WS.JobStopped
 AUDIO = np.zeros(16000, dtype=np.float32)
 
@@ -111,10 +115,10 @@ def isolated(tmp_path, monkeypatch):
     monkeypatch.setattr(config, "INBOX_DIR", str(tmp_path / "inbox"))
     monkeypatch.setattr(config, "URL_RETRY_DELAY", 0.0)
     monkeypatch.setattr(src_youtube, "_yt_blocked_until", 0.0)
-    monkeypatch.setattr(WS, "JOB_QUEUE", queue.Queue())
+    monkeypatch.setattr(store, "JOB_QUEUE", queue.Queue())
     monkeypatch.setattr(models_mod.manager, "unload", lambda *a, **k: [])
-    monkeypatch.setattr(WS, "unload_llm_async", lambda: None)
-    monkeypatch.setattr(WS, "run_url_job", WS.run_url_job)  # настоящий (conftest подменяет заглушкой)
+    monkeypatch.setattr(worker_mod, "unload_llm_async", lambda: None)
+    monkeypatch.setattr(runners, "run_url_job", runners.run_url_job)  # настоящий (conftest подменяет заглушкой)
     return tmp_path
 
 
@@ -122,8 +126,8 @@ def isolated(tmp_path, monkeypatch):
 def worker(monkeypatch):
     """Настоящий job_worker на собственной очереди (глобальная очередь не трогается)."""
     q = queue.Queue()
-    monkeypatch.setattr(WS, "JOB_QUEUE", q)
-    monkeypatch.setattr(WS, "run_url_job", REAL_RUN_URL)  # conftest подменяет заглушкой (done без скачивания)
+    monkeypatch.setattr(store, "JOB_QUEUE", q)
+    monkeypatch.setattr(runners, "run_url_job", REAL_RUN_URL)  # conftest подменяет заглушкой (done без скачивания)
     threading.Thread(target=WS.job_worker, args=(q,), daemon=True).start()
     return q
 
@@ -226,9 +230,9 @@ def sleep_download(monkeypatch, scripts):
         with src_common._killable(p):
             p.wait()
         return AUDIO
-    monkeypatch.setattr(WS, "item_audio", item_audio)
-    monkeypatch.setattr(WS, "list_url_items", lambda url: ("Курс", [dict(ITEM)]))
-    monkeypatch.setattr(WS, "transcribe_audio", fake_transcribe())
+    monkeypatch.setattr(runners, "item_audio", item_audio)
+    monkeypatch.setattr(runners, "list_url_items", lambda url: ("Курс", [dict(ITEM)]))
+    monkeypatch.setattr(transcribe_mod, "transcribe_audio", fake_transcribe())
     return seen
 
 
@@ -613,7 +617,7 @@ def test_with_retries_never_retries_JobStopped(monkeypatch):
     def fn():
         calls.append(1)
         raise JobStopped()
-    monkeypatch.setattr(WS, "retry_pause", lambda *a: (_ for _ in ()).throw(AssertionError("pause")))
+    monkeypatch.setattr(runners, "retry_pause", lambda *a: (_ for _ in ()).throw(AssertionError("pause")))
     with pytest.raises(JobStopped):
         WS.with_retries(fn, job, "x")
     assert len(calls) == 1
@@ -637,7 +641,7 @@ def test_retry_pause_stop_is_quick(monkeypatch):
     stop_later(job, 0.3)
     t0 = time.monotonic()
     with pytest.raises(JobStopped):
-        WS.retry_pause(job, 30)
+        runners.retry_pause(job, 30)
     assert time.monotonic() - t0 < 3
 
 
@@ -661,13 +665,13 @@ def test_stop_during_retry_pause_is_JobStopped_without_second_attempt(monkeypatc
 
 def test_download_sets_and_clears_DL_job(monkeypatch):
     seen = {}
-    monkeypatch.setattr(WS, "list_url_items", lambda url: ("Курс", [dict(ITEM)]))
+    monkeypatch.setattr(runners, "list_url_items", lambda url: ("Курс", [dict(ITEM)]))
 
     def item_audio(item):
         seen["dl"] = getattr(src_common._DL, "job", None)
         return AUDIO
-    monkeypatch.setattr(WS, "item_audio", item_audio)
-    monkeypatch.setattr(WS, "transcribe_audio", fake_transcribe())
+    monkeypatch.setattr(runners, "item_audio", item_audio)
+    monkeypatch.setattr(transcribe_mod, "transcribe_audio", fake_transcribe())
     job = make_url_job()
     REAL_RUN_URL(job)
     assert seen["dl"] is job
@@ -676,8 +680,8 @@ def test_download_sets_and_clears_DL_job(monkeypatch):
 
 
 def test_DL_cleared_after_download_error(monkeypatch):
-    monkeypatch.setattr(WS, "list_url_items", lambda url: ("Курс", [dict(ITEM)]))
-    monkeypatch.setattr(WS, "item_audio", lambda item: (_ for _ in ()).throw(RuntimeError("видео удалено")))
+    monkeypatch.setattr(runners, "list_url_items", lambda url: ("Курс", [dict(ITEM)]))
+    monkeypatch.setattr(runners, "item_audio", lambda item: (_ for _ in ()).throw(RuntimeError("видео удалено")))
     job = make_url_job()
     with pytest.raises(RuntimeError, match="видео удалено"):
         REAL_RUN_URL(job)
@@ -696,12 +700,12 @@ def test_stop_during_download_raises_JobStopped_and_clears_DL(monkeypatch, scrip
 
 
 def test_error_while_stop_requested_becomes_JobStopped(monkeypatch):
-    monkeypatch.setattr(WS, "list_url_items", lambda url: ("Курс", [dict(ITEM)]))
+    monkeypatch.setattr(runners, "list_url_items", lambda url: ("Курс", [dict(ITEM)]))
 
     def item_audio(item):
         src_common._DL.job["stop_requested"] = True  # оборвалось из-за остановки
         raise RuntimeError("read error")
-    monkeypatch.setattr(WS, "item_audio", item_audio)
+    monkeypatch.setattr(runners, "item_audio", item_audio)
     job = make_url_job()
     with pytest.raises(JobStopped):
         REAL_RUN_URL(job)
@@ -710,8 +714,8 @@ def test_error_while_stop_requested_becomes_JobStopped(monkeypatch):
 
 def test_stop_before_download_never_calls_item_audio(monkeypatch):
     calls = []
-    monkeypatch.setattr(WS, "list_url_items", lambda url: ("Курс", [dict(ITEM)]))
-    monkeypatch.setattr(WS, "item_audio", lambda item: calls.append(1) or AUDIO)
+    monkeypatch.setattr(runners, "list_url_items", lambda url: ("Курс", [dict(ITEM)]))
+    monkeypatch.setattr(runners, "item_audio", lambda item: calls.append(1) or AUDIO)
     job = make_url_job(stop_requested=True)
     with pytest.raises(JobStopped):
         REAL_RUN_URL(job)
@@ -719,7 +723,7 @@ def test_stop_before_download_never_calls_item_audio(monkeypatch):
 
 
 def test_retry_resets_stage_to_download_label(monkeypatch):
-    monkeypatch.setattr(WS, "list_url_items", lambda url: ("Курс", [dict(ITEM)]))
+    monkeypatch.setattr(runners, "list_url_items", lambda url: ("Курс", [dict(ITEM)]))
     stages = []
     state = {"n": 0}
 
@@ -729,8 +733,8 @@ def test_retry_resets_stage_to_download_label(monkeypatch):
         if state["n"] == 1:
             raise ConnectionError("connection reset")
         return AUDIO
-    monkeypatch.setattr(WS, "item_audio", item_audio)
-    monkeypatch.setattr(WS, "transcribe_audio", fake_transcribe())
+    monkeypatch.setattr(runners, "item_audio", item_audio)
+    monkeypatch.setattr(transcribe_mod, "transcribe_audio", fake_transcribe())
     job = make_url_job()
     REAL_RUN_URL(job)
     assert state["n"] == 2
@@ -740,14 +744,14 @@ def test_retry_resets_stage_to_download_label(monkeypatch):
 
 def test_post_live_stage_prefix(monkeypatch):
     seen = []
-    monkeypatch.setattr(WS, "list_url_items",
+    monkeypatch.setattr(runners, "list_url_items",
                         lambda url: ("Стрим", [dict(ITEM, live_status="post_live")]))
 
     def item_audio(item):
         seen.append(job["stage"])
         return AUDIO
-    monkeypatch.setattr(WS, "item_audio", item_audio)
-    monkeypatch.setattr(WS, "transcribe_audio", fake_transcribe())
+    monkeypatch.setattr(runners, "item_audio", item_audio)
+    monkeypatch.setattr(transcribe_mod, "transcribe_audio", fake_transcribe())
     job = make_url_job()
     REAL_RUN_URL(job)
     assert seen == ["скачиваю звук недавнего стрима (медленно): Лекция 1.mp4"]
@@ -755,13 +759,13 @@ def test_post_live_stage_prefix(monkeypatch):
 
 def test_plain_video_stage_has_no_slow_label(monkeypatch):
     seen = []
-    monkeypatch.setattr(WS, "list_url_items", lambda url: ("Видео", [dict(ITEM, live_status=None)]))
+    monkeypatch.setattr(runners, "list_url_items", lambda url: ("Видео", [dict(ITEM, live_status=None)]))
 
     def item_audio(item):
         seen.append(job["stage"])
         return AUDIO
-    monkeypatch.setattr(WS, "item_audio", item_audio)
-    monkeypatch.setattr(WS, "transcribe_audio", fake_transcribe())
+    monkeypatch.setattr(runners, "item_audio", item_audio)
+    monkeypatch.setattr(transcribe_mod, "transcribe_audio", fake_transcribe())
     job = make_url_job()
     REAL_RUN_URL(job)
     assert seen == ["скачиваю звук: Лекция 1.mp4"]
@@ -770,14 +774,14 @@ def test_plain_video_stage_has_no_slow_label(monkeypatch):
 def test_multi_item_one_error_other_success_is_done_with_errors(monkeypatch):
     items = [dict(ITEM, rel="A.mp4", url="https://example.com/a"),
              dict(ITEM, rel="B.mp4", url="https://example.com/b")]
-    monkeypatch.setattr(WS, "list_url_items", lambda url: ("Курс", items))
+    monkeypatch.setattr(runners, "list_url_items", lambda url: ("Курс", items))
 
     def item_audio(item):
         if item["rel"] == "A.mp4":
             raise RuntimeError("удалено")
         return AUDIO
-    monkeypatch.setattr(WS, "item_audio", item_audio)
-    monkeypatch.setattr(WS, "transcribe_audio", fake_transcribe())
+    monkeypatch.setattr(runners, "item_audio", item_audio)
+    monkeypatch.setattr(transcribe_mod, "transcribe_audio", fake_transcribe())
     job = make_url_job()
     REAL_RUN_URL(job)
     assert job["status"] == "done"
@@ -840,8 +844,8 @@ def test_real_chain_stop_marks_job_stopped_fast(worker, monkeypatch, scripts, pr
     """Настоящие item_audio -> decode_ytdlp -> decode_ytdlp_pipe, yt-dlp и ffmpeg — заглушки-процессы."""
     set_ff(monkeypatch, ff_sleep(scripts))
     proc_tools.mode["m"] = "sleep"
-    monkeypatch.setattr(WS, "list_url_items", lambda url: ("Курс", [dict(ITEM)]))
-    monkeypatch.setattr(WS, "transcribe_audio", fake_transcribe())
+    monkeypatch.setattr(runners, "list_url_items", lambda url: ("Курс", [dict(ITEM)]))
+    monkeypatch.setattr(transcribe_mod, "transcribe_audio", fake_transcribe())
     job = make_url_job("real1", status="queued")
     WS.JOBS["real1"] = job
     worker.put("real1")
@@ -853,8 +857,15 @@ def test_real_chain_stop_marks_job_stopped_fast(worker, monkeypatch, scripts, pr
     assert wait_status("real1", ("stopped",)) == "stopped"
     assert time.monotonic() - t0 < 8
     assert WS.JOBS["real1"]["stage"] == ""
-    state = json.loads(Path(config.STATE_FILE).read_text(encoding="utf-8"))
-    saved = next(j for j in state["jobs"] if j["id"] == "real1")
+    # статус «stopped» ставится раньше последнего сохранения: ждём, пока воркер запишет файл
+    def saved_job():
+        try:
+            state = json.loads(Path(config.STATE_FILE).read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return None
+        return next((j for j in state["jobs"] if j["id"] == "real1"), None)
+    wait_until(lambda: (saved_job() or {}).get("status") == "stopped", msg="stopped saved")
+    saved = saved_job()
     assert "stop_requested" not in saved and "pending_delete" not in saved
 
 
@@ -959,7 +970,7 @@ def test_rerun_after_stopped_download_completes_in_same_folder(worker, monkeypat
     folder = WS.JOBS["rs"].get("output_dir")
 
     # второй прогон: звук скачивается нормально
-    monkeypatch.setattr(WS, "item_audio", lambda item: AUDIO)
+    monkeypatch.setattr(runners, "item_audio", lambda item: AUDIO)
     WS.rerun_job("rs")
     assert wait_status("rs", ("done",)) == "done"
     assert WS.JOBS["rs"]["reruns"] == 1
@@ -980,13 +991,13 @@ def test_state_file_has_no_stop_flags_after_stop(worker, monkeypatch, scripts):
     seen = sleep_download(monkeypatch, scripts)
     WS.JOBS["sf"] = make_url_job("sf", status="queued")
     written = threading.Event()
-    real_save = WS.save_jobs
+    real_save = store.save_jobs
 
     def spy_save():
         real_save()
         if "sf" not in WS.JOBS and not written.is_set():
             written.set()
-    monkeypatch.setattr(WS, "save_jobs", spy_save)
+    monkeypatch.setattr(store, "save_jobs", spy_save)
     worker.put("sf")
     wait_until(lambda: "proc" in seen, msg="download started")
     WS.delete_job("sf", files=False)  # pending_delete вместе с stop_requested

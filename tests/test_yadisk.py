@@ -4,6 +4,8 @@ from urllib.parse import quote
 
 import pytest
 from app import config
+import requests
+from app.jobs import runners
 from app.sources import cloud
 
 KEY = "https://disk.yandex.ru/d/KEY"
@@ -54,7 +56,7 @@ def install_disk(monkeypatch, ws, public_key, nodes, page=2):
         return FakeResp(200, {"type": "dir", "name": node["name"], "_embedded": {
             "items": kids[offset:offset + page], "total": len(kids), "offset": offset}})
 
-    monkeypatch.setattr(ws.requests, "get", fake_get)
+    monkeypatch.setattr(requests, "get", fake_get)
     return calls
 
 
@@ -275,7 +277,7 @@ def test_list_empty_folder_and_missing_embedded(ws, monkeypatch):
 def test_list_missing_embedded_key_returns_empty(ws, monkeypatch):
     def fake_get(url, params=None, timeout=None):
         return FakeResp(200, {"type": "dir", "name": "X"})
-    monkeypatch.setattr(ws.requests, "get", fake_get)
+    monkeypatch.setattr(requests, "get", fake_get)
     assert cloud.yadisk_list(KEY) == ("X", [])
 
 
@@ -292,7 +294,7 @@ def test_list_404_for_unknown_public_key(ws, monkeypatch):
 
 
 def test_list_other_http_error_raises_runtime_error(ws, monkeypatch):
-    monkeypatch.setattr(ws.requests, "get", lambda *a, **k: FakeResp(500, "server broke"))
+    monkeypatch.setattr(requests, "get", lambda *a, **k: FakeResp(500, "server broke"))
     with pytest.raises(RuntimeError, match="HTTP 500"):
         cloud.yadisk_list(KEY)
 
@@ -310,7 +312,7 @@ def test_list_url_items_routes_yandex_subfolder_link(ws, monkeypatch):
     calls = install_disk(monkeypatch, ws, KEY360, {
         sub: {"type": "dir", "name": "Записи с занятий", "children": [
             F("x.mp3", sub + "/x.mp3", media="audio")]}})
-    title, items = ws.list_url_items(KEY360 + quote(sub))
+    title, items = runners.list_url_items(KEY360 + quote(sub))
     assert title == "Записи с занятий"
     assert items[0]["kind"] == "yadisk"
     assert calls[0]["params"]["public_key"] == KEY360

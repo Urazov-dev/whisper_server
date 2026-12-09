@@ -15,6 +15,10 @@ from app import models as models_mod
 import app.summary.llm as llm_mod
 import app.summary.summarize as summ
 from app import config
+from app import audio as audio_mod
+from app.jobs import store
+from app import transcribe as transcribe_mod
+from app.jobs import worker as worker_mod
 from test_summary import (  # фикстуры и хелперы саммари (тот же модуль, те же фейки)
     FakeManager, ORIG_RUN_LOCAL, ORIG_RUN_URL, asgi_call, fake_transcribe, llm_srv, local_env, make_job,  # noqa: F401
     needs_node, put_job, real_runners, run_page, stop_when_chatting, url_env, url_items, _segs, JOB_OK,
@@ -50,7 +54,7 @@ def scripted_transcribe(ws, monkeypatch, calls, segs=None, language="ru", steps=
             if progress:
                 progress(p)
         return (segs if segs is not None else _segs()), SimpleNamespace(duration=4.0, language=language)
-    monkeypatch.setattr(ws, "transcribe_audio", fake)
+    monkeypatch.setattr(transcribe_mod, "transcribe_audio", fake)
 
 
 def local_job(ws, tmp, **kw):
@@ -70,7 +74,7 @@ def local_job(ws, tmp, **kw):
 
 def url_job_rec(ws, monkeypatch, url="https://example.com/pl", **kw):
     """Задача по ссылке, созданная как при запуске (enqueue_url_job), но без очереди; возвращает Rec."""
-    monkeypatch.setattr(ws, "JOB_QUEUE", queue.Queue())
+    monkeypatch.setattr(store, "JOB_QUEUE", queue.Queue())
     job, _ = ws.enqueue_url_job(url, "large-v3", ["md"], "ru", "transcribe", None, None, True, False,
                                 summary=True, summary_lang="en")
     rec = Rec(job)
@@ -152,7 +156,7 @@ def test_job_summary_progress_stays_in_item_slice(ws, llm_srv, monkeypatch, tmp_
     llm_srv.reply = ["w"] * 60
     job = Rec(make_job(ws, out_dir=tmp_path))
     base, span = (i * 100 + 50) / n, 50 / n
-    ws.job_summary(job, "текст", tmp_path, "lec", "lec.mp4", base=base, span=span)
+    store.job_summary(job, "текст", tmp_path, "lec", "lec.mp4", base=base, span=span)
     assert job.hist[0] == int(base)
     assert all(int(base) <= p <= int(base + span) for p in job.hist), job.hist
     assert job.hist == sorted(job.hist)
@@ -162,14 +166,14 @@ def test_job_summary_default_slice_is_second_half(ws, llm_srv, monkeypatch, tmp_
     fine_progress(ws, monkeypatch)
     llm_srv.reply = ["w"] * 60
     job = Rec(make_job(ws, out_dir=tmp_path))
-    ws.job_summary(job, "текст", tmp_path, "lec", "lec.mp3")
+    store.job_summary(job, "текст", tmp_path, "lec", "lec.mp3")
     assert job.hist[0] == 50 and all(50 <= p < 100 for p in job.hist)
 
 
 def test_job_summary_error_leaves_progress_at_slice_start(ws, llm_srv, tmp_path):
     llm_srv.chat_code = 500
     job = Rec(make_job(ws, out_dir=tmp_path))
-    assert ws.job_summary(job, "текст", tmp_path, "lec", "lec.mp3") == []
+    assert store.job_summary(job, "текст", tmp_path, "lec", "lec.mp3") == []
     assert job["summary_error"]
     assert job.hist == [50]  # ошибка не двигает полосу назад и не ставит 100
 
@@ -181,7 +185,7 @@ def test_local_job_progress_transcribe_half_then_summary_half(ws, llm_srv, monke
     llm_srv.reply = ["w"] * 60
     calls = []
     scripted_transcribe(ws, monkeypatch, calls, steps=(0, 50, 100))
-    monkeypatch.setattr(ws, "load_audio", lambda p: None)
+    monkeypatch.setattr(audio_mod, "load_audio", lambda p: None)
     monkeypatch.setattr(config, "STATE_FILE", str(tmp_path / "st.json"))
     monkeypatch.setattr(models_mod, "manager", FakeManager())
     job = local_job(ws, tmp_path)
@@ -197,7 +201,7 @@ def test_local_job_progress_transcribe_half_then_summary_half(ws, llm_srv, monke
 def test_local_job_without_summary_progress_is_untouched(ws, llm_srv, monkeypatch, tmp_path):
     calls = []
     scripted_transcribe(ws, monkeypatch, calls, steps=(0, 50, 100))
-    monkeypatch.setattr(ws, "load_audio", lambda p: None)
+    monkeypatch.setattr(audio_mod, "load_audio", lambda p: None)
     monkeypatch.setattr(config, "STATE_FILE", str(tmp_path / "st.json"))
     monkeypatch.setattr(models_mod, "manager", FakeManager())
     job = local_job(ws, tmp_path, summary=False)
@@ -246,12 +250,12 @@ def test_url_multi_item_summary_progress_slices_per_item(ws, url_env, monkeypatc
 def test_url_single_summary_only_rerun_after_stop_starts_at_50(ws, url_env, monkeypatch, wait_for):
     """Одиночная ссылка: стоп во время саммари → «Запустить снова» делает только саммари, полоса с 50."""
     seen = []
-    real_js = ws.job_summary
+    real_js = store.job_summary
 
     def spy(job, *a, **kw):
         seen.append(kw.get("base"))
         return real_js(job, *a, **kw)
-    monkeypatch.setattr(ws, "job_summary", spy)
+    monkeypatch.setattr(store, "job_summary", spy)
     url_env.items = url_items("lec.mp4")
     bind = stop_when_chatting(url_env.llm)
     job, ev = ws.enqueue_url_job("https://example.com/v/0", "large-v3", ["md"], None, "transcribe", None,
@@ -303,28 +307,28 @@ def test_summarize_russian_has_no_iso_hint(ws, llm_srv):
 
 def test_job_summary_detected_de_asks_for_de(ws, llm_srv, tmp_path):
     job = Rec(make_job(ws, out_dir=tmp_path, lang="en"))
-    ws.job_summary(job, "Guten Tag", tmp_path, "lec", "lec.mp3", detected="de")
+    store.job_summary(job, "Guten Tag", tmp_path, "lec", "lec.mp3", detected="de")
     assert "(ISO code 'de')" in llm_srv.requests[-1][1]["messages"][0]["content"]
 
 
 def test_job_summary_explicit_ru_but_detected_en_writes_english(ws, llm_srv, tmp_path):
     """Заданный при запуске язык не решает: записан английский — конспект по-английски."""
     job = Rec(make_job(ws, out_dir=tmp_path, lang="ru"))
-    ws.job_summary(job, "Hello world", tmp_path, "lec", "lec.mp3", detected="en")
+    store.job_summary(job, "Hello world", tmp_path, "lec", "lec.mp3", detected="en")
     sys_msg = llm_srv.requests[-1][1]["messages"][0]["content"]
     assert "always write the summary in English" in sys_msg
 
 
 def test_job_summary_missing_detection_uses_job_language(ws, llm_srv, tmp_path):
     job = Rec(make_job(ws, out_dir=tmp_path, lang="ru", language="ru"))
-    ws.job_summary(job, "Привет", tmp_path, "lec", "lec.mp3", detected=None)
+    store.job_summary(job, "Привет", tmp_path, "lec", "lec.mp3", detected=None)
     assert "конспект всегда пиши по-русски" in llm_srv.requests[-1][1]["messages"][0]["content"]
 
 
 def test_local_summary_language_follows_detected_not_page(ws, llm_srv, monkeypatch, tmp_path):
     """Русская запись с заданным en: саммари по-русски (детект по тексту)."""
     calls = []
-    monkeypatch.setattr(ws, "load_audio", lambda p: None)
+    monkeypatch.setattr(audio_mod, "load_audio", lambda p: None)
     monkeypatch.setattr(config, "STATE_FILE", str(tmp_path / "st.json"))
     monkeypatch.setattr(models_mod, "manager", FakeManager())
     scripted_transcribe(ws, monkeypatch, calls, language="ru")
@@ -345,7 +349,7 @@ def test_url_summary_language_follows_detected(ws, url_env):
 @pytest.mark.parametrize("lang", ["en", "ru", "fr", "auto", None])
 def test_url_endpoint_summary_lang_field_accepted_and_ignored(ws, monkeypatch, lang):
     """Поле summary_lang ещё принимается (старые клиенты), но на язык саммари не влияет."""
-    monkeypatch.setattr(ws, "JOB_QUEUE", queue.Queue())
+    monkeypatch.setattr(store, "JOB_QUEUE", queue.Queue())
     body = {"url": "https://example.com/v/1", "summary": True}
     if lang is not None:
         body["summary_lang"] = lang
@@ -355,7 +359,7 @@ def test_url_endpoint_summary_lang_field_accepted_and_ignored(ws, monkeypatch, l
 
 @pytest.mark.parametrize("lang", ["fr", "auto"])
 def test_local_endpoint_summary_lang_field_accepted(ws, monkeypatch, tmp_path, lang):
-    monkeypatch.setattr(ws, "JOB_QUEUE", queue.Queue())
+    monkeypatch.setattr(store, "JOB_QUEUE", queue.Queue())
     monkeypatch.setattr(config, "STATE_FILE", str(tmp_path / "st.json"))
     f = tmp_path / "a.mp3"
     f.write_bytes(b"x")
@@ -369,7 +373,7 @@ def test_local_summary_german_latin_transcript_asks_for_german(ws, llm_srv, monk
     de = [SimpleNamespace(start=0.0, end=2.0, text="Guten Tag und willkommen zur Vorlesung"),
           SimpleNamespace(start=2.0, end=4.0, text="Heute sprechen wir über Geschichte")]
     scripted_transcribe(ws, monkeypatch, calls, segs=de, language="de")
-    monkeypatch.setattr(ws, "load_audio", lambda p: None)
+    monkeypatch.setattr(audio_mod, "load_audio", lambda p: None)
     monkeypatch.setattr(config, "STATE_FILE", str(tmp_path / "st.json"))
     monkeypatch.setattr(models_mod, "manager", FakeManager())
     job = local_job(ws, tmp_path, language="auto")
@@ -382,7 +386,7 @@ def test_local_summary_german_latin_transcript_asks_for_german(ws, llm_srv, monk
 def _state(ws, monkeypatch, tmp_path):
     monkeypatch.setattr(config, "STATE_FILE", str(tmp_path / "st.json"))
     q = queue.Queue()
-    monkeypatch.setattr(ws, "JOB_QUEUE", q)
+    monkeypatch.setattr(store, "JOB_QUEUE", q)
     return q
 
 
@@ -452,12 +456,12 @@ def _settled(job, *gone):
 def _spy_old(ws, monkeypatch, paths):
     """Перед каждым распознаванием фиксирует, на месте ли прежние файлы: во время прогона их не трогают."""
     seen = []
-    real = ws.transcribe_audio
+    real = transcribe_mod.transcribe_audio
 
     def spy(*a, **kw):
         seen.append([Path(p).is_file() for p in paths])
         return real(*a, **kw)
-    monkeypatch.setattr(ws, "transcribe_audio", spy)
+    monkeypatch.setattr(transcribe_mod, "transcribe_audio", spy)
     return seen
 
 
@@ -491,8 +495,8 @@ def test_rerun_done_local_retranscribes_no_crash_resume_shortcut(ws, real_runner
     хотя файлы новее started). Пока идёт прогон, прежний .md на месте; после успеха заменён новым."""
     monkeypatch.setattr(config, "STATE_FILE", str(tmp_path / "st.json"))
     monkeypatch.setattr(models_mod, "manager", FakeManager())
-    monkeypatch.setattr(ws, "unload_llm_async", lambda: None)
-    monkeypatch.setattr(ws, "load_audio", lambda p: None)
+    monkeypatch.setattr(worker_mod, "unload_llm_async", lambda: None)
+    monkeypatch.setattr(audio_mod, "load_audio", lambda p: None)
     calls = []
     scripted_transcribe(ws, monkeypatch, calls)
     md, job = _done_local(ws, tmp_path, resumed=1)
@@ -550,11 +554,11 @@ def test_rerun_done_stopped_or_failed_keeps_old_file_and_record(ws, local_env, m
     новых файлов не появилось."""
     md, job = _done_local(ws, tmp_path)
     if how == "stop":
-        monkeypatch.setattr(ws, "transcribe_audio", _stopping_transcribe(ws, job))
+        monkeypatch.setattr(transcribe_mod, "transcribe_audio", _stopping_transcribe(ws, job))
     else:
         def boom(*a, **kw):
             raise RuntimeError("сбой распознавания")
-        monkeypatch.setattr(ws, "transcribe_audio", boom)
+        monkeypatch.setattr(transcribe_mod, "transcribe_audio", boom)
     assert asgi_call(ws, "POST", "/v1/jobs/ld1/rerun")["status"] == 200
     wait_for(lambda: job["status"] == status and job["reruns"] == 1)
     assert md.read_text(encoding="utf-8") == "old transcript"
@@ -566,11 +570,11 @@ def test_rerun_after_stop_then_success_removes_original(ws, local_env, monkeypat
     """Остановили перезапуск, потом «Запустить снова» довело до конца: удаляется ИСХОДНЫЙ результат,
     а не промежуточный (запись replaces не перезаписывается при остановке)."""
     md, job = _done_local(ws, tmp_path)
-    monkeypatch.setattr(ws, "transcribe_audio", _stopping_transcribe(ws, job))
+    monkeypatch.setattr(transcribe_mod, "transcribe_audio", _stopping_transcribe(ws, job))
     assert asgi_call(ws, "POST", "/v1/jobs/ld1/rerun")["status"] == 200
     wait_for(lambda: job["status"] == "stopped" and job["reruns"] == 1)
     assert md.is_file()
-    monkeypatch.setattr(ws, "transcribe_audio", fake_transcribe())
+    monkeypatch.setattr(transcribe_mod, "transcribe_audio", fake_transcribe())
     assert asgi_call(ws, "POST", "/v1/jobs/ld1/rerun")["status"] == 200   # из «остановлено» — можно
     wait_for(lambda: _settled(job, md) and job["reruns"] == 2)
     assert not md.exists()
@@ -616,16 +620,16 @@ def test_replaces_survives_restart_and_is_removed_after_success(ws, local_env, m
     """Служба перезапущена после остановки перезапуска: запись replaces читается с диска и после успеха
     удаляет исходный результат."""
     md, job = _done_local(ws, tmp_path)
-    monkeypatch.setattr(ws, "transcribe_audio", _stopping_transcribe(ws, job))
+    monkeypatch.setattr(transcribe_mod, "transcribe_audio", _stopping_transcribe(ws, job))
     assert asgi_call(ws, "POST", "/v1/jobs/ld1/rerun")["status"] == 200
     wait_for(lambda: job["status"] == "stopped" and job["reruns"] == 1)
-    ws.save_jobs()
+    store.save_jobs()
     with ws.JOBS_LOCK:
         ws.JOBS.clear()
     ws.restore_jobs()
     restored = ws.JOBS["ld1"]
     assert restored["status"] == "stopped" and restored["replaces"]["files"] == [str(md)]
-    monkeypatch.setattr(ws, "transcribe_audio", fake_transcribe())
+    monkeypatch.setattr(transcribe_mod, "transcribe_audio", fake_transcribe())
     assert asgi_call(ws, "POST", "/v1/jobs/ld1/rerun")["status"] == 200
     wait_for(lambda: _settled(restored, md) and restored["reruns"] == 2)
     assert not md.exists()
@@ -637,10 +641,10 @@ def test_rerun_done_local_restart_mid_rerun_is_not_faked_done(ws, real_runners, 
     сойти за готовый прогон: распознавание запускается заново."""
     q = queue.Queue()
     monkeypatch.setattr(config, "STATE_FILE", str(tmp_path / "st.json"))
-    monkeypatch.setattr(ws, "JOB_QUEUE", q)
+    monkeypatch.setattr(store, "JOB_QUEUE", q)
     monkeypatch.setattr(models_mod, "manager", FakeManager())
-    monkeypatch.setattr(ws, "unload_llm_async", lambda: None)
-    monkeypatch.setattr(ws, "load_audio", lambda p: None)
+    monkeypatch.setattr(worker_mod, "unload_llm_async", lambda: None)
+    monkeypatch.setattr(audio_mod, "load_audio", lambda p: None)
     calls = []
     scripted_transcribe(ws, monkeypatch, calls)
     md, job = _done_local(ws, tmp_path, resumed=0)
@@ -701,7 +705,7 @@ def test_main_language_cyrillic_other_than_ru_keeps_whisper_code(ws):
 def test_local_ukrainian_summary_asks_for_uk_and_records_it(ws, llm_srv, monkeypatch, tmp_path):
     calls = []
     scripted_transcribe(ws, monkeypatch, calls, segs=UK_SEGS, language="uk")
-    monkeypatch.setattr(ws, "load_audio", lambda p: None)
+    monkeypatch.setattr(audio_mod, "load_audio", lambda p: None)
     monkeypatch.setattr(config, "STATE_FILE", str(tmp_path / "st.json"))
     monkeypatch.setattr(models_mod, "manager", FakeManager())
     job = local_job(ws, tmp_path, language="auto", summary_lang="en")
@@ -726,7 +730,7 @@ def test_summary_lang_invalid_codes_never_reach_prompt(ws, job_lang, detected, e
 
 def test_invalid_detected_code_gives_english_prompt_without_iso_hint(ws, llm_srv, tmp_path):
     job = Rec(make_job(ws, out_dir=tmp_path, lang="auto"))
-    ws.job_summary(job, "Hello", tmp_path, "lec", "lec.mp3", detected="x'}]; drop")
+    store.job_summary(job, "Hello", tmp_path, "lec", "lec.mp3", detected="x'}]; drop")
     sys_msg = llm_srv.requests[-1][1]["messages"][0]["content"]
     assert "always write the summary in English" in sys_msg and "ISO code" not in sys_msg
     assert job["summary_lang"] == "en"
@@ -735,14 +739,14 @@ def test_invalid_detected_code_gives_english_prompt_without_iso_hint(ws, llm_srv
 def test_job_summary_reads_language_from_md_frontmatter_when_undetected(ws, llm_srv, tmp_path):
     md_text = "---\nsource: lec.mp3\nlanguage: de\n---\n\n**[00:00:01]** Guten Tag"
     job = Rec(make_job(ws, out_dir=tmp_path, lang="auto"))
-    ws.job_summary(job, md_text, tmp_path, "lec", "lec.mp3")
+    store.job_summary(job, md_text, tmp_path, "lec", "lec.mp3")
     assert "(ISO code 'de')" in llm_srv.requests[-1][1]["messages"][0]["content"]
     assert job["summary_lang"] == "de"
 
 
 def test_frontmatter_without_language_falls_back_to_en(ws, llm_srv, tmp_path):
     job = Rec(make_job(ws, out_dir=tmp_path, lang="auto"))
-    ws.job_summary(job, "---\nsource: x\n---\ntext", tmp_path, "lec", "lec.mp3")
+    store.job_summary(job, "---\nsource: x\n---\ntext", tmp_path, "lec", "lec.mp3")
     assert job["summary_lang"] == "en"
 
 
@@ -757,7 +761,7 @@ def test_frontmatter_language_is_the_real_language_not_script_bucket(ws):
 def test_local_german_job_records_summary_lang_de(ws, llm_srv, monkeypatch, tmp_path):
     calls = []
     scripted_transcribe(ws, monkeypatch, calls, segs=DE_SEGS, language="de")
-    monkeypatch.setattr(ws, "load_audio", lambda p: None)
+    monkeypatch.setattr(audio_mod, "load_audio", lambda p: None)
     monkeypatch.setattr(config, "STATE_FILE", str(tmp_path / "st.json"))
     monkeypatch.setattr(models_mod, "manager", FakeManager())
     job = local_job(ws, tmp_path, language="auto", summary_lang="en")
@@ -767,7 +771,7 @@ def test_local_german_job_records_summary_lang_de(ws, llm_srv, monkeypatch, tmp_
 
 def test_url_german_job_records_summary_lang_de(ws, url_env, monkeypatch):
     url_env.items = url_items("lec.mp4")
-    monkeypatch.setattr(ws, "transcribe_audio", fake_transcribe_lang(DE_SEGS, "de"))
+    monkeypatch.setattr(transcribe_mod, "transcribe_audio", fake_transcribe_lang(DE_SEGS, "de"))
     job, ev = ws.enqueue_url_job("https://example.com/v/0", "large-v3", ["md"], None, "transcribe", None,
                                  None, True, False, summary=True)
     assert ev.wait(10) and job["status"] == "done", job.get("error")
@@ -785,7 +789,7 @@ def fake_transcribe_lang(segs, language):
 
 
 def test_rerun_done_url_resets_progress_to_zero(ws, url_env, monkeypatch):
-    monkeypatch.setattr(ws, "JOB_QUEUE", queue.Queue())
+    monkeypatch.setattr(store, "JOB_QUEUE", queue.Queue())
     put_job(ws, id="ur1", kind="url", path="https://example.com/v/1", status="done", progress=100,
             output_dir=None, items_total=1, items_done=1, summary=False, reruns=0, resume=None,
             transcript_done=None, planned_outputs=None, resumed=0)
@@ -841,7 +845,7 @@ def test_rerun_done_multi_url_stopped_midway_keeps_old_folder_until_success(ws, 
                                  None, True, False, summary=False)
     _finish_url(ws, url_env, wait_for, job)
     old_dir, old_zip = Path(job["output_dir"]), Path(job["outputs"][0])
-    real = ws.transcribe_audio
+    real = transcribe_mod.transcribe_audio
     n = {"calls": 0}
 
     def stop_on_second(*a, **kw):
@@ -850,12 +854,12 @@ def test_rerun_done_multi_url_stopped_midway_keeps_old_folder_until_success(ws, 
             job["stop_requested"] = True
             raise ws.JobStopped()
         return real(*a, **kw)
-    monkeypatch.setattr(ws, "transcribe_audio", stop_on_second)
+    monkeypatch.setattr(transcribe_mod, "transcribe_audio", stop_on_second)
     assert asgi_call(ws, "POST", f"/v1/jobs/{job['id']}/rerun")["status"] == 200
     wait_for(lambda: job["status"] == "stopped" and job["reruns"] == 1)
     assert old_dir.is_dir() and old_zip.is_file()               # стоп не тронул прежний результат
     assert job["replaces"]["files"] == [str(old_zip)] and job["replaces"]["dir"] == str(old_dir)
-    monkeypatch.setattr(ws, "transcribe_audio", real)
+    monkeypatch.setattr(transcribe_mod, "transcribe_audio", real)
     assert asgi_call(ws, "POST", f"/v1/jobs/{job['id']}/rerun")["status"] == 200
     wait_for(lambda: _settled(job, old_dir, old_zip) and job["reruns"] == 2)
     new_zip = Path(job["outputs"][0])

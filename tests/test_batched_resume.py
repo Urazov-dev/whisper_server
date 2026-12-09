@@ -23,11 +23,14 @@ from fastapi import HTTPException
 import importlib
 from datetime import datetime, timedelta
 from app import config
+from app import audio as audio_mod
+from app.jobs import runners
+from app.jobs import store
 
 # Оригиналы берутся при импорте модуля (до autouse-фикстуры conftest, которая подменяет воркер заглушкой).
 _WS = importlib.import_module("whisper_server")
-ORIG_RUN_LOCAL = _WS.run_local_job
-ORIG_RUN_URL = _WS.run_url_job
+ORIG_RUN_LOCAL = runners.run_local_job
+ORIG_RUN_URL = runners.run_url_job
 
 NODE = shutil.which("node")
 
@@ -140,7 +143,7 @@ def state(_ws_module, monkeypatch, tmp_path):
     path = tmp_path / "jobs_state.json"
     q = queue.Queue()
     monkeypatch.setattr(config, "STATE_FILE", str(path))
-    monkeypatch.setattr(ws, "JOB_QUEUE", q)
+    monkeypatch.setattr(store, "JOB_QUEUE", q)
     monkeypatch.setattr(config, "INBOX_DIR", str(tmp_path / "inbox"))
     return SimpleNamespace(path=path, queue=q, inbox=tmp_path / "inbox", tmp=tmp_path)
 
@@ -222,7 +225,7 @@ AUDIO = np.zeros(16000, dtype=np.float32)
 
 
 def test_batched_uses_pipeline_with_forced_vad_and_batch_size(tx):
-    segs, info = tx.ws.transcribe_audio(AUDIO, "large-v3", language="ru", vad_filter=False, batched=True)
+    segs, info = transcribe_mod.transcribe_audio(AUDIO, "large-v3", language="ru", vad_filter=False, batched=True)
     assert len(tx.pipes) == 1 and tx.model.calls == []
     kw = tx.pipes[0].calls[0]
     assert kw["vad_filter"] is True  # без VAD пакетный режим не режет запись: форсируется
@@ -232,7 +235,7 @@ def test_batched_uses_pipeline_with_forced_vad_and_batch_size(tx):
 
 
 def test_sequential_default_does_not_create_pipeline(tx):
-    tx.ws.transcribe_audio(AUDIO, "large-v3", language="ru", vad_filter=False)
+    transcribe_mod.transcribe_audio(AUDIO, "large-v3", language="ru", vad_filter=False)
     assert tx.pipes == []
     kw = tx.model.calls[0]
     assert kw["vad_filter"] is False  # исходный параметр не трогается в обычном режиме
@@ -240,8 +243,8 @@ def test_sequential_default_does_not_create_pipeline(tx):
 
 
 def test_pipeline_created_once_and_cached_in_slot(tx):
-    tx.ws.transcribe_audio(AUDIO, "large-v3", language="ru", batched=True)
-    tx.ws.transcribe_audio(AUDIO, "large-v3", language="ru", batched=True)
+    transcribe_mod.transcribe_audio(AUDIO, "large-v3", language="ru", batched=True)
+    transcribe_mod.transcribe_audio(AUDIO, "large-v3", language="ru", batched=True)
     assert len(tx.pipes) == 1
     assert len(tx.pipes[0].calls) == 2
     assert tx.mgr.slot["batched"] is tx.pipes[0]
@@ -252,7 +255,7 @@ def test_oom_falls_back_to_sequential_with_original_kwargs(tx, monkeypatch):
     pipe_err = [RuntimeError("CUDA failed with error out of memory")]
     monkeypatch.setattr(transcribe_mod, "BatchedInferencePipeline",
                         lambda model: _with_errors(model, pipe_err, tx.pipes))
-    segs, _ = tx.ws.transcribe_audio(AUDIO, "large-v3", language="ru", vad_filter=False, batched=True)
+    segs, _ = transcribe_mod.transcribe_audio(AUDIO, "large-v3", language="ru", vad_filter=False, batched=True)
     assert len(tx.pipes[0].calls) == 1  # пакетная попытка была
     assert len(tx.model.calls) == 1     # и откат на обычный режим
     seq = tx.model.calls[0]
@@ -277,7 +280,7 @@ def _with_errors(model, errs, pipes):
 def test_oom_message_variants_trigger_fallback(tx, monkeypatch, msg):
     errs = [RuntimeError(msg)]
     monkeypatch.setattr(transcribe_mod, "BatchedInferencePipeline", lambda model: _with_errors(model, errs, tx.pipes))
-    tx.ws.transcribe_audio(AUDIO, "large-v3", language="ru", batched=True)
+    transcribe_mod.transcribe_audio(AUDIO, "large-v3", language="ru", batched=True)
     assert len(tx.model.calls) == 1
 
 
@@ -286,7 +289,7 @@ def test_oom_message_variants_trigger_fallback(tx, monkeypatch, msg):
 def test_non_oom_error_propagates_without_fallback(tx, monkeypatch, exc):
     monkeypatch.setattr(transcribe_mod, "BatchedInferencePipeline", lambda model: _with_errors(model, [exc], tx.pipes))
     with pytest.raises(type(exc)):
-        tx.ws.transcribe_audio(AUDIO, "large-v3", language="ru", batched=True)
+        transcribe_mod.transcribe_audio(AUDIO, "large-v3", language="ru", batched=True)
     assert tx.model.calls == []  # не замалчиваем и не пробуем второй раз
     assert tx.mgr.released == 1  # слот освобождён даже при ошибке
 
@@ -295,7 +298,7 @@ def test_oom_raised_lazily_during_iteration_still_falls_back(tx, monkeypatch):
     """faster-whisper возвращает ленивый генератор: OOM может прийти уже при чтении сегментов."""
     monkeypatch.setattr(transcribe_mod, "BatchedInferencePipeline",
                         lambda model: _gen_pipe(model, tx.pipes))
-    segs, _ = tx.ws.transcribe_audio(AUDIO, "large-v3", language="ru", batched=True)
+    segs, _ = transcribe_mod.transcribe_audio(AUDIO, "large-v3", language="ru", batched=True)
     assert len(tx.model.calls) == 1
     assert len(segs) == 2
 
@@ -312,12 +315,12 @@ def test_oom_on_both_paths_propagates(tx, monkeypatch):
                         lambda model: _with_errors(model, [RuntimeError("out of memory")], tx.pipes))
     tx.model._errors = [RuntimeError("out of memory again")]
     with pytest.raises(RuntimeError, match="again"):
-        tx.ws.transcribe_audio(AUDIO, "large-v3", language="ru", batched=True)
+        transcribe_mod.transcribe_audio(AUDIO, "large-v3", language="ru", batched=True)
     assert tx.mgr.released == 1
 
 
 def test_multi_language_and_hotwords_reach_pipeline(tx):
-    tx.ws.transcribe_audio(AUDIO, "large-v3", language="multi", prompt="Доклад", hotwords="RAG, MCP",
+    transcribe_mod.transcribe_audio(AUDIO, "large-v3", language="multi", prompt="Доклад", hotwords="RAG, MCP",
                            batched=True)
     kw = tx.pipes[0].calls[0]
     assert kw["language"] is None and kw["multilingual"] is True
@@ -327,7 +330,7 @@ def test_multi_language_and_hotwords_reach_pipeline(tx):
 def test_old_faster_whisper_typeerror_drops_hotwords_and_retries(tx, monkeypatch):
     err = [TypeError("transcribe() got an unexpected keyword argument 'hotwords'")]
     monkeypatch.setattr(transcribe_mod, "BatchedInferencePipeline", lambda model: _with_errors(model, err, tx.pipes))
-    segs, _ = tx.ws.transcribe_audio(AUDIO, "large-v3", language="ru", hotwords="RAG", batched=True)
+    segs, _ = transcribe_mod.transcribe_audio(AUDIO, "large-v3", language="ru", hotwords="RAG", batched=True)
     assert len(segs) == 2
     assert "hotwords" in tx.pipes[0].calls[0] and "hotwords" not in tx.pipes[0].calls[1]
 
@@ -335,13 +338,13 @@ def test_old_faster_whisper_typeerror_drops_hotwords_and_retries(tx, monkeypatch
 def test_unrelated_typeerror_is_not_swallowed(tx):
     tx.model._errors = [TypeError("transcribe() got an unexpected keyword argument 'bogus'")]
     with pytest.raises(TypeError):
-        tx.ws.transcribe_audio(AUDIO, "large-v3", language="ru", hotwords="RAG")
+        transcribe_mod.transcribe_audio(AUDIO, "large-v3", language="ru", hotwords="RAG")
 
 
 def test_empty_result_is_returned_not_error(tx, monkeypatch):
     monkeypatch.setattr(transcribe_mod, "BatchedInferencePipeline",
                         lambda model: _empty_pipe(model, tx.pipes))
-    segs, info = tx.ws.transcribe_audio(AUDIO, "large-v3", language="ru", batched=True)
+    segs, info = transcribe_mod.transcribe_audio(AUDIO, "large-v3", language="ru", batched=True)
     assert segs == [] and info.duration == 4.0
 
 
@@ -376,10 +379,10 @@ def test_unload_skips_busy_slot_and_keeps_pipeline(_ws_module):
 
 
 def test_rebuilt_pipeline_after_unload(tx, monkeypatch):
-    tx.ws.transcribe_audio(AUDIO, "large-v3", language="ru", batched=True)
+    transcribe_mod.transcribe_audio(AUDIO, "large-v3", language="ru", batched=True)
     assert len(tx.pipes) == 1
     tx.mgr.slot["batched"] = None  # как после unload(): конвейер пересоздаётся для новой модели
-    tx.ws.transcribe_audio(AUDIO, "large-v3", language="ru", batched=True)
+    transcribe_mod.transcribe_audio(AUDIO, "large-v3", language="ru", batched=True)
     assert len(tx.pipes) == 2
 
 
@@ -441,8 +444,8 @@ def test_audio_transcriptions_form_batched_reaches_transcribe(_ws_module, monkey
         seen.append(kw.get("batched"))
         return [SimpleNamespace(start=0.0, end=1.0, text="тест")], SimpleNamespace(duration=1.0, language="ru")
 
-    monkeypatch.setattr(ws, "load_audio", lambda p: AUDIO)
-    monkeypatch.setattr(ws, "transcribe_audio", fake_transcribe)
+    monkeypatch.setattr(audio_mod, "load_audio", lambda p: AUDIO)
+    monkeypatch.setattr(transcribe_mod, "transcribe_audio", fake_transcribe)
     body = multipart({"batched": "true"}, [("file", "a.mp3", b"ID3")])
     r = asgi_call(ws, "POST", "/v1/audio/transcriptions", multipart=body)
     assert r["status"] == 200 and r["json"] == {"text": "тест"}
@@ -459,8 +462,8 @@ def test_run_local_job_passes_batched_from_job(_ws_module, monkeypatch, tmp_path
         seen.append(kw["batched"])
         return [SimpleNamespace(start=0.0, end=1.0, text="ok")], SimpleNamespace(duration=1.0, language="ru")
 
-    monkeypatch.setattr(ws, "load_audio", lambda p: AUDIO)
-    monkeypatch.setattr(ws, "transcribe_audio", fake)
+    monkeypatch.setattr(audio_mod, "load_audio", lambda p: AUDIO)
+    monkeypatch.setattr(transcribe_mod, "transcribe_audio", fake)
     base = dict(path=str(tmp_path / "a.mp3"), output_dir=str(tmp_path / "out"), formats=["txt"])
     ORIG_RUN_LOCAL(job_dict("l1", batched=True, **base))
     legacy = job_dict("l2", **base)
@@ -472,9 +475,9 @@ def test_run_local_job_passes_batched_from_job(_ws_module, monkeypatch, tmp_path
 def test_run_url_job_passes_batched_from_job(state, _ws_module, monkeypatch):
     ws = _ws_module
     seen = []
-    monkeypatch.setattr(ws, "list_url_items", lambda url: ("Видео", [{"rel": "a.mp3", "url": "u"}]))
-    monkeypatch.setattr(ws, "item_audio", lambda it: AUDIO)
-    monkeypatch.setattr(ws, "transcribe_audio",
+    monkeypatch.setattr(runners, "list_url_items", lambda url: ("Видео", [{"rel": "a.mp3", "url": "u"}]))
+    monkeypatch.setattr(runners, "item_audio", lambda it: AUDIO)
+    monkeypatch.setattr(transcribe_mod, "transcribe_audio",
                         lambda audio, *a, **kw: (seen.append(kw["batched"]) or
                                                  ([SimpleNamespace(start=0, end=1, text="ok")],
                                                   SimpleNamespace(duration=1.0, language="ru"))))
@@ -489,7 +492,7 @@ def test_save_writes_only_persisted_statuses(state, _ws_module):
     for jid, st in [("q1", "queued"), ("r1", "running"), ("d1", "done"), ("e1", "error"),
                     ("x1", "removed")]:
         ws.JOBS[jid] = job_dict(jid, status=st)
-    ws.save_jobs()
+    store.save_jobs()
     saved = read_state(state.path)
     assert saved["version"] == 1 and "saved" in saved
     assert sorted(j["id"] for j in saved["jobs"]) == ["d1", "e1", "q1", "r1"]
@@ -501,7 +504,7 @@ def test_save_keeps_resume_state_and_unicode_paths(state, _ws_module):
               "dur": 12.5, "shares": {"ru": 0.9}}
     ws.JOBS["u1"] = url_job_dict("u1", status="running", resume=resume, resumed=1,
                                  path="https://disk.yandex.ru/d/%D0%97%D0%B0%D0%BF%D0%B8%D1%81%D1%8C")
-    ws.save_jobs()
+    store.save_jobs()
     j = read_state(state.path)["jobs"][0]
     assert j["resume"] == resume
     assert j["path"].endswith("%D0%97%D0%B0%D0%BF%D0%B8%D1%81%D1%8C")
@@ -512,7 +515,7 @@ def test_save_disabled_when_state_file_empty(state, _ws_module, monkeypatch):
     ws = _ws_module
     monkeypatch.setattr(config, "STATE_FILE", "")
     ws.JOBS["q1"] = job_dict("q1")
-    ws.save_jobs()
+    store.save_jobs()
     assert not state.path.exists()
     assert ws.restore_jobs() == 0
 
@@ -520,16 +523,74 @@ def test_save_disabled_when_state_file_empty(state, _ws_module, monkeypatch):
 def test_failed_write_keeps_previous_state_file(state, _ws_module, monkeypatch):
     ws = _ws_module
     ws.JOBS["q1"] = job_dict("q1")
-    ws.save_jobs()
+    store.save_jobs()
     before = state.path.read_text(encoding="utf-8")
     ws.JOBS["q2"] = job_dict("q2")
 
     def boom(src, dst):
         raise PermissionError("файл занят")
 
-    monkeypatch.setattr(ws.os, "replace", boom)
-    ws.save_jobs()  # не должно бросать исключение наружу
+    monkeypatch.setattr(os, "replace", boom)
+    store.save_jobs()  # не должно бросать исключение наружу
     assert state.path.read_text(encoding="utf-8") == before
+
+
+def _flaky_replace(real, failures, exc_factory):
+    """os.replace, который первые `failures` раз падает, потом работает по-настоящему."""
+    calls = {"n": 0}
+
+    def replace(src, dst):
+        calls["n"] += 1
+        if calls["n"] <= failures:
+            raise exc_factory()
+        return real(src, dst)
+    return replace, calls
+
+
+def test_save_retries_replace_after_transient_permission_error(state, _ws_module, monkeypatch, caplog):
+    """Антивирус/индексатор на миг держит STATE_FILE: os.replace падает с WinError 5 дважды,
+    третья попытка проходит — состояние записано, ошибки в логе нет."""
+    ws = _ws_module
+    ws.JOBS["q1"] = job_dict("q1")
+    store.save_jobs()
+    ws.JOBS["q2"] = job_dict("q2")
+    replace, calls = _flaky_replace(os.replace, 2, lambda: PermissionError(13, "Access is denied", None, 5))
+    monkeypatch.setattr(os, "replace", replace)
+    with caplog.at_level("WARNING", logger="whisper"):
+        store.save_jobs()
+    assert calls["n"] == 3
+    assert sorted(j["id"] for j in read_state(state.path)["jobs"]) == ["q1", "q2"]
+    assert not [r for r in caplog.records if "Cannot save job state" in r.getMessage()]
+
+
+def test_save_gives_up_after_all_replace_attempts_and_logs(state, _ws_module, monkeypatch, caplog):
+    """replace падает всегда: пять попыток, ошибка в логе, исключения наружу нет, прежний файл цел."""
+    ws = _ws_module
+    ws.JOBS["q1"] = job_dict("q1")
+    store.save_jobs()
+    before = state.path.read_text(encoding="utf-8")
+    ws.JOBS["q2"] = job_dict("q2")
+    replace, calls = _flaky_replace(os.replace, 10**6, lambda: PermissionError(13, "Access is denied", None, 5))
+    monkeypatch.setattr(os, "replace", replace)
+    start = time.time()
+    with caplog.at_level("ERROR", logger="whisper"):
+        store.save_jobs()  # не бросает
+    assert calls["n"] == 5
+    assert time.time() - start < 1.0  # паузы короткие
+    assert [r for r in caplog.records if "Cannot save job state" in r.getMessage()]
+    assert state.path.read_text(encoding="utf-8") == before
+
+
+def test_save_does_not_retry_non_transient_os_error(state, _ws_module, monkeypatch, caplog):
+    """Диск полон и т.п. — не «занято»: без повторов, сразу в лог."""
+    ws = _ws_module
+    ws.JOBS["q1"] = job_dict("q1")
+    replace, calls = _flaky_replace(os.replace, 10**6, lambda: OSError(28, "No space left on device"))
+    monkeypatch.setattr(os, "replace", replace)
+    with caplog.at_level("ERROR", logger="whisper"):
+        store.save_jobs()
+    assert calls["n"] == 1
+    assert [r for r in caplog.records if "Cannot save job state" in r.getMessage()]
 
 
 def test_concurrent_saves_leave_valid_json(state, _ws_module):
@@ -540,7 +601,7 @@ def test_concurrent_saves_leave_valid_json(state, _ws_module):
     def hammer(n):
         for k in range(15):
             ws.JOBS[f"j{n:02d}"]["progress"] = k
-            ws.save_jobs()
+            store.save_jobs()
 
     threads = [threading.Thread(target=hammer, args=(n,)) for n in range(8)]
     for t in threads:
@@ -571,12 +632,12 @@ def test_slow_writer_cannot_overwrite_newer_state(state, _ws_module, monkeypatch
                 release.wait(5)
             return real_dumps(*a, **k)
 
-    monkeypatch.setattr(ws, "json", SlowJson())
-    t = threading.Thread(target=ws.save_jobs)
+    monkeypatch.setattr(store, "json", SlowJson())
+    t = threading.Thread(target=store.save_jobs)
     t.start()
     assert started.wait(5)
     job["status"] = "done"
-    ws.save_jobs()  # новый снимок записан первым
+    store.save_jobs()  # новый снимок записан первым
     release.set()
     t.join(5)
     assert read_state(state.path)["jobs"][0]["status"] == "done"
@@ -736,7 +797,7 @@ def test_delete_queued_job_removes_it_from_file(state, _ws_module):
     ws = _ws_module
     ws.JOBS["q1"] = job_dict("q1")
     ws.JOBS["q2"] = job_dict("q2")
-    ws.save_jobs()
+    store.save_jobs()
     assert ws.delete_job("q1") == {"ok": True, "removed": "q1", "was": "queued", "deleted": 0}
     assert [j["id"] for j in read_state(state.path)["jobs"]] == ["q2"]
 
@@ -744,7 +805,7 @@ def test_delete_queued_job_removes_it_from_file(state, _ws_module):
 def test_delete_running_job_is_pending_and_saved_to_file(state, _ws_module):
     ws = _ws_module
     ws.JOBS["r1"] = job_dict("r1", status="running")
-    ws.save_jobs()
+    store.save_jobs()
     assert ws.delete_job("r1") == {"ok": True, "removed": "r1", "was": "running", "pending": True}
     saved = {j["id"]: j for j in read_state(state.path)["jobs"]}
     assert saved["r1"]["pending_delete"] == {"files": False}
@@ -782,13 +843,13 @@ def test_public_helper_is_copy_without_resume(_ws_module):
 
 def _local_env(state, monkeypatch, tmp_path, ws):
     seen = {"load": 0, "tr": 0}
-    monkeypatch.setattr(ws, "load_audio", lambda p: (seen.__setitem__("load", seen["load"] + 1) or AUDIO))
+    monkeypatch.setattr(audio_mod, "load_audio", lambda p: (seen.__setitem__("load", seen["load"] + 1) or AUDIO))
 
     def fake_tr(audio, *a, **kw):
         seen["tr"] += 1
         return [SimpleNamespace(start=0.0, end=2.0, text="Текст")], SimpleNamespace(duration=2.0, language="ru")
 
-    monkeypatch.setattr(ws, "transcribe_audio", fake_tr)
+    monkeypatch.setattr(transcribe_mod, "transcribe_audio", fake_tr)
     out = tmp_path / "out"
     out.mkdir(exist_ok=True)
     return seen, out
@@ -960,12 +1021,12 @@ def web(state, _ws_module, monkeypatch):
                 SimpleNamespace(start=2.0, end=4.0, text="hello world")]
         return segs, SimpleNamespace(duration=4.0, language="ru")
 
-    monkeypatch.setattr(ws, "list_url_items", list_url_items)
-    monkeypatch.setattr(ws, "item_audio", item_audio)
-    monkeypatch.setattr(ws, "transcribe_audio", transcribe)
+    monkeypatch.setattr(runners, "list_url_items", list_url_items)
+    monkeypatch.setattr(runners, "item_audio", item_audio)
+    monkeypatch.setattr(transcribe_mod, "transcribe_audio", transcribe)
     monkeypatch.setattr(config, "URL_RETRY_DELAY", 30.0)
-    monkeypatch.setattr(ws, "time", TimeProxy(sleeps))
-    monkeypatch.setattr(ws, "retry_pause", lambda job, d: sleeps.append(d))  # пауза целиком, без шагов
+    monkeypatch.setattr(runners, "time", TimeProxy(sleeps))
+    monkeypatch.setattr(runners, "retry_pause", lambda job, d: sleeps.append(d))  # пауза целиком, без шагов
     w.sleeps = sleeps
     return w
 
@@ -1515,5 +1576,5 @@ def test_batched_keeps_segment_timestamps(_ws_module, monkeypatch):
     monkeypatch.setattr(models_mod.manager, "release", lambda s: None)
     monkeypatch.setattr(transcribe_mod, "pick_language", lambda m, a, l: "ru")
     monkeypatch.setattr(transcribe_mod, "BatchedInferencePipeline", FakePipe)
-    ws.transcribe_audio(AUDIO, "large-v3", "ru", batched=True)
+    transcribe_mod.transcribe_audio(AUDIO, "large-v3", "ru", batched=True)
     assert calls[0]["without_timestamps"] is False and calls[0]["vad_filter"] is True

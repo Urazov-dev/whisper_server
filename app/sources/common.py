@@ -2,11 +2,11 @@
 
 Главное: decode_url (ffmpeg читает URL напрямую, процесс держит _killable), _killable (пока идёт
 скачивание, «Остановить»/✕ убивают дерево процессов сразу, а в этапе задачи растёт время), _DL
-(thread-local: задача, для которой поток качает звук), JOBS_LOCK (замок хранилища задач, общий с
-whisper_server.py), _part/_safe_name/_is_media/_split_rel/_too_many, HTTP_TIMEOUT, BROWSER_UA.
-Зависимости: app.config, app.audio, app.errors. Импортировать whisper_server нельзя (цикл).
+(thread-local: задача, для которой поток качает звук), JOBS_LOCK (замок хранилища задач; живёт в
+app.jobs.store, тут импортируется), _part/_safe_name/_is_media/_split_rel/_too_many, HTTP_TIMEOUT, BROWSER_UA.
+Зависимости: app.config, app.audio, app.errors, app.jobs.store (только JOBS_LOCK). whisper_server импортировать нельзя (цикл).
 Легко сломать: _DL, subprocess, time и _ffmpeg_cmd тесты подменяют в ЭТОМ модуле, не в whisper_server;
-JOBS_LOCK должен остаться одним объектом (whisper_server импортирует его отсюда, не создаёт заново).
+JOBS_LOCK — один объект из app.jobs.store (здесь не создавать заново); app.jobs.store не должен импортировать app.sources (цикл).
 """
 import contextlib
 import os
@@ -18,13 +18,11 @@ from pathlib import Path
 from app import config
 from app.audio import _ffmpeg_cmd, _pcm
 from app.errors import JobStopped
+from app.jobs.store import JOBS_LOCK
 
 HTTP_TIMEOUT = 60
 BROWSER_UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
               "(KHTML, like Gecko) Chrome/131.0 Safari/537.36")
-
-JOBS_LOCK = threading.Lock()
-
 
 def _safe_name(name):
     name = Path(name or "audio").name
