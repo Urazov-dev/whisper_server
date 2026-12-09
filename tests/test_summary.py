@@ -26,6 +26,8 @@ from types import SimpleNamespace
 
 import numpy as np
 import pytest
+import app.summary.llm as llm_mod
+import app.summary.summarize as summ
 
 _WS = importlib.import_module("whisper_server")
 ORIG_RUN_LOCAL = _WS.run_local_job
@@ -136,7 +138,7 @@ def llm_srv(ws, monkeypatch):
     srv.fake = st
     srv.daemon_threads = True
     threading.Thread(target=srv.serve_forever, daemon=True).start()
-    monkeypatch.setattr(ws, "LLM_URL", f"http://127.0.0.1:{srv.server_address[1]}")
+    monkeypatch.setattr(llm_mod, "LLM_URL", f"http://127.0.0.1:{srv.server_address[1]}")
     # локальный адрес — мимо системного/реестрового прокси
     monkeypatch.setattr(urllib.request, "_opener",
                         urllib.request.build_opener(urllib.request.ProxyHandler({})))
@@ -144,21 +146,21 @@ def llm_srv(ws, monkeypatch):
 
     def fake_script(path):
         scripts.append(path)
-        if path == ws.LLM_START_SCRIPT:
+        if path == llm_mod.LLM_START_SCRIPT:
             if st.start_code == 0 and st.start_loads:
-                st.models = [ws.LLM_MODEL]
+                st.models = [llm_mod.LLM_MODEL]
             return st.start_code, st.start_text
-        if path == ws.LLM_STOP_SCRIPT:
+        if path == llm_mod.LLM_STOP_SCRIPT:
             if st.stop_code == 0:
                 st.models = None
             return st.stop_code, "stopped"
         raise AssertionError(f"неизвестный скрипт: {path}")
 
-    monkeypatch.setattr(ws.llm, "_script", fake_script)
-    monkeypatch.setattr(ws.llm, "active", 0)
+    monkeypatch.setattr(llm_mod.llm, "_script", fake_script)
+    monkeypatch.setattr(llm_mod.llm, "active", 0)
     st.scripts = scripts
-    st.START = ws.LLM_START_SCRIPT
-    st.STOP = ws.LLM_STOP_SCRIPT
+    st.START = llm_mod.LLM_START_SCRIPT
+    st.STOP = llm_mod.LLM_STOP_SCRIPT
     yield st
     srv.shutdown()
     srv.server_close()
@@ -357,20 +359,20 @@ def day_dir(ws):
 # ============================================================ 1. TextLLM.ensure
 
 def test_ensure_model_loaded_sends_nothing(ws, llm_srv):
-    ws.llm.ensure()
+    llm_mod.llm.ensure()
     assert llm_srv.scripts == []
 
 
 def test_ensure_server_down_starts_profile(ws, llm_srv):
     llm_srv.models = None
-    ws.llm.ensure()
+    llm_mod.llm.ensure()
     assert llm_srv.scripts == [llm_srv.START]  # останавливать нечего
     assert llm_srv.models == ["qwen-text"]
 
 
 def test_ensure_empty_profile_list_starts_without_stop(ws, llm_srv):
     llm_srv.models = []
-    ws.llm.ensure()
+    llm_mod.llm.ensure()
     assert llm_srv.scripts == [llm_srv.START]
 
 
@@ -379,7 +381,7 @@ def test_ensure_start_failure_reports_code_and_tail(ws, llm_srv):
     llm_srv.start_code = 3
     llm_srv.start_text = "x" * 1000 + " CUDA out of memory"
     with pytest.raises(RuntimeError) as e:
-        ws.llm.ensure()
+        llm_mod.llm.ensure()
     assert "код 3" in str(e.value)
     assert "CUDA out of memory" in str(e.value)
     assert len(str(e.value)) < 500  # в ошибку — только хвост вывода
@@ -389,27 +391,27 @@ def test_ensure_start_ok_but_model_missing_raises(ws, llm_srv):
     llm_srv.models = None
     llm_srv.start_loads = False  # скрипт вернул 0, но qwen-text на порту не появился
     with pytest.raises(RuntimeError, match="не удалось запустить qwen-text"):
-        ws.llm.ensure()
+        llm_mod.llm.ensure()
 
 
 def test_ensure_other_profile_is_refused_untouched(ws, llm_srv):
     llm_srv.models = ["qwen-coder"]
     with pytest.raises(RuntimeError, match="qwen-coder"):
-        ws.llm.ensure()
+        llm_mod.llm.ensure()
     assert llm_srv.scripts == []
 
 
 def test_ensure_mixed_with_foreign_profile_is_refused(ws, llm_srv):
     llm_srv.models = ["qwen-vision", "qwen-coder"]
     with pytest.raises(RuntimeError):
-        ws.llm.ensure()
+        llm_mod.llm.ensure()
     assert llm_srv.scripts == []  # vision не остановлен: рядом чужой профиль
 
 
 def test_ensure_idle_switchable_profile_is_stopped_then_started(ws, llm_srv):
     llm_srv.models = ["qwen-vision"]
     llm_srv.busy = False
-    ws.llm.ensure()
+    llm_mod.llm.ensure()
     assert llm_srv.scripts == [llm_srv.STOP, llm_srv.START]
     assert llm_srv.models == ["qwen-text"]
 
@@ -418,19 +420,19 @@ def test_ensure_busy_switchable_profile_is_refused(ws, llm_srv):
     llm_srv.models = ["qwen-vision"]
     llm_srv.busy = True
     with pytest.raises(RuntimeError, match="занят работой"):
-        ws.llm.ensure()
+        llm_mod.llm.ensure()
     assert llm_srv.scripts == []
 
 
 def test_ensure_custom_switchable_list(ws, llm_srv, monkeypatch):
-    monkeypatch.setattr(ws, "LLM_SWITCHABLE", ["qwen-x"])
+    monkeypatch.setattr(llm_mod, "LLM_SWITCHABLE", ["qwen-x"])
     llm_srv.models = ["qwen-x"]
-    ws.llm.ensure()
+    llm_mod.llm.ensure()
     assert llm_srv.scripts == [llm_srv.STOP, llm_srv.START]
     llm_srv.models = ["qwen-vision"]  # уже не в списке — не трогаем
     llm_srv.scripts.clear()
     with pytest.raises(RuntimeError):
-        ws.llm.ensure()
+        llm_mod.llm.ensure()
     assert llm_srv.scripts == []
 
 
@@ -438,7 +440,7 @@ def test_ensure_custom_switchable_list(ws, llm_srv, monkeypatch):
 
 def test_chat_joins_deltas_and_strips(ws, llm_srv):
     llm_srv.reply = ["  Привет", ", мир  "]
-    assert ws.llm.chat([{"role": "user", "content": "x"}]) == "Привет, мир"
+    assert llm_mod.llm.chat([{"role": "user", "content": "x"}]) == "Привет, мир"
 
 
 def test_chat_ignores_noise_lines(ws, llm_srv):
@@ -446,30 +448,30 @@ def test_chat_ignores_noise_lines(ws, llm_srv):
     llm_srv.after_reply = [": keep-alive", "event: ping", "data: {не json", 'data: {"choices": []}',
                            'data: {"choices": [{"delta": null}]}', 'data: {"choices": [{"delta": {"content": null}}]}',
                            ""]
-    assert ws.llm.chat([{"role": "user", "content": "x"}]) == "Ответ"
+    assert llm_mod.llm.chat([{"role": "user", "content": "x"}]) == "Ответ"
 
 
 def test_chat_stops_reading_at_done_marker(ws, llm_srv):
     llm_srv.reply = ["конец"]
     llm_srv.after_done = ['data: {"choices": [{"delta": {"content": " ЛИШНЕЕ"}}]}']
-    assert ws.llm.chat([{"role": "user", "content": "x"}]) == "конец"
+    assert llm_mod.llm.chat([{"role": "user", "content": "x"}]) == "конец"
 
 
 def test_chat_request_body_fields(ws, llm_srv):
     msgs = [{"role": "system", "content": "сис"}, {"role": "user", "content": "Текст «кавычки» 2–4"}]
-    ws.llm.chat(msgs)
+    llm_mod.llm.chat(msgs)
     path, body = llm_srv.requests[0]
     assert path == "/v1/chat/completions"
-    assert body["model"] == ws.LLM_MODEL and body["stream"] is True
-    assert body["max_tokens"] == ws.LLM_MAX_TOKENS
+    assert body["model"] == llm_mod.LLM_MODEL and body["stream"] is True
+    assert body["max_tokens"] == llm_mod.LLM_MAX_TOKENS
     assert body["messages"] == msgs  # кириллица и спецсимволы целиком
 
 
 def test_chat_stop_before_request_sends_nothing(ws, llm_srv):
     with pytest.raises(ws.JobStopped):
-        ws.llm.chat([{"role": "user", "content": "x"}], should_stop=lambda: True)
+        llm_mod.llm.chat([{"role": "user", "content": "x"}], should_stop=lambda: True)
     assert llm_srv.requests == []
-    assert ws.llm.active == 0
+    assert llm_mod.llm.active == 0
 
 
 def test_chat_stop_mid_stream_raises_and_releases(ws, llm_srv):
@@ -477,35 +479,35 @@ def test_chat_stop_mid_stream_raises_and_releases(ws, llm_srv):
     calls = itertools.count()
     with pytest.raises(ws.JobStopped):
         # 1-й вызов — до запроса (нет), далее по строке; останавливаем на второй строке
-        ws.llm.chat([{"role": "user", "content": "x"}], should_stop=lambda: next(calls) >= 2)
-    assert ws.llm.active == 0
+        llm_mod.llm.chat([{"role": "user", "content": "x"}], should_stop=lambda: next(calls) >= 2)
+    assert llm_mod.llm.active == 0
 
 
 def test_chat_http_error_propagates_and_releases(ws, llm_srv):
     llm_srv.chat_code = 500
     with pytest.raises(urllib.error.HTTPError):
-        ws.llm.chat([{"role": "user", "content": "x"}])
-    assert ws.llm.active == 0
+        llm_mod.llm.chat([{"role": "user", "content": "x"}])
+    assert llm_mod.llm.active == 0
 
 
 def test_chat_connection_refused_propagates_and_releases(ws, monkeypatch):
     monkeypatch.setattr(urllib.request, "_opener", urllib.request.build_opener(urllib.request.ProxyHandler({})))
-    monkeypatch.setattr(ws, "LLM_URL", f"http://127.0.0.1:{closed_port()}")
-    monkeypatch.setattr(ws.llm, "active", 0)
+    monkeypatch.setattr(llm_mod, "LLM_URL", f"http://127.0.0.1:{closed_port()}")
+    monkeypatch.setattr(llm_mod.llm, "active", 0)
     with pytest.raises(OSError):
-        ws.llm.chat([{"role": "user", "content": "x"}])
-    assert ws.llm.active == 0
+        llm_mod.llm.chat([{"role": "user", "content": "x"}])
+    assert llm_mod.llm.active == 0
 
 
 def test_chat_counts_active_while_streaming(ws, llm_srv):
     seen = {}
 
     def during():
-        seen["active"] = ws.llm.active
-        seen["unload"] = ws.llm.unload_if_idle()  # из того же потока сервера: клиент ждёт ответа
+        seen["active"] = llm_mod.llm.active
+        seen["unload"] = llm_mod.llm.unload_if_idle()  # из того же потока сервера: клиент ждёт ответа
 
     llm_srv.before_stream = during
-    ws.llm.chat([{"role": "user", "content": "x"}])
+    llm_mod.llm.chat([{"role": "user", "content": "x"}])
     assert seen == {"active": 1, "unload": False}
     assert llm_srv.scripts == []  # выгрузка не тронула модель, которую кто-то использует
 
@@ -515,7 +517,7 @@ def test_chat_concurrent_calls_all_answer_and_counter_returns_to_zero(ws, llm_sr
 
     def worker(i):
         try:
-            results.append(ws.llm.chat([{"role": "user", "content": f"запрос {i}"}]))
+            results.append(llm_mod.llm.chat([{"role": "user", "content": f"запрос {i}"}]))
         except Exception as e:  # pragma: no cover - попадёт в assert ниже
             errors.append(e)
 
@@ -527,40 +529,40 @@ def test_chat_concurrent_calls_all_answer_and_counter_returns_to_zero(ws, llm_sr
     assert errors == []
     assert results == ["Тезисы готовы"] * 6
     assert len(llm_srv.requests) == 6
-    assert ws.llm.active == 0
+    assert llm_mod.llm.active == 0
 
 
 # ============================================================ 3. TextLLM.unload_if_idle
 
 def test_unload_idle_qwen_text_runs_stop_script(ws, llm_srv):
-    assert ws.llm.unload_if_idle() is True
+    assert llm_mod.llm.unload_if_idle() is True
     assert llm_srv.scripts == [llm_srv.STOP]
 
 
 def test_unload_other_profile_only_is_not_touched(ws, llm_srv):
     llm_srv.models = ["qwen-coder"]
-    assert ws.llm.unload_if_idle() is False
+    assert llm_mod.llm.unload_if_idle() is False
     assert llm_srv.scripts == []
 
 
 def test_unload_switchable_profile_is_not_touched(ws, llm_srv):
     llm_srv.models = ["qwen-vision"]
-    assert ws.llm.unload_if_idle() is False
+    assert llm_mod.llm.unload_if_idle() is False
     assert llm_srv.scripts == []
 
 
 def test_unload_server_down_is_noop(ws, llm_srv):
     llm_srv.models = None
-    assert ws.llm.unload_if_idle() is False
+    assert llm_mod.llm.unload_if_idle() is False
     assert llm_srv.scripts == []
 
 
 def test_unload_refused_while_our_request_active(ws, llm_srv):
-    ws.llm.active = 1
+    llm_mod.llm.active = 1
     try:
-        assert ws.llm.unload_if_idle() is False
+        assert llm_mod.llm.unload_if_idle() is False
     finally:
-        ws.llm.active = 0
+        llm_mod.llm.active = 0
     assert llm_srv.scripts == []
 
 
@@ -568,7 +570,7 @@ def test_unload_waits_while_other_client_busy_then_unloads(ws, llm_srv, monkeypa
     sleeps = []
     monkeypatch.setattr(time, "sleep", lambda s: sleeps.append(s))
     llm_srv.busy_seq = [True, True]  # два раза занят, потом свободен
-    assert ws.llm.unload_if_idle() is True
+    assert llm_mod.llm.unload_if_idle() is True
     assert len(sleeps) == 2
     assert llm_srv.scripts == [llm_srv.STOP]
 
@@ -577,14 +579,14 @@ def test_unload_gives_up_when_busy_all_the_time(ws, llm_srv, monkeypatch):
     sleeps = []
     monkeypatch.setattr(time, "sleep", lambda s: sleeps.append(s))
     llm_srv.busy = True
-    assert ws.llm.unload_if_idle() is False
+    assert llm_mod.llm.unload_if_idle() is False
     assert len(sleeps) == 10  # не дольше пяти секунд ожидания
     assert llm_srv.scripts == []
 
 
 def test_unload_stop_script_failure_returns_false(ws, llm_srv):
     llm_srv.stop_code = 1
-    assert ws.llm.unload_if_idle() is False
+    assert llm_mod.llm.unload_if_idle() is False
     assert llm_srv.scripts == [llm_srv.STOP]
 
 
@@ -595,7 +597,7 @@ def test_unload_async_swallows_exceptions(ws, monkeypatch):
         done.set()
         raise RuntimeError("stop script exploded")
 
-    monkeypatch.setattr(ws.llm, "unload_if_idle", boom)
+    monkeypatch.setattr(llm_mod.llm, "unload_if_idle", boom)
     ws.unload_llm_async()
     assert done.wait(5), "фоновая выгрузка не запустилась"
 
@@ -603,16 +605,16 @@ def test_unload_async_swallows_exceptions(ws, monkeypatch):
 # ============================================================ 4. разбиение и summarize_md
 
 def test_chunk_short_text_is_one_part(ws):
-    assert ws._chunk_text("короткий текст", 100) == ["короткий текст"]
+    assert summ._chunk_text("короткий текст", 100) == ["короткий текст"]
 
 
 def test_chunk_empty_text_gives_no_parts(ws):
-    assert ws._chunk_text("", 100) == []
+    assert summ._chunk_text("", 100) == []
 
 
 def test_chunk_packs_paragraphs_under_limit_without_losing_any(ws):
     paras = [f"абзац {i} " + "я" * 21 for i in range(6)]  # по 30 символов
-    chunks = ws._chunk_text("\n\n".join(paras), 100)
+    chunks = summ._chunk_text("\n\n".join(paras), 100)
     assert all(len(c) <= 100 for c in chunks)
     assert len(chunks) == 2                        # по три абзаца в части: 30+2+30+2+30 = 94
     assert [p for c in chunks for p in c.split("\n\n")] == paras
@@ -620,14 +622,14 @@ def test_chunk_packs_paragraphs_under_limit_without_losing_any(ws):
 
 def test_chunk_oversized_paragraph_is_hard_split(ws):
     para = "а" * 250
-    chunks = ws._chunk_text(para, 100)
+    chunks = summ._chunk_text(para, 100)
     assert [len(c) for c in chunks] == [100, 100, 50]
     assert "".join(chunks) == para
 
 
 def test_chunk_oversized_paragraph_flushes_previous_part_first(ws):
     big = "б" * 250
-    chunks = ws._chunk_text("short\n\n" + big, 100)
+    chunks = summ._chunk_text("short\n\n" + big, 100)
     assert chunks[0] == "short"
     assert all(len(c) <= 100 for c in chunks)
     assert "".join(chunks[1:]) == big
@@ -635,8 +637,8 @@ def test_chunk_oversized_paragraph_flushes_previous_part_first(ws):
 
 def test_chunk_paragraph_exactly_at_limit_not_split(ws):
     para = "в" * 100
-    assert ws._chunk_text(para, 100) == [para]
-    assert ws._chunk_text(para + "\n\nx", 100) == [para, "x"]
+    assert summ._chunk_text(para, 100) == [para]
+    assert summ._chunk_text(para + "\n\nx", 100) == [para, "x"]
 
 
 def test_chunk_property_no_text_lost_for_many_limits(ws):
@@ -645,7 +647,7 @@ def test_chunk_property_no_text_lost_for_many_limits(ws):
     text = "\n\n".join(paras)
     norm = re.sub(r"\s", "", text)
     for limit in (50, 97, 500, 5000):
-        chunks = ws._chunk_text(text, limit)
+        chunks = summ._chunk_text(text, limit)
         assert all(len(c) <= limit for c in chunks), limit
         assert re.sub(r"\s", "", "".join(chunks)) == norm, limit
 
@@ -669,7 +671,7 @@ def test_summarize_ru_prompt_and_other_lang_gets_english_prompt_with_language(ws
 
 
 def test_summarize_multi_part_map_then_merge(ws, llm_srv, monkeypatch):
-    monkeypatch.setattr(ws, "SUMMARY_CHUNK_CHARS", 200)
+    monkeypatch.setattr(summ, "SUMMARY_CHUNK_CHARS", 200)
     llm_srv.n_ctx = None  # лимит — SUMMARY_CHUNK_CHARS как есть
     md = "\n\n".join(f"абзац {i:02d} " + "ж" * 81 for i in range(5))  # 90 символов каждый
     out = ws.summarize_md(md, "en")
@@ -678,23 +680,23 @@ def test_summarize_multi_part_map_then_merge(ws, llm_srv, monkeypatch):
     assert len(reqs) == 4                          # 3 части по 2+2+1 абзацу и склейка
     assert "This is part 1 of 3" in reqs[0] and "This is part 3 of 3" in reqs[2]
     merge = reqs[3]
-    assert merge.startswith(ws.SUMMARY_PROMPTS["en"]["merge"])
+    assert merge.startswith(summ.SUMMARY_PROMPTS["en"]["merge"])
     assert merge.count("Тезисы готовы") == 3
 
 
 def test_summarize_limit_from_n_ctx(ws, llm_srv, monkeypatch):
     seen = []
-    real = ws._chunk_text
-    monkeypatch.setattr(ws, "_chunk_text", lambda text, limit: (seen.append(limit), real(text, limit))[1])
+    real = summ._chunk_text
+    monkeypatch.setattr(summ, "_chunk_text", lambda text, limit: (seen.append(limit), real(text, limit))[1])
     llm_srv.n_ctx = 8192
     ws.summarize_md("коротко")
-    assert seen == [int((8192 - ws.LLM_MAX_TOKENS - 1500) * 2.5)]  # (8192 - 4096 - 1500) * 2.5 = 6490 при дефолтных настройках
+    assert seen == [int((8192 - llm_mod.LLM_MAX_TOKENS - 1500) * 2.5)]  # (8192 - 4096 - 1500) * 2.5 = 6490 при дефолтных настройках
 
 
 def test_summarize_small_n_ctx_has_floor_of_4000(ws, llm_srv, monkeypatch):
     seen = []
-    real = ws._chunk_text
-    monkeypatch.setattr(ws, "_chunk_text", lambda text, limit: (seen.append(limit), real(text, limit))[1])
+    real = summ._chunk_text
+    monkeypatch.setattr(summ, "_chunk_text", lambda text, limit: (seen.append(limit), real(text, limit))[1])
     llm_srv.n_ctx = 2048
     ws.summarize_md("коротко")
     assert seen == [4000]
@@ -702,20 +704,20 @@ def test_summarize_small_n_ctx_has_floor_of_4000(ws, llm_srv, monkeypatch):
 
 def test_summarize_huge_n_ctx_capped_by_chunk_chars(ws, llm_srv, monkeypatch):
     seen = []
-    real = ws._chunk_text
-    monkeypatch.setattr(ws, "_chunk_text", lambda text, limit: (seen.append(limit), real(text, limit))[1])
+    real = summ._chunk_text
+    monkeypatch.setattr(summ, "_chunk_text", lambda text, limit: (seen.append(limit), real(text, limit))[1])
     llm_srv.n_ctx = 1_000_000
     ws.summarize_md("коротко")
-    assert seen == [ws.SUMMARY_CHUNK_CHARS]
+    assert seen == [summ.SUMMARY_CHUNK_CHARS]
 
 
 def test_summarize_missing_n_ctx_uses_default_limit(ws, llm_srv, monkeypatch):
     seen = []
-    real = ws._chunk_text
-    monkeypatch.setattr(ws, "_chunk_text", lambda text, limit: (seen.append(limit), real(text, limit))[1])
+    real = summ._chunk_text
+    monkeypatch.setattr(summ, "_chunk_text", lambda text, limit: (seen.append(limit), real(text, limit))[1])
     llm_srv.n_ctx = None
     ws.summarize_md("коротко")
-    assert seen == [ws.SUMMARY_CHUNK_CHARS]
+    assert seen == [summ.SUMMARY_CHUNK_CHARS]
 
 
 def test_summarize_ensure_failure_sends_no_chat(ws, llm_srv):
@@ -733,11 +735,11 @@ def test_summarize_long_transcript_maps_every_part(ws, llm_srv):
     part_reqs = [b["messages"][1]["content"] for _, b in llm_srv.requests[:-1]]
     merge_req = llm_srv.requests[-1][1]["messages"][1]["content"]
     assert len(part_reqs) >= 4
-    assert all(len(p) < ws.SUMMARY_CHUNK_CHARS + 1000 for p in part_reqs)
+    assert all(len(p) < summ.SUMMARY_CHUNK_CHARS + 1000 for p in part_reqs)
     joined = "\n".join(part_reqs)
     missing = [i for i in range(2600) if f"M{i:04d}" not in joined]
     assert missing == []
-    assert merge_req.startswith(ws.SUMMARY_PROMPTS["ru"]["merge"])
+    assert merge_req.startswith(summ.SUMMARY_PROMPTS["ru"]["merge"])
 
 
 def test_summarize_empty_transcript_still_one_request(ws, llm_srv):
@@ -923,7 +925,7 @@ def test_local_stop_during_summary_stops_unloads_both_models(ws, local_env):
     assert job["status"] == "stopped"
     assert local_env.mgr.unloads == 1       # Whisper выгружен
     assert local_env.unloads == [1]         # и текстовая модель тоже
-    assert ws.llm.active == 0
+    assert llm_mod.llm.active == 0
     assert "summary_error" not in job
 
 
@@ -1077,13 +1079,13 @@ def test_url_without_summary_has_no_summary_outputs(ws, url_env):
 def test_unload_between_ensure_and_chat_must_not_kill_summary(ws, llm_srv, monkeypatch, tmp_path):
     """Задача с саммари прошла ensure(), а перед первым запросом (n_ctx) фоновая выгрузка соседней
     остановленной задачи гасит qwen-text. Ожидается — саммари всё равно сделано."""
-    real_n_ctx = ws.llm.n_ctx
+    real_n_ctx = llm_mod.llm.n_ctx
 
     def n_ctx_with_neighbour_unload():
-        ws.llm.unload_if_idle()          # фоновая выгрузка успела между ensure() и chat()
+        llm_mod.llm.unload_if_idle()          # фоновая выгрузка успела между ensure() и chat()
         return real_n_ctx()
 
-    monkeypatch.setattr(ws.llm, "n_ctx", n_ctx_with_neighbour_unload)
+    monkeypatch.setattr(llm_mod.llm, "n_ctx", n_ctx_with_neighbour_unload)
     job = make_job(ws, tmp_path)
     paths = ws.job_summary(job, ws.render("md", _segs(), SimpleNamespace(duration=4.0, language="ru"), META), tmp_path, "lec", "x")
     assert "summary_error" not in job
@@ -1593,7 +1595,7 @@ def test_chat_raises_on_stream_error(ws, llm_srv):
     llm_srv.reply = ["a"]
     llm_srv.after_reply = ['data: {"error": {"message": "ctx full"}}']
     with pytest.raises(RuntimeError, match="ctx full"):
-        ws.llm.chat([{"role": "user", "content": "x"}])
+        llm_mod.llm.chat([{"role": "user", "content": "x"}])
 
 
 # ============================================================ ревью: чужие профили и URL-возобновление
@@ -1603,27 +1605,27 @@ def test_ensure_slots_unavailable_does_not_stop_vision(ws, llm_srv):
     llm_srv.models = ["qwen-vision"]
     llm_srv.slots_code = 501
     with pytest.raises(RuntimeError, match="занят работой"):
-        ws.llm.ensure()
+        llm_mod.llm.ensure()
     assert llm_srv.scripts == []
 
 
 def test_unload_skipped_when_slots_unavailable(ws, llm_srv):
     llm_srv.slots_code = 503
-    assert ws.llm.unload_if_idle() is False
+    assert llm_mod.llm.unload_if_idle() is False
     assert llm_srv.scripts == []
 
 
 def test_unload_rechecks_profile_before_stop(ws, llm_srv, monkeypatch):
     """Пока ждали освобождения слота, на порту поднялся чужой профиль — stop-скрипт не запускаем."""
     llm_srv.busy_seq = [True]
-    orig = ws.llm.busy
+    orig = llm_mod.llm.busy
 
     def busy_then_switch():
         r = orig()
         llm_srv.models = ["qwen-vision"]
         return r
-    monkeypatch.setattr(ws.llm, "busy", busy_then_switch)
-    assert ws.llm.unload_if_idle() is False
+    monkeypatch.setattr(llm_mod.llm, "busy", busy_then_switch)
+    assert llm_mod.llm.unload_if_idle() is False
     assert llm_srv.scripts == []
 
 

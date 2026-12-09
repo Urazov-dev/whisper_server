@@ -57,7 +57,9 @@ def clean_jobs(ws, monkeypatch):
     monkeypatch.setattr(ws, "run_local_job", _noop_job)
     monkeypatch.setattr(ws, "run_url_job", _noop_job)
     monkeypatch.setattr(ws, "API_KEY", "")
-    monkeypatch.setattr(ws.llm, "_script", _no_powershell)  # страховка: без своего фейка не запускать ps1
+    # llm_mod — модуль, который реально хранит экземпляр llm (в whisper_server его нет); импорт после env выше
+    llm_mod = importlib.import_module("app.summary.llm")
+    monkeypatch.setattr(llm_mod.llm, "_script", _no_powershell)  # страховка: без своего фейка не запускать ps1
     with ws.JOBS_LOCK:
         ws.JOBS.clear()
         ws.JOB_EVENTS.clear()

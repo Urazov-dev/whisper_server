@@ -11,6 +11,8 @@ import time
 import unicodedata
 
 import pytest
+import app.summary.llm as llm_mod
+import app.summary.summarize as summ
 
 ws = importlib.import_module("whisper_server")
 
@@ -70,7 +72,7 @@ def check_index(out, expect_rows=None):
 
 
 def run(text, title="Summary: lec.mp3", lang="en"):
-    return ws.add_index(title, text, lang)
+    return summ.add_index(title, text, lang)
 
 
 def sec(*heads_bodies):
@@ -492,7 +494,7 @@ def test_write_summary_ru_uses_ru_title_and_labels(out_dir):
 def test_write_summary_index_failure_falls_back_to_old_format(out_dir, monkeypatch, caplog):
     def boom(*a, **k):
         raise ValueError("boom")
-    monkeypatch.setattr(ws, "add_index", boom)
+    monkeypatch.setattr(summ, "add_index", boom)
     text = sec(("A", "a"), ("B", "b"))
     with caplog.at_level("ERROR"):
         ws.write_summary(text, out_dir, "f", ["md"], "en", "f.mp3")
@@ -558,14 +560,14 @@ class _FakeLLM:
 
 
 def test_parts_then_merge_produce_one_consistent_index(out_dir, monkeypatch):
-    monkeypatch.setattr(ws, "SUMMARY_CHUNK_CHARS", 4000)
+    monkeypatch.setattr(summ, "SUMMARY_CHUNK_CHARS", 4000)
     md = ("\n\n".join(f"Абзац {i} " + "слово " * 120 for i in range(12)))
     part1 = sec(("Начало", "p1 тезис [00:01:00]"))
     part2 = sec(("Середина", "p2 тезис [00:20:00]"))
     part3 = sec(("Конец", "p3 тезис [00:40:00]"))
     merged = sec(("Overview", "итог"), ("Выводы", "все выводы"))
     fake = _FakeLLM([part1, part2, part3, merged])
-    monkeypatch.setattr(ws, "llm", fake)
+    monkeypatch.setattr(llm_mod, "llm", fake)
     result = ws.summarize_md(md, "ru")
     assert len(fake.calls) == 4  # три части и склейка
     paths = ws.write_summary(result, out_dir, "parts", ["md"], "ru", "лекция.mp3")

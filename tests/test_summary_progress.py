@@ -11,6 +11,8 @@ from types import SimpleNamespace
 
 import pytest
 
+import app.summary.llm as llm_mod
+import app.summary.summarize as summ
 from test_summary import (  # фикстуры и хелперы саммари (тот же модуль, те же фейки)
     FakeManager, ORIG_RUN_LOCAL, ORIG_RUN_URL, asgi_call, fake_transcribe, llm_srv, local_env, make_job,  # noqa: F401
     needs_node, put_job, real_runners, run_page, stop_when_chatting, url_env, url_items, _segs, JOB_OK,
@@ -34,7 +36,7 @@ class Rec(dict):
 
 def fine_progress(ws, monkeypatch, expected=100):
     """Одна «пачка» токенов даёт заметный шаг полосы: 20 кусков = 0.2 при ожидаемых 100 токенах."""
-    monkeypatch.setattr(ws, "SUMMARY_EXPECTED_TOKENS", expected)
+    monkeypatch.setattr(llm_mod, "SUMMARY_EXPECTED_TOKENS", expected)
 
 
 def scripted_transcribe(ws, monkeypatch, calls, segs=None, language="ru", steps=(0, 100)):
@@ -80,7 +82,7 @@ def test_chat_reports_every_20_pieces_capped_at_095(ws, llm_srv, monkeypatch):
     fine_progress(ws, monkeypatch, expected=100)
     llm_srv.reply = ["w"] * 200
     seen = []
-    ws.llm.chat([{"role": "user", "content": "x"}], progress=seen.append)
+    llm_mod.llm.chat([{"role": "user", "content": "x"}], progress=seen.append)
     assert len(seen) == 10                       # каждые 20 кусков
     assert seen[:4] == pytest.approx([0.2, 0.4, 0.6, 0.8])
     assert seen[-1] == 0.95 and max(seen) <= 0.95  # полоса не доходит до 100 без ответа
@@ -91,13 +93,13 @@ def test_chat_no_progress_call_before_20_pieces(ws, llm_srv, monkeypatch):
     fine_progress(ws, monkeypatch)
     llm_srv.reply = ["w"] * 19
     seen = []
-    assert ws.llm.chat([{"role": "user", "content": "x"}], progress=seen.append) == "w" * 19
+    assert llm_mod.llm.chat([{"role": "user", "content": "x"}], progress=seen.append) == "w" * 19
     assert seen == []
 
 
 def test_chat_without_progress_callback_still_answers(ws, llm_srv):
     llm_srv.reply = ["w"] * 50
-    assert ws.llm.chat([{"role": "user", "content": "x"}]) == "w" * 50
+    assert llm_mod.llm.chat([{"role": "user", "content": "x"}]) == "w" * 50
 
 
 def test_chat_progress_callback_exception_is_not_swallowed_silently(ws, llm_srv, monkeypatch):
@@ -108,8 +110,8 @@ def test_chat_progress_callback_exception_is_not_swallowed_silently(ws, llm_srv,
     def boom(f):
         raise ValueError("progress boom")
     with pytest.raises(ValueError, match="progress boom"):
-        ws.llm.chat([{"role": "user", "content": "x"}], progress=boom)
-    assert ws.llm.active == 0  # счётчик занятости вернулся
+        llm_mod.llm.chat([{"role": "user", "content": "x"}], progress=boom)
+    assert llm_mod.llm.active == 0  # счётчик занятости вернулся
 
 
 def test_summarize_single_part_progress_monotonic_in_unit_range(ws, llm_srv, monkeypatch):
@@ -124,7 +126,7 @@ def test_summarize_single_part_progress_monotonic_in_unit_range(ws, llm_srv, mon
 def test_summarize_multi_part_progress_spreads_over_calls_monotonic(ws, llm_srv, monkeypatch):
     """3 части + склейка = 4 запроса; доля каждого запроса — четверть, без скачков назад."""
     fine_progress(ws, monkeypatch)
-    monkeypatch.setattr(ws, "SUMMARY_CHUNK_CHARS", 4000)
+    monkeypatch.setattr(summ, "SUMMARY_CHUNK_CHARS", 4000)
     llm_srv.reply = ["w"] * 60
     para = "а" * 3000
     seen = []
