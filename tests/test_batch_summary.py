@@ -306,9 +306,6 @@ def test_url_todo_on_resume_keeps_only_done_items_without_duplicates(ws, url_env
     assert run.todo == [ka]
 
 
-@pytest.mark.xfail(reason="BUG: runners.py summarize_todo / save_item: при srt-only (формат без .md) "
-                          "саммари пачки по ссылке молча пропускаются (нет .md в files_map), "
-                          "в main такого не было: саммари строилось из сегментов", strict=True)
 def test_url_batch_srt_only_still_gets_summaries(ws, url_env, monkeypatch):
     url_env.items = url_items("a.mp4", "b.mp4")
     marked_transcribe(monkeypatch)
@@ -318,9 +315,6 @@ def test_url_batch_srt_only_still_gets_summaries(ws, url_env, monkeypatch):
     assert sum("summary_" in n for n in zip_names(job)) == 2
 
 
-@pytest.mark.xfail(reason="BUG: runners.py summarize_todo: одиночная ссылка с форматом srt и саммари — "
-                          "саммари не строится (нет .md в files_map), summary_outputs пуст",
-                   strict=True)
 def test_url_single_item_srt_only_still_gets_summary(ws, url_env, monkeypatch):
     url_env.items = url_items("lec.mp4")
     marked_transcribe(monkeypatch)
@@ -332,9 +326,6 @@ def test_url_single_item_srt_only_still_gets_summary(ws, url_env, monkeypatch):
 
 # ============================================================ 8. локальная пачка: srt без .md
 
-@pytest.mark.xfail(reason="BUG: runners.py run_local_job (transcript_done, md is None): отложенная задача с "
-                          "форматом srt не находит .md и распознаёт файл заново; при двух таких задачах "
-                          "они переотложат друг друга — цикл распознаваний", strict=True)
 def test_local_two_srt_only_summary_jobs_do_not_retranscribe(ws, local_env, monkeypatch):
     _idle_worker(ws)
     local_env.unloads.clear()
@@ -358,9 +349,6 @@ def test_local_two_srt_only_summary_jobs_do_not_retranscribe(ws, local_env, monk
     assert count["n"] == 2
 
 
-@pytest.mark.xfail(reason="BUG: runners.py run_local_job: флаг summary_deferred не снимается, если расшифровку "
-                          "пришлось распознать заново (файлы удалены) — задача done с лишним ключом",
-                   strict=True)
 def test_redone_transcript_clears_summary_deferred_flag(ws, local_env):
     _idle_worker(ws)
     job, md = deferred_job(ws, local_env, "lec.mp3", id="stale1")

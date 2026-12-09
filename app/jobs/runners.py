@@ -75,11 +75,12 @@ def run_local_job(job):
     job.update(status="running", started=now_iso())
     src = Path(job["path"])
     td = job.get("transcript_done")  # расшифровка записана, саммари прервано (стоп, перезапуск)
+    deferred = job.pop("summary_deferred", None)  # саммари пачки: отложено до конца распознаваний
     reuse_stem = None
     if td and all(Path(x).is_file() for x in td.get("outputs", [])):
         md = next((x for x in td["outputs"] if x.endswith(".md")), None)
         if md:  # саммари по готовому .md, без повторного распознавания и без дубля расшифровки
-            if job.pop("summary_deferred", None):
+            if deferred:
                 enter_summary_phase(job)
             job["summary_outputs"] = store.job_summary(job, Path(md).read_text(encoding="utf-8"),
                                                  Path(md).parent, td["stem"], src.name,
@@ -134,8 +135,9 @@ def run_local_job(job):
         # расшифровка готова: если саммари прервут, «Запустить снова» / перезапуск сделают только саммари
         job["transcript_done"] = {"outputs": list(outputs), "stem": stem, "info": res,
                                   "summary_lang": main_language(segs, info)}
-        if store.summary_jobs_queued(exclude=job["id"]):
+        if "md" in job["formats"] and store.summary_jobs_queued(exclude=job["id"]):
             # пачка: саммари — после распознавания остальных файлов, когда Whisper можно выгрузить
+            # (по записанному .md; без .md отложить нечего — саммари сразу, как раньше)
             with JOBS_LOCK:
                 stop = bool(job.get("stop_requested"))
                 if not stop:
@@ -231,6 +233,7 @@ class _UrlRun:
         self.total_dur, self.shares_acc = float(st.get("dur", 0.0)), dict(st.get("shares", {}))
         self.errors = []
         self.langs = {}  # язык распознанного файла — для языка саммари (после перезапуска — по .md)
+        self.md_texts = {}  # текст .md, если формат md не заказан (после перезапуска такой саммари не досчитать)
         self.should_stop = _stop_check(job)
         # распознанные файлы, которым ещё нужно саммари (вторая фаза); sum_pending — состояние прежних версий
         self.todo = [k for k in st.get("sum_todo", []) if k in self.done_keys]
@@ -313,14 +316,15 @@ class _UrlRun:
             i, it = where.get(key, (None, None))
             md = next((x for x in self.files_map.get(key, []) if x.endswith(".md")
                        and not Path(x).name.startswith("summary_")), None)
-            if it is None or not md:  # файла больше нет в списке или .md не заказан
+            text = Path(md).read_text(encoding="utf-8") if md else self.md_texts.pop(key, None)
+            if it is None or text is None:  # файла больше нет в списке; .md не заказан и текст не в памяти
                 self.todo.remove(key)
                 self.save_resume()
                 continue
+            rel_dir, stem = self.stems_map.get(key, ["", Path(md).stem if md else ""])
+            out_dir = Path(md).parent if md else (self.root / rel_dir if rel_dir else self.root)
             self.job["stage"] = f"делаю саммари: {it['rel']}"
-            self.summarize_item(key, Path(md).read_text(encoding="utf-8"), Path(md).parent,
-                                self.stems_map.get(key, ["", Path(md).stem])[1], it["rel"], i,
-                                detected=self.langs.get(key))
+            self.summarize_item(key, text, out_dir, stem, it["rel"], i, detected=self.langs.get(key))
 
     def download(self, it, dl_stage):
         job = self.job
@@ -385,6 +389,8 @@ class _UrlRun:
         if job.get("summary"):
             self.todo.append(key)
             self.langs[key] = main_language(segs, info)
+            if "md" not in job["formats"]:
+                self.md_texts[key] = render("md", segs, info, meta)
         self.save_resume()
 
     def process_item(self, i, it):
