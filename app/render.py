@@ -1,11 +1,11 @@
-"""Сборка текста результата: md / txt / srt / vtt / json, таймкоды, язык фрагментов по алфавиту.
+"""Building result text: md / txt / srt / vtt / json, timecodes, fragment language by alphabet.
 
-Главное: render(fmt, segs, info, meta), render_md, ts (srt/vtt), hms, main_language, language_shares,
+Main: render(fmt, segs, info, meta), render_md, ts (srt/vtt), hms, main_language, language_shares,
 script_lang, now_iso.
-Зависимости: app.config (MD_BLOCK_MINUTES, MD_PARAGRAPH_GAP, MD_PARAGRAPH_MAX); segs — объекты с
-start / end / text, info — с language / duration (как у faster-whisper).
-Легко сломать: формат .md (строки индекса считаются по числу строк заголовка и тела — разбирается
-саммари и LLM), набор форматов должен совпадать с app.formats.OUTPUT_FORMATS.
+Depends on: app.config (MD_BLOCK_MINUTES, MD_PARAGRAPH_GAP, MD_PARAGRAPH_MAX); segs — objects with
+start / end / text, info — with language / duration (as in faster-whisper).
+Easy to break: the .md format (index rows are computed from the header and body line counts — parsed by
+the summary and LLMs); the set of formats must match app.formats.OUTPUT_FORMATS.
 """
 import json
 from datetime import datetime
@@ -22,7 +22,7 @@ def ts(sec, sep):
 
 
 def script_lang(text):
-    """Язык фрагмента по алфавиту: кириллица -> ru, иврит -> he, латиница -> en."""
+    """Fragment language by alphabet: Cyrillic -> ru, Hebrew -> he, Latin -> en."""
     cyr = sum("\u0400" <= c <= "\u04ff" for c in text)
     heb = sum("\u0590" <= c <= "\u05ff" for c in text)
     lat = sum(c.isascii() and c.isalpha() for c in text)
@@ -36,19 +36,19 @@ CYRILLIC_LANGS = {"uk", "be", "bg", "sr", "mk", "kk", "ky", "tg", "mn", "ba", "t
 
 
 def main_language(segs, info):
-    """Основной язык записи для саммари. Доли по алфавиту различают только ru/he/латиницу («en»),
-    поэтому для латиницы берётся язык, который определил Whisper (de, fr, ...)."""
+    """Main recording language for the summary. Alphabet shares only tell ru/he/Latin ("en") apart,
+    so for Latin the language Whisper detected is used (de, fr, ...)."""
     top = next(iter(language_shares(segs)), None)
     wl = getattr(info, "language", None)
     if top in (None, "en") and wl and wl not in {"ru", "he"} | CYRILLIC_LANGS:
         return wl
-    if top == "ru" and wl in CYRILLIC_LANGS:  # кириллица: uk, bg, sr... — не обязательно русский
+    if top == "ru" and wl in CYRILLIC_LANGS:  # Cyrillic: uk, bg, sr... — not necessarily Russian
         return wl
     return top or wl
 
 
 def language_shares(segs):
-    """{lang: доля длительности}, по убыванию."""
+    """{lang: share of duration}, descending."""
     tot = {}
     for s in segs:
         l = script_lang(s.text)
@@ -64,11 +64,11 @@ def hms(sec):
 
 
 def render_md(segs, info, meta):
-    """Markdown для чтения людьми и LLM: frontmatter, индекс блоков по строкам, абзацы с таймкодами."""
+    """Markdown for people and LLMs: frontmatter, block index by lines, paragraphs with timecodes."""
     block = config.MD_BLOCK_MINUTES * 60
     shares = language_shares(segs)
     main_lang = next(iter(shares), info.language)
-    # абзацы; новый абзац также при смене языка (по алфавиту)
+    # paragraphs; a new paragraph also when the language (alphabet) changes
     paras, cur, cur_lang = [], [], None
     for s in segs:
         sl = script_lang(s.text)
@@ -82,8 +82,8 @@ def render_md(segs, info, meta):
         cur_lang = cur_lang or sl
     if cur:
         paras.append(cur)
-    # тело по блокам
-    body, heads = [], []  # heads: (индекс строки в body, заголовок)
+    # body by blocks
+    body, heads = [], []  # heads: (line index in body, heading)
     current_block = None
     for p in paras:
         b = int(p[0].start // block)
@@ -107,7 +107,7 @@ def render_md(segs, info, meta):
         f"source_url: {meta['source_url']}" if meta.get("source_url") else None,
         f"transcribed: {now_iso()}",
         f"duration: {hms(info.duration or 0)}",
-        f"language: {main_language(segs, info)}",  # настоящий язык, не «латиница» (de, а не en)
+        f"language: {main_language(segs, info)}",  # the real language, not "Latin" (de, not en)
         ("languages: " + ", ".join(f"{l} {v:.0%}" for l, v in shares.items())) if len(shares) > 1 else None,
         f"language_mode: {meta.get('language_mode')}" if meta.get("language_mode") else None,
         f"model: {meta.get('model')}",
@@ -128,7 +128,7 @@ def render_md(segs, info, meta):
         "|---|---|",
     ]
     head = [h for h in head if h is not None]
-    prefix_len = len(head) + len(heads) + 2  # строки индекса + END + пустая
+    prefix_len = len(head) + len(heads) + 2  # index rows + END + blank line
     total = prefix_len + len(body)
     rows = []
     for i, (pos, title) in enumerate(heads):
@@ -166,4 +166,4 @@ def now_iso():
     return datetime.now().isoformat(timespec="seconds")
 
 
-# ---- очередь на диске (STATE_FILE): переживает перезапуск службы и отключение питания
+# ---- queue on disk (STATE_FILE): survives a service restart and a power loss

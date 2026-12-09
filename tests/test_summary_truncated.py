@@ -1,4 +1,4 @@
-"""Ответ модели оборван по лимиту длины (finish_reason=length): саммари не должно терять конец записи."""
+"""The model's answer is cut off by the length limit (finish_reason=length): the summary must not lose the end of the recording."""
 import contextlib
 import io
 import json
@@ -10,7 +10,7 @@ import app.summary.summarize as summ
 
 
 class FakeLLM:
-    """Отвечает разделом с маркерами из текста; длиннее max_marks маркеров — ответ оборван."""
+    """Answers with a section holding markers from the text; more than max_marks markers — the answer is cut off."""
 
     def __init__(self, ws, max_marks):
         self.ws, self.max_marks, self.calls = ws, max_marks, []

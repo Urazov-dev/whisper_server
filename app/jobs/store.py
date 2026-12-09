@@ -1,12 +1,12 @@
-"""Хранилище задач: JOBS, замки, очередь, сохранение в STATE_FILE и восстановление после перезапуска.
+"""Job storage: JOBS, locks, the queue, saving to STATE_FILE and restoring after a restart.
 
-Главное: JOBS/JOB_EVENTS/JOB_QUEUE/JOBS_LOCK/STATE_LOCK, save_jobs (tmp + replace под STATE_LOCK),
-add_job (новая задача: список, событие, очередь), summary_jobs_queued, restore_jobs, prune_jobs, public (ответ API
-без служебных ключей), job_summary (саммари для задачи),
-delete_job_files/_job_result_paths/prune_empty_dirs (файлы результатов; нужны restore_jobs).
-Зависимости: app.config, app.render, app.errors, app.summary.summarize. Других модулей app.jobs тут нет (цикл).
-Легко сломать: JOBS/JOBS_LOCK/JOB_EVENTS — по одному объекту на процесс (не пересоздавать); JOB_QUEUE
-подменяют тесты, поэтому читать только как store.JOB_QUEUE; save_jobs/json/job_summary — через этот модуль.
+Main: JOBS/JOB_EVENTS/JOB_QUEUE/JOBS_LOCK/STATE_LOCK, save_jobs (tmp + replace under STATE_LOCK),
+add_job (new job: list, event, queue), summary_jobs_queued, restore_jobs, prune_jobs, public (API response
+without internal keys), job_summary (summary for a job),
+delete_job_files/_job_result_paths/prune_empty_dirs (result files; restore_jobs needs them).
+Depends on: app.config, app.render, app.errors, app.summary.summarize. No other app.jobs modules here (cycle).
+Easy to break: JOBS/JOBS_LOCK/JOB_EVENTS — one object per process (never recreate); tests patch JOB_QUEUE,
+so read it only as store.JOB_QUEUE; save_jobs/json/job_summary — through this module.
 """
 import json
 import logging
@@ -33,20 +33,20 @@ PERSIST_STATUSES = ("queued", "running", "done", "error", "stopped")
 
 
 def _stop_check(job):
-    """Функция для transcribe_audio: пользователь нажал «Остановить»."""
+    """Callback for transcribe_audio: the user pressed "Stop"."""
     return lambda: bool(job.get("stop_requested"))
 
 
 def public(job):
-    """Задача для ответа API: без служебного состояния возобновления."""
-    job = dict(job)  # снимок: воркер может добавлять ключи прямо сейчас
+    """A job for the API response: without the internal resume state."""
+    job = dict(job)  # a snapshot: the worker may be adding keys right now
     return {k: v for k, v in job.items() if k not in ("resume", "planned_outputs", "stop_requested",
                                                      "transcript_done", "replaces", "pending_delete", "written_files")}
 
 
 def _replace_with_retry(tmp, dst, attempts=5, pause=0.08):
-    """os.replace с повтором: на Windows цель на миг занята антивирусом/индексатором (PermissionError,
-    WinError 5/32/33). Всего до ~0.3 с; последняя ошибка пробрасывается наверх."""
+    """os.replace with retries: on Windows the target is briefly held by an antivirus/indexer (PermissionError,
+    WinError 5/32/33). Up to ~0.3 s in total; the last error is raised."""
     for attempt in range(attempts):
         try:
             os.replace(tmp, dst)
@@ -59,10 +59,10 @@ def _replace_with_retry(tmp, dst, attempts=5, pause=0.08):
 
 
 def save_jobs():
-    """Атомарно пишет список задач в STATE_FILE (tmp + replace). Не вызывать под JOBS_LOCK."""
+    """Atomically writes the job list to STATE_FILE (tmp + replace). Do not call under JOBS_LOCK."""
     if not config.STATE_FILE:
         return
-    with STATE_LOCK:  # снимок и запись под одним замком: более старый снимок не перезапишет новый
+    with STATE_LOCK:  # snapshot and write under one lock: an older snapshot never overwrites a newer one
         with JOBS_LOCK:
             snap = [dict(j) for j in JOBS.values() if j.get("status") in PERSIST_STATUSES]
         try:
@@ -78,8 +78,8 @@ def save_jobs():
 
 
 def restore_jobs():
-    """При старте: готовые задачи и ошибки — обратно в список (ссылки на результаты работают),
-    незаконченные (в очереди / прерванные на ходу) — снова в очередь. Возвращает число возобновлённых."""
+    """At start: finished and failed jobs go back to the list (result links keep working),
+    unfinished ones (queued / interrupted while running) go back to the queue. Returns the number resumed."""
     if not config.STATE_FILE or not os.path.isfile(config.STATE_FILE):
         return 0
     try:
@@ -101,18 +101,18 @@ def restore_jobs():
                 continue
             if j.get("status") not in PERSIST_STATUSES:
                 continue
-            if j.get("pending_delete") is not None:  # ✕ на идущей задаче, служба перезапустилась до снятия
+            if j.get("pending_delete") is not None:  # ✕ on a running job, the service restarted before it was removed
                 if isinstance(j["pending_delete"], dict) and j["pending_delete"].get("files"):
                     purge.append(j)
                 continue
-            if j["status"] == "running" and j.get("stop_requested"):  # остановка не успела завершиться
+            if j["status"] == "running" and j.get("stop_requested"):  # the stop did not get to finish
                 j.update(status="stopped", stage="", finished=now_iso())
                 j.pop("stop_requested", None)
                 j.pop("planned_outputs", None)
             if j["status"] in ("queued", "running"):
-                if j["status"] == "running":  # прервана на ходу: выключение, сбой, перезапуск
-                    # resumed — всего (для списка), interrupts — подряд без продвижения (для MAX_RESUMES);
-                    # у ссылки на папку interrupts обнуляется после каждого готового файла
+                if j["status"] == "running":  # interrupted while running: shutdown, crash, restart
+                    # resumed — total (for the list), interrupts — in a row without progress (for MAX_RESUMES);
+                    # for a folder link interrupts is reset after each finished file
                     j["interrupts"] = (j.get("interrupts", j.get("resumed")) or 0) + 1
                     j["resumed"] = (j.get("resumed") or 0) + 1
                 if (j.get("interrupts", j.get("resumed")) or 0) > config.MAX_RESUMES:
@@ -121,13 +121,13 @@ def restore_jobs():
                     j.pop("resume", None)
                     j.pop("planned_outputs", None)
                 else:
-                    if not j.get("retry_at"):  # отложенная из-за YouTube сохраняет время повтора
+                    if not j.get("retry_at"):  # a job deferred because of YouTube keeps its retry time
                         j["stage"] = "ждёт продолжения после перезапуска" if j.get("resumed") else ""
                     j["status"] = "queued"
                     resume.append(j)
             JOBS[j["id"]] = j
-    # первыми — те, что шли (они раньше всех в очереди), дальше по времени постановки;
-    # отложенные саммари пачки — после всех распознаваний (Whisper и модель целиком на GPU не помещаются вместе)
+    # first those that were running (they were earliest in the queue), then by queueing time;
+    # deferred batch summaries — after all transcriptions (Whisper and the full-GPU model do not fit together)
     resume.sort(key=lambda j: (bool(j.get("summary_deferred")), j.get("started") is None, j.get("created") or ""))
     for j in resume:
         JOB_QUEUE.put(j["id"])
@@ -140,7 +140,7 @@ def restore_jobs():
 
 
 def add_job(job):
-    """Новая задача: в список, событие «готово» (для запроса с wait), в очередь. Возвращает событие."""
+    """New job: into the list, a "done" event (for a request with wait), into the queue. Returns the event."""
     ev = threading.Event()
     with JOBS_LOCK:
         JOBS[job["id"]] = job
@@ -150,7 +150,7 @@ def add_job(job):
 
 
 def summary_jobs_queued(exclude=None):
-    """В очереди есть задачи с саммари (кроме exclude), не ждущие снятия блокировки YouTube."""
+    """The queue has jobs with a summary (except exclude) that are not waiting for a YouTube block to lift."""
     with JOBS_LOCK:
         return any(j.get("summary") and j["status"] == "queued" and not j.get("retry_at")
                    and j["id"] != exclude for j in JOBS.values())
@@ -158,7 +158,7 @@ def summary_jobs_queued(exclude=None):
 
 def prune_jobs():
     with JOBS_LOCK:
-        # остановленные не вычищаются: их ещё запустят снова
+        # stopped jobs are not pruned: they will be run again
         finished = [j for j in JOBS.values() if j["status"] in ("done", "error")]
         for j in sorted(finished, key=lambda j: j["created"])[:max(0, len(JOBS) - config.MAX_JOBS_KEPT)]:
             JOBS.pop(j["id"], None)
@@ -166,9 +166,9 @@ def prune_jobs():
 
 
 def prune_empty_dirs(d):
-    """Удалить папку результатов, только если в ней (и в подпапках) не осталось файлов — rmtree не
-    используется: в папке могут лежать чужие файлы (загрузки, результаты других задач).
-    Хранилище и папки дня (INBOX/<дата>) не удаляются никогда."""
+    """Delete a results folder only if no files are left in it (and its subfolders) — rmtree is not
+    used: the folder may hold other files (uploads, results of other jobs).
+    The storage and day folders (INBOX/<date>) are never deleted."""
     inbox = Path(config.INBOX_DIR).resolve()
     try:
         root = Path(d).resolve()
@@ -176,7 +176,7 @@ def prune_empty_dirs(d):
             return False
         for sub in sorted((x for x in root.rglob("*") if x.is_dir()), key=lambda x: -len(x.parts)):
             try:
-                sub.rmdir()  # только пустая
+                sub.rmdir()  # only an empty one
             except OSError:
                 pass
         root.rmdir()
@@ -186,8 +186,8 @@ def prune_empty_dirs(d):
 
 
 def _job_result_paths(job):
-    """Файлы и папки результатов задачи (всех прогонов, включая недоделанные и заменяемые).
-    Исходник (job["path"]) сюда не входит никогда; папки — только внутри INBOX_DIR."""
+    """Result files and folders of a job (all runs, including unfinished and replaced ones).
+    The source (job["path"]) is never included; folders only inside INBOX_DIR."""
     files = set(job.get("outputs") or []) | set(job.get("summary_outputs") or [])
     files |= set(job.get("planned_outputs") or [])
     files |= set((job.get("transcript_done") or {}).get("outputs") or [])
@@ -212,7 +212,7 @@ def _job_result_paths(job):
 
 def delete_job_files(job):
     files, dirs = _job_result_paths(job)
-    with JOBS_LOCK:  # файл, на который ссылается другая задача (тот же файл поставлен снова), не трогаем
+    with JOBS_LOCK:  # a file another job refers to (the same file queued again) is left alone
         shared = set()
         for o in JOBS.values():
             if o is not job and o.get("id") != job.get("id"):
@@ -236,14 +236,14 @@ def delete_job_files(job):
 
 
 def _remove_job(job_id, job):
-    """Убрать задачу из списка (под JOBS_LOCK вызывающего) — файлы удаляются после, вне замка."""
-    job["status"] = "removed"  # ответ wait=true покажет, что задачу сняли
+    """Remove a job from the list (under the caller's JOBS_LOCK) — files are deleted afterwards, outside the lock."""
+    job["status"] = "removed"  # a wait=true response will show the job was removed
     JOBS.pop(job_id, None)
 
 
 def summary_lang_for(job, detected=None):
-    """Язык саммари = язык, который распознал Whisper (основной язык записи), любой. Если он неизвестен
-    (досчёт после сбоя) — язык готовой задачи или заданный при запуске; иначе en."""
+    """Summary language = the language Whisper detected (the recording's main language), any. If unknown
+    (finishing after a failure) — the finished job's language or the one set at start; otherwise en."""
     for l in (detected, job.get("language")):
         l = (l or "").strip().lower()
         if l not in ("auto", "multi") and re.fullmatch(r"[a-z]{2,3}(-[a-z]+)?", l):
@@ -252,12 +252,12 @@ def summary_lang_for(job, detected=None):
 
 
 def job_summary(job, md_text, out_dir, stem, where, base=50, span=50, detected=None):
-    """Саммари для задачи с summary=true. Ошибка модели не губит расшифровку: текст — в
-    job["summary_error"], возвращается []. Остановка (JobStopped) пробрасывается."""
+    """Summary for a job with summary=true. A model error does not ruin the transcript: the text goes to
+    job["summary_error"], [] is returned. A stop (JobStopped) is re-raised."""
     lang = summary_lang_for(job, detected or _md_lang(md_text))
-    job["summary_lang"] = lang  # фактический язык саммари (виден в GET /v1/jobs)
+    job["summary_lang"] = lang  # the actual summary language (visible in GET /v1/jobs)
     job["stage"] = f"делаю саммари: {where}"
-    # прогресс задачи: распознавание — первая половина, саммари — вторая (base..base+span)
+    # job progress: transcription is the first half, the summary the second (base..base+span)
     job["progress"] = int(base)
     try:
         text = summarize_md(md_text, lang, should_stop=_stop_check(job),

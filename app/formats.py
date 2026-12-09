@@ -1,8 +1,8 @@
-"""Расширения файлов результата по формату (OUTPUT_FORMATS).
+"""Result file extensions per format (OUTPUT_FORMATS).
 
-Вынесено из старого whisper_server.py, чтобы пакет app (write_summary) не импортировал
-whisper_server.py и не создавал циклов. whisper_server.py импортирует тот же словарь отсюда.
-Зависимостей нет. Менять состав форматов только вместе с render() и разбором formats в сервере.
+Moved out of the old whisper_server.py so the app package (write_summary) does not import
+whisper_server.py and create cycles. whisper_server.py imports the same dict from here.
+No dependencies. Change the set of formats only together with render() and the formats parsing in the server.
 """
 
 OUTPUT_FORMATS = {"md": ".md", "txt": ".txt", "srt": ".srt", "vtt": ".vtt", "json": ".json"}

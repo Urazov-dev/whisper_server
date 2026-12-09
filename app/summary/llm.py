@@ -1,11 +1,11 @@
-"""Клиент локальной текстовой LLM (llama-server, профиль qwen-text).
+"""Client of the local text LLM (llama-server, profile qwen-text).
 
-Настройки LLM_* читаются из окружения при импорте: пакет app нужно импортировать ПОСЛЕ загрузки
-whisper.env в whisper_server.py, иначе настройки из whisper.env молча не применятся.
-Главное: TextLLM (ensure / chat / using / unload_if_idle / free_vram_for_whisper), LLMTruncated, единственный экземпляр llm.
-Зависимости: app.errors (JobStopped), логгер "whisper" (те же обработчики и файл лога).
-Легко сломать: обращаться к LLM_* и llm только через модуль (llm_mod.LLM_URL), иначе подмена
-в тестах и в whisper_server.py не сработает; прогресс ответа зависит от SUMMARY_EXPECTED_TOKENS.
+LLM_* settings are read from the environment at import: the app package must be imported AFTER
+whisper.env is loaded in whisper_server.py, otherwise settings from whisper.env silently do not apply.
+Main: TextLLM (ensure / chat / using / unload_if_idle / free_vram_for_whisper), LLMTruncated, the single instance llm.
+Depends on: app.errors (JobStopped), the "whisper" logger (same handlers and log file).
+Easy to break: access LLM_* and llm only through the module (llm_mod.LLM_URL), otherwise patches
+in tests and in whisper_server.py do not apply; answer progress depends on SUMMARY_EXPECTED_TOKENS.
 """
 import contextlib
 import json
@@ -22,24 +22,24 @@ from app.errors import JobStopped
 log = logging.getLogger("whisper")
 
 # ---------------- SUMMARY: local text LLM (llama-server, profile qwen-text) ----------------
-# Профиль и порядок работы — whisper-summary-profile.md. На порту одновременно один профиль llama-server.
+# Profile and procedure — whisper-summary-profile.md. One llama-server profile on the port at a time.
 LLM_URL = os.getenv("LLM_URL", "http://127.0.0.1:8080").rstrip("/")
 LLM_MODEL = os.getenv("LLM_MODEL", "qwen-text")
-# профили, которые можно остановить ради саммари, если они простаивают
+# profiles that may be stopped for a summary if they are idle
 LLM_SWITCHABLE = [m.strip() for m in os.getenv("LLM_SWITCHABLE", "qwen-vision").split(",") if m.strip()]
 LLM_START_SCRIPT = os.getenv("LLM_START_SCRIPT", r"C:\llama\scripts\start-text-qwen4.ps1")
 LLM_STOP_SCRIPT = os.getenv("LLM_STOP_SCRIPT", r"C:\llama\scripts\stop-llama.ps1")
-LLM_TIMEOUT = float(os.getenv("LLM_TIMEOUT", "600"))      # первый запрос после сна + длинный текст
-LLM_MAX_TOKENS = int(os.getenv("LLM_MAX_TOKENS", "4096"))  # длина ответа (саммари одной части)
-# пачка с саммари (вариант А): Whisper выгружен, модель целиком на GPU — быстрее ~×1,4, но 20,5 ГБ:
-# рядом с Whisper не помещается. Аргументы для LLM_START_SCRIPT; пусто — не перезапускать модель.
+LLM_TIMEOUT = float(os.getenv("LLM_TIMEOUT", "600"))      # first request after sleep + long text
+LLM_MAX_TOKENS = int(os.getenv("LLM_MAX_TOKENS", "4096"))  # answer length (summary of one part)
+# batch with summaries (variant A): Whisper unloaded, model fully on GPU — ~×1.4 faster, but 20.5 GB:
+# does not fit next to Whisper. Arguments for LLM_START_SCRIPT; empty — do not restart the model.
 LLM_BATCH_ARGS = os.getenv("LLM_BATCH_ARGS", "-CpuMoeLayers 0").split()
-LLM_SILENT_SECONDS = 30  # сервер молчит дольше — процесса нет (загрузка модели ~10–12 с)
-SUMMARY_EXPECTED_TOKENS = 2000  # типичная длина ответа — для полосы прогресса саммари
+LLM_SILENT_SECONDS = 30  # the server is silent longer — there is no process (model load ~10–12 s)
+SUMMARY_EXPECTED_TOKENS = 2000  # typical answer length — for the summary progress bar
 
 
 class LLMTruncated(RuntimeError):
-    """Ответ модели оборван (лимит длины или контекста); text — то, что успело прийти."""
+    """The model's answer was cut off (length or context limit); text is what arrived."""
 
     def __init__(self, text):
         super().__init__("ответ модели оборван по лимиту длины")
@@ -47,20 +47,20 @@ class LLMTruncated(RuntimeError):
 
 
 class TextLLM:
-    """Клиент llama-server: поднять профиль qwen-text, спросить (потоком, с проверкой остановки),
-    выгрузить — только если модель сейчас никто не использует (ни мы, ни другие клиенты)."""
+    """llama-server client: start the qwen-text profile, ask (streaming, with stop checks),
+    unload — only if nobody uses the model right now (neither we nor other clients)."""
 
     def __init__(self):
-        self._lock = threading.RLock()  # запуск/остановка профиля
-        self.active = 0                 # наши запросы прямо сейчас
-        self.full_gpu = False           # мы запустили модель с LLM_BATCH_ARGS (места для Whisper нет)
+        self._lock = threading.RLock()  # starting/stopping the profile
+        self.active = 0                 # our requests right now
+        self.full_gpu = False           # we started the model with LLM_BATCH_ARGS (no room for Whisper)
 
     def _get(self, path, timeout=5):
         with urllib.request.urlopen(urllib.request.Request(LLM_URL + path), timeout=timeout) as r:
             return json.loads(r.read().decode("utf-8"))
 
     def models(self):
-        """id моделей на порту или None, если сервер не отвечает."""
+        """Model ids on the port, or None if the server does not answer."""
         try:
             data = self._get("/v1/models")
         except Exception:
@@ -77,14 +77,14 @@ class TextLLM:
         return None
 
     def busy(self):
-        """Кто-то (в т.ч. другой клиент) сейчас обрабатывает запрос."""
+        """Someone (maybe another client) is processing a request right now."""
         try:
             return any(s.get("is_processing") for s in self._get("/slots"))
         except Exception:
-            return True  # занятость неизвестна — считаем занятым: чужой профиль не трогаем
+            return True  # busy state unknown — treat as busy: never touch someone else's profile
 
     def _script(self, path, args=()):
-        # вывод — во временный файл, не pipe: llama-server наследует хэндлы, и pipe не закроется
+        # output to a temp file, not a pipe: llama-server inherits handles and the pipe would never close
         with tempfile.TemporaryFile() as out:
             code = subprocess.run(["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", path,
                                    *args],
@@ -92,7 +92,7 @@ class TextLLM:
                                   timeout=900).returncode
             out.seek(0)
             raw = out.read()[-2000:]
-        try:  # вывод PowerShell в файл — в кодировке консоли (OEM), не UTF-8
+        try:  # PowerShell output to a file is in the console code page (OEM), not UTF-8
             text = raw.decode("oem")
         except (LookupError, UnicodeDecodeError):
             text = raw.decode("utf-8", "replace")
@@ -100,40 +100,40 @@ class TextLLM:
         return code, text
 
     def ensure(self, full_gpu=False):
-        """Профиль qwen-text готов к запросу; иначе RuntimeError с понятной причиной.
-        full_gpu — для саммари пачки: перезапустить модель целиком на GPU, если она простаивает."""
+        """The qwen-text profile is ready for a request; otherwise RuntimeError with a clear reason.
+        full_gpu — for a batch summary: restart the model fully on the GPU if it is idle."""
         with self._lock:
             ids = self.models()
             if ids and LLM_MODEL in ids:
                 if not full_gpu or self.full_gpu or not LLM_BATCH_ARGS or self.active or self.busy():
-                    return  # уже как надо, режим не задан или модель сейчас кому-то отвечает
+                    return  # already as needed, no mode set, or the model is answering someone right now
                 log.info("LLM: restarting %s with all layers on GPU", LLM_MODEL)
                 self._script(LLM_STOP_SCRIPT)
             elif ids:
                 other = [i for i in ids if i not in LLM_SWITCHABLE]
-                if other:  # например qwen-coder для Claude Code — не трогаем
+                if other:  # e.g. qwen-coder for Claude Code — leave it alone
                     raise RuntimeError(f"порт LLM занят профилем {', '.join(ids)} — саммари не сделано")
                 if self.busy():
                     raise RuntimeError(f"профиль {', '.join(ids)} сейчас занят работой — саммари не сделано")
-                if self.models() != ids:  # за время проверки профиль сменился — не останавливаем вслепую
+                if self.models() != ids:  # the profile changed while we checked — do not stop blindly
                     raise RuntimeError("профиль LLM сменился во время проверки — саммари не сделано")
                 log.info("LLM: switching %s -> %s", ids, LLM_MODEL)
                 self._script(LLM_STOP_SCRIPT)
             args = LLM_BATCH_ARGS if full_gpu else []
             log.info("LLM: starting %s%s", LLM_START_SCRIPT, "".join(" " + a for a in args))
-            # флаг — до запуска: Whisper, ждущий замок в free_vram_for_whisper, увидит его сразу после
+            # the flag goes up before the start: Whisper waiting for the lock in free_vram_for_whisper sees it right after
             self.full_gpu = bool(args)
             code, text = self._script(LLM_START_SCRIPT, args)
             ids = self.models()
             if code != 0 or not ids or LLM_MODEL not in ids:
-                # скрипт мог поднять сервер, хоть и вернул ошибку: флаг остаётся, пока модель не ответила «нет»
+                # the script may have started the server even though it returned an error: the flag stays until the model says "no"
                 self.full_gpu = bool(args) and (ids is None or LLM_MODEL in ids)
                 raise RuntimeError(f"не удалось запустить {LLM_MODEL} (код {code}): {text.strip()[-300:]}")
             log.info("LLM: %s ready", LLM_MODEL)
 
     @contextlib.contextmanager
     def using(self):
-        """Модель занята нами (unload_if_idle её не тронет)."""
+        """The model is in use by us (unload_if_idle will not touch it)."""
         with self._lock:
             self.active += 1
         try:
@@ -143,8 +143,8 @@ class TextLLM:
                 self.active -= 1
 
     def chat(self, messages, should_stop=None, progress=None):
-        """Ответ модели целиком (оборван по лимиту — LLMTruncated). Поток читается по кусочкам: остановка задачи обрывает соединение,
-        и llama-server прекращает генерацию."""
+        """The model's whole answer (cut off by the limit — LLMTruncated). The stream is read in pieces: stopping the job closes the connection,
+        and llama-server stops generating."""
         body = json.dumps({"model": LLM_MODEL, "temperature": 0.3, "max_tokens": LLM_MAX_TOKENS,
                            "stream": True, "messages": messages}).encode("utf-8")
         req = urllib.request.Request(LLM_URL + "/v1/chat/completions", data=body,
@@ -169,7 +169,7 @@ class TextLLM:
                         obj = json.loads(data)
                     except ValueError:
                         continue
-                    if isinstance(obj, dict) and obj.get("error"):  # ошибка сервера посреди потока
+                    if isinstance(obj, dict) and obj.get("error"):  # server error in the middle of the stream
                         err = obj["error"]
                         raise RuntimeError("LLM: " + str(err.get("message") if isinstance(err, dict) else err))
                     try:
@@ -178,7 +178,7 @@ class TextLLM:
                         continue
                     finish = ch.get("finish_reason") or finish
                     parts.append((ch.get("delta") or {}).get("content") or "")
-                    if progress and len(parts) % 20 == 0:  # кусок потока ~ токен; длина ответа заранее неизвестна
+                    if progress and len(parts) % 20 == 0:  # a stream chunk ~ a token; the answer length is unknown in advance
                         progress(min(0.95, len(parts) / SUMMARY_EXPECTED_TOKENS))
         finally:
             with self._lock:
@@ -189,22 +189,22 @@ class TextLLM:
         return text
 
     def unload_if_idle(self):
-        """Выгрузить qwen-text (stop-llama.ps1), если он запущен и его никто не использует.
-        Чужие профили (vision, coder) не трогаем. True — выгрузили."""
+        """Unload qwen-text (stop-llama.ps1) if it is running and nobody uses it.
+        Other profiles (vision, coder) are left alone. True — unloaded."""
         with self._lock:
             if self.active:
                 return False
             ids = self.models()
             if not ids or LLM_MODEL not in ids:
                 return False
-            for _ in range(10):  # оборванный нами запрос сервер снимает не мгновенно
+            for _ in range(10):  # the server does not drop a request we aborted instantly
                 if not self.busy():
                     break
                 time.sleep(0.5)
             else:
                 log.info("LLM: %s is busy with another client, not unloading", LLM_MODEL)
                 return False
-            ids = self.models()  # stop-llama.ps1 гасит любой профиль: убедиться, что это всё ещё наш
+            ids = self.models()  # stop-llama.ps1 stops any profile: make sure it is still ours
             if not ids or LLM_MODEL not in ids:
                 return False
             code, _ = self._script(LLM_STOP_SCRIPT)
@@ -214,20 +214,20 @@ class TextLLM:
             return code == 0
 
     def free_vram_for_whisper(self, should_stop=None):
-        """Перед загрузкой Whisper: модель целиком на GPU (саммари пачки) не оставит ему места —
-        выгрузить её; занята — ждать, пока освободится (до LLM_TIMEOUT). В обычном режиме обе
-        модели помещаются, и здесь ничего не делается."""
+        """Before loading Whisper: the model fully on the GPU (batch summary) leaves it no room —
+        unload it; if busy — wait until it is free (up to LLM_TIMEOUT). In the normal mode both
+        models fit and nothing is done here."""
         deadline, silent_since = time.time() + LLM_TIMEOUT, None
         while True:
-            with self._lock:  # ensure() держит замок, пока запускает модель: флаг здесь уже верный
+            with self._lock:  # ensure() holds the lock while it starts the model: the flag is already correct here
                 if not self.full_gpu or self.unload_if_idle():
                     return
                 ids = self.models()
                 if ids is not None and LLM_MODEL not in ids:
-                    self.full_gpu = False  # модель остановили снаружи (или на порту другой профиль)
+                    self.full_gpu = False  # the model was stopped from outside (or another profile is on the port)
                     return
             silent_since = (silent_since or time.time()) if ids is None else None
-            if silent_since and time.time() - silent_since >= LLM_SILENT_SECONDS:  # не грузится — процесса нет
+            if silent_since and time.time() - silent_since >= LLM_SILENT_SECONDS:  # not loading — there is no process
                 self.full_gpu = False
                 log.warning("LLM: %s does not answer, assuming it is stopped", LLM_MODEL)
                 return

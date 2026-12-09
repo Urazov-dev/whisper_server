@@ -1,9 +1,9 @@
-"""Саммари через локальную текстовую модель (llama-server, профиль qwen-text) и его интеграция.
+"""Summary through the local text model (llama-server, profile qwen-text) and its integration.
 
-Офлайн и быстро: llama-server подменён HTTP-сервером на 127.0.0.1 (случайный порт, без системных
-прокси), PowerShell-скрипты старта и остановки — заглушкой TextLLM._script, Whisper, yt-dlp и сеть —
-заглушками. Порты 8080 / 9000 / 9100 не трогаются, модель не грузится, GPU не используется.
-httpx не установлен: эндпоинты проверяются через ASGI напрямую (хелпер asgi_call)."""
+Offline and fast: llama-server is replaced by an HTTP server on 127.0.0.1 (random port, no system
+proxy), the PowerShell start and stop scripts by the TextLLM._script stub, Whisper, yt-dlp and network
+by stubs. Ports 8080 / 9000 / 9100 are not touched, no model is loaded, the GPU is not used.
+httpx is not installed: endpoints are checked through ASGI directly (the asgi_call helper)."""
 import asyncio
 import importlib
 import itertools
@@ -55,25 +55,25 @@ def _segs():
             SimpleNamespace(start=2.0, end=4.0, text="hello world")]
 
 
-# ============================================================ фейковый llama-server
+# ============================================================ fake llama-server
 
 class FakeLLM:
-    """Поведение llama-server: какие профили подняты, занятость, ответ потоком, ошибки."""
+    """llama-server behaviour: which profiles are up, busy state, streamed answer, errors."""
 
     def __init__(self):
-        self.models = ["qwen-text"]    # None: сервер не отвечает (503)
-        self.n_ctx = 8192              # None: в ответе /v1/models нет n_ctx
+        self.models = ["qwen-text"]    # None: the server does not answer (503)
+        self.n_ctx = 8192              # None: the /v1/models response has no n_ctx
         self.busy = False
-        self.busy_seq = []             # ответы /slots по очереди, потом self.busy
+        self.busy_seq = []             # /slots answers in turn, then self.busy
         self.slots_code = 200
         self.reply = ["Тезисы", " готовы"]
         self.chat_code = 200
-        self.before_stream = None      # вызывается в потоке сервера до ответа
-        self.after_reply = []          # строки после последнего куска, до [DONE]
-        self.after_done = []           # строки после [DONE] — клиент их не должен читать
-        self.requests = []             # (путь, тело) каждого POST
+        self.before_stream = None      # called in the server thread before the answer
+        self.after_reply = []          # lines after the last chunk, before [DONE]
+        self.after_done = []           # lines after [DONE] — the client must not read them
+        self.requests = []             # (path, body) of every POST
         self.start_code, self.start_text = 0, ""
-        self.start_loads = True        # старт-скрипт поднимает qwen-text
+        self.start_loads = True        # the start script brings up qwen-text
         self.stop_code = 0
 
     def next_busy(self):
@@ -81,7 +81,7 @@ class FakeLLM:
 
 
 class _Handler(BaseHTTPRequestHandler):
-    protocol_version = "HTTP/1.0"  # тело кончается закрытием соединения — без Content-Length
+    protocol_version = "HTTP/1.0"  # the body ends by closing the connection — no Content-Length
 
     def log_message(self, *a):
         pass
@@ -98,7 +98,7 @@ class _Handler(BaseHTTPRequestHandler):
         try:
             self.wfile.write(s.encode("utf-8") + b"\n")
             self.wfile.flush()
-        except OSError:  # клиент оборвал поток (остановка задачи): BrokenPipe / 10053 / 10054
+        except OSError:  # the client aborted the stream (job stop): BrokenPipe / 10053 / 10054
             pass
 
     def do_GET(self):
@@ -119,7 +119,7 @@ class _Handler(BaseHTTPRequestHandler):
         n = int(self.headers.get("Content-Length") or 0)
         body = json.loads(self.rfile.read(n).decode("utf-8"))
         st.requests.append((self.path, body))
-        if st.models is None:  # профиль выгружен: порт не отвечает
+        if st.models is None:  # profile unloaded: the port does not answer
             return self._json(503, {"error": "unavailable"})
         if st.chat_code != 200:
             return self._json(st.chat_code, {"error": "boom"})
@@ -141,14 +141,14 @@ class _Handler(BaseHTTPRequestHandler):
 
 @pytest.fixture
 def llm_srv(ws, monkeypatch):
-    """Фейковый llama-server на случайном порту; _script (PowerShell) подменён и пишет вызовы в scripts."""
+    """Fake llama-server on a random port; _script (PowerShell) is replaced and records calls in scripts."""
     st = FakeLLM()
     srv = ThreadingHTTPServer(("127.0.0.1", 0), _Handler)
     srv.fake = st
     srv.daemon_threads = True
     threading.Thread(target=srv.serve_forever, daemon=True).start()
     monkeypatch.setattr(llm_mod, "LLM_URL", f"http://127.0.0.1:{srv.server_address[1]}")
-    # локальный адрес — мимо системного/реестрового прокси
+    # a local address — bypasses the system/registry proxy
     monkeypatch.setattr(urllib.request, "_opener",
                         urllib.request.build_opener(urllib.request.ProxyHandler({})))
     scripts = []
@@ -179,8 +179,8 @@ def llm_srv(ws, monkeypatch):
 
 
 def stop_when_chatting(llm):
-    """Остановка задачи прямо во время саммари: хук потока llama-server ждёт, пока тест передаст задачу.
-    Возвращает bind(job)."""
+    """Stopping a job right during the summary: the llama-server stream hook waits until the test hands over the job.
+    Returns bind(job)."""
     ref, ready = {}, threading.Event()
 
     def hook():
@@ -203,10 +203,10 @@ def closed_port():
     return port
 
 
-# ============================================================ хелперы задач и эндпоинтов
+# ============================================================ job and endpoint helpers
 
 class FakeManager:
-    """Заглушка ModelManager: только счётчик выгрузок Whisper."""
+    """ModelManager stub: only a counter of Whisper unloads."""
 
     def __init__(self):
         self.unloads = 0
@@ -220,7 +220,7 @@ class FakeManager:
 
 
 def make_job(ws, out_dir=None, formats=("md",), lang="en", **kw):
-    """Задача для job_summary / run_* (словарь как у enqueue_*)."""
+    """A job for job_summary / run_* (a dict as from enqueue_*)."""
     job = {"id": uuid.uuid4().hex[:8], "status": "running", "formats": list(formats), "summary": True,
            "summary_lang": lang, "summary_outputs": [], "stage": "", "output_dir": str(out_dir or ""),
            "path": "C:\\media\\lec.mp3", "kind": None}
@@ -229,7 +229,7 @@ def make_job(ws, out_dir=None, formats=("md",), lang="en", **kw):
 
 
 def put_job(ws, **kw):
-    """Готовая запись в JOBS (состояние, которое задача получила бы сама)."""
+    """A ready entry in JOBS (the state the job would reach by itself)."""
     base = {"id": uuid.uuid4().hex[:8], "path": "C:\\media\\lec.mp3", "status": "done", "progress": 100,
             "model": "large-v3", "language": "ru", "task": "transcribe", "prompt": None, "prompt_source": None,
             "hotwords": None, "hotwords_source": None, "vad_filter": True, "formats": ["md"],
@@ -244,7 +244,7 @@ def put_job(ws, **kw):
 
 
 def asgi_call(ws, method, path, json_body=None, multipart=None):
-    """Один запрос к приложению без сервера. Возвращает status, body (bytes), json (или None)."""
+    """One request to the app without a server. Returns status, body (bytes), json (or None)."""
     if json_body is not None:
         body, ctype = json.dumps(json_body).encode("utf-8"), "application/json"
     elif multipart is not None:
@@ -264,7 +264,7 @@ def asgi_call(ws, method, path, json_body=None, multipart=None):
     async def receive():
         if pending:
             return pending.pop(0)
-        await asyncio.Event().wait()  # клиент не отключается (иначе FileResponse обрывает отдачу файла)
+        await asyncio.Event().wait()  # the client does not disconnect (otherwise FileResponse aborts sending the file)
 
     resp = {"status": None, "body": b""}
 
@@ -283,7 +283,7 @@ def asgi_call(ws, method, path, json_body=None, multipart=None):
 
 
 def multipart(fields=None, files=()):
-    """files: (имя поля, имя файла, байты). Возвращает (тело, content-type)."""
+    """files: (field name, file name, bytes). Returns (body, content-type)."""
     b = "----whisperSummaryBoundary"
     parts = []
     for k, v in (fields or {}).items():
@@ -297,19 +297,19 @@ def multipart(fields=None, files=()):
 
 @pytest.fixture
 def real_runners(ws, monkeypatch):
-    """conftest подменяет run_*_job заглушкой; здесь возвращаем настоящие (Whisper/сеть — заглушки ниже)."""
+    """conftest replaces run_*_job with a stub; here the real ones are restored (Whisper/network are stubs below)."""
     monkeypatch.setattr(runners, "run_local_job", ORIG_RUN_LOCAL)
     monkeypatch.setattr(runners, "run_url_job", ORIG_RUN_URL)
     monkeypatch.setattr(importlib.import_module("app.jobs.md_summary"), "run_md_job", ORIG_RUN_MD)
 
     def no_network(*a, **kw):
         raise RuntimeError("сеть в тестах отключена")
-    monkeypatch.setattr(runners, "list_url_items", no_network)  # страховка от задач, оставшихся в общей очереди
+    monkeypatch.setattr(runners, "list_url_items", no_network)  # a safety net against jobs left in the shared queue
     monkeypatch.setattr(runners, "item_audio", no_network)
 
 
 def fake_transcribe(gates=None, calls=None):
-    """Заглушка transcribe_audio. gates: {подстрока метки задачи: Event} — ждать перед распознаванием."""
+    """transcribe_audio stub. gates: {job label substring: Event} — wait before transcribing."""
     def fake(audio, model_name, language=None, task="transcribe", prompt=None, vad_filter=True,
              progress=None, label="", hotwords=None, batched=False, should_stop=None, **kw):
         if calls is not None:
@@ -328,7 +328,7 @@ def fake_transcribe(gates=None, calls=None):
 
 @pytest.fixture
 def local_env(ws, real_runners, llm_srv, monkeypatch, tmp_path):
-    """Настоящий воркер очереди + локальные задачи; Whisper, аудио и выгрузки — заглушки."""
+    """The real queue worker + local jobs; Whisper, audio and unloads are stubs."""
     monkeypatch.setattr(config, "STATE_FILE", str(tmp_path / "state.json"))
     monkeypatch.setattr(config, "INBOX_DIR", str(tmp_path / "inbox"))
     monkeypatch.setattr(audio_mod, "load_audio", lambda p: AUDIO)
@@ -349,7 +349,7 @@ def enqueue_local(ws, env, name, summary=True, lang="en", formats=("md",)):
 
 @pytest.fixture
 def url_env(ws, real_runners, llm_srv, monkeypatch, tmp_path):
-    """Ссылки: список элементов и скачивание — заглушки; Whisper, выгрузки — заглушки."""
+    """Links: item list and download are stubs; Whisper and unloads are stubs."""
     monkeypatch.setattr(config, "STATE_FILE", str(tmp_path / "state.json"))
     monkeypatch.setattr(config, "INBOX_DIR", str(tmp_path / "inbox"))
     mgr = FakeManager()
@@ -382,7 +382,7 @@ def test_ensure_model_loaded_sends_nothing(ws, llm_srv):
 def test_ensure_server_down_starts_profile(ws, llm_srv):
     llm_srv.models = None
     llm_mod.llm.ensure()
-    assert llm_srv.scripts == [llm_srv.START]  # останавливать нечего
+    assert llm_srv.scripts == [llm_srv.START]  # nothing to stop
     assert llm_srv.models == ["qwen-text"]
 
 
@@ -400,12 +400,12 @@ def test_ensure_start_failure_reports_code_and_tail(ws, llm_srv):
         llm_mod.llm.ensure()
     assert "код 3" in str(e.value)
     assert "CUDA out of memory" in str(e.value)
-    assert len(str(e.value)) < 500  # в ошибку — только хвост вывода
+    assert len(str(e.value)) < 500  # only the tail of the output goes into the error
 
 
 def test_ensure_start_ok_but_model_missing_raises(ws, llm_srv):
     llm_srv.models = None
-    llm_srv.start_loads = False  # скрипт вернул 0, но qwen-text на порту не появился
+    llm_srv.start_loads = False  # the script returned 0, but qwen-text did not appear on the port
     with pytest.raises(RuntimeError, match="не удалось запустить qwen-text"):
         llm_mod.llm.ensure()
 
@@ -421,7 +421,7 @@ def test_ensure_mixed_with_foreign_profile_is_refused(ws, llm_srv):
     llm_srv.models = ["qwen-vision", "qwen-coder"]
     with pytest.raises(RuntimeError):
         llm_mod.llm.ensure()
-    assert llm_srv.scripts == []  # vision не остановлен: рядом чужой профиль
+    assert llm_srv.scripts == []  # vision is not stopped: another profile is next to it
 
 
 def test_ensure_idle_switchable_profile_is_stopped_then_started(ws, llm_srv):
@@ -445,7 +445,7 @@ def test_ensure_custom_switchable_list(ws, llm_srv, monkeypatch):
     llm_srv.models = ["qwen-x"]
     llm_mod.llm.ensure()
     assert llm_srv.scripts == [llm_srv.STOP, llm_srv.START]
-    llm_srv.models = ["qwen-vision"]  # уже не в списке — не трогаем
+    llm_srv.models = ["qwen-vision"]  # no longer in the list — left alone
     llm_srv.scripts.clear()
     with pytest.raises(RuntimeError):
         llm_mod.llm.ensure()
@@ -480,7 +480,7 @@ def test_chat_request_body_fields(ws, llm_srv):
     assert path == "/v1/chat/completions"
     assert body["model"] == llm_mod.LLM_MODEL and body["stream"] is True
     assert body["max_tokens"] == llm_mod.LLM_MAX_TOKENS
-    assert body["messages"] == msgs  # кириллица и спецсимволы целиком
+    assert body["messages"] == msgs  # Cyrillic and special characters in full
 
 
 def test_chat_stop_before_request_sends_nothing(ws, llm_srv):
@@ -494,7 +494,7 @@ def test_chat_stop_mid_stream_raises_and_releases(ws, llm_srv):
     llm_srv.reply = ["a", "b", "c", "d"]
     calls = itertools.count()
     with pytest.raises(ws.JobStopped):
-        # 1-й вызов — до запроса (нет), далее по строке; останавливаем на второй строке
+        # 1st call — before the request (no), then per line; stop on the second line
         llm_mod.llm.chat([{"role": "user", "content": "x"}], should_stop=lambda: next(calls) >= 2)
     assert llm_mod.llm.active == 0
 
@@ -520,12 +520,12 @@ def test_chat_counts_active_while_streaming(ws, llm_srv):
 
     def during():
         seen["active"] = llm_mod.llm.active
-        seen["unload"] = llm_mod.llm.unload_if_idle()  # из того же потока сервера: клиент ждёт ответа
+        seen["unload"] = llm_mod.llm.unload_if_idle()  # from the same server thread: the client waits for the answer
 
     llm_srv.before_stream = during
     llm_mod.llm.chat([{"role": "user", "content": "x"}])
     assert seen == {"active": 1, "unload": False}
-    assert llm_srv.scripts == []  # выгрузка не тронула модель, которую кто-то использует
+    assert llm_srv.scripts == []  # the unload did not touch a model someone is using
 
 
 def test_chat_concurrent_calls_all_answer_and_counter_returns_to_zero(ws, llm_srv):
@@ -534,7 +534,7 @@ def test_chat_concurrent_calls_all_answer_and_counter_returns_to_zero(ws, llm_sr
     def worker(i):
         try:
             results.append(llm_mod.llm.chat([{"role": "user", "content": f"запрос {i}"}]))
-        except Exception as e:  # pragma: no cover - попадёт в assert ниже
+        except Exception as e:  # pragma: no cover - ends up in the assert below
             errors.append(e)
 
     threads = [threading.Thread(target=worker, args=(i,)) for i in range(6)]
@@ -585,7 +585,7 @@ def test_unload_refused_while_our_request_active(ws, llm_srv):
 def test_unload_waits_while_other_client_busy_then_unloads(ws, llm_srv, monkeypatch):
     sleeps = []
     monkeypatch.setattr(time, "sleep", lambda s: sleeps.append(s))
-    llm_srv.busy_seq = [True, True]  # два раза занят, потом свободен
+    llm_srv.busy_seq = [True, True]  # busy twice, then free
     assert llm_mod.llm.unload_if_idle() is True
     assert len(sleeps) == 2
     assert llm_srv.scripts == [llm_srv.STOP]
@@ -596,7 +596,7 @@ def test_unload_gives_up_when_busy_all_the_time(ws, llm_srv, monkeypatch):
     monkeypatch.setattr(time, "sleep", lambda s: sleeps.append(s))
     llm_srv.busy = True
     assert llm_mod.llm.unload_if_idle() is False
-    assert len(sleeps) == 10  # не дольше пяти секунд ожидания
+    assert len(sleeps) == 10  # no more than five seconds of waiting
     assert llm_srv.scripts == []
 
 
@@ -618,7 +618,7 @@ def test_unload_async_swallows_exceptions(ws, monkeypatch):
     assert done.wait(5), "фоновая выгрузка не запустилась"
 
 
-# ============================================================ 4. разбиение и summarize_md
+# ============================================================ 4. splitting and summarize_md
 
 def test_chunk_short_text_is_one_part(ws):
     assert summ._chunk_text("короткий текст", 100) == ["короткий текст"]
@@ -629,10 +629,10 @@ def test_chunk_empty_text_gives_no_parts(ws):
 
 
 def test_chunk_packs_paragraphs_under_limit_without_losing_any(ws):
-    paras = [f"абзац {i} " + "я" * 21 for i in range(6)]  # по 30 символов
+    paras = [f"абзац {i} " + "я" * 21 for i in range(6)]  # 30 characters each
     chunks = summ._chunk_text("\n\n".join(paras), 100)
     assert all(len(c) <= 100 for c in chunks)
-    assert len(chunks) == 2                        # по три абзаца в части: 30+2+30+2+30 = 94
+    assert len(chunks) == 2                        # three paragraphs per part: 30+2+30+2+30 = 94
     assert [p for c in chunks for p in c.split("\n\n")] == paras
 
 
@@ -688,12 +688,12 @@ def test_summarize_ru_prompt_and_other_lang_gets_english_prompt_with_language(ws
 
 def test_summarize_multi_part_map_then_merge(ws, llm_srv, monkeypatch):
     monkeypatch.setattr(summ, "SUMMARY_CHUNK_CHARS", 200)
-    llm_srv.n_ctx = None  # лимит — SUMMARY_CHUNK_CHARS как есть
-    md = "\n\n".join(f"абзац {i:02d} " + "ж" * 81 for i in range(5))  # 90 символов каждый
+    llm_srv.n_ctx = None  # the limit is SUMMARY_CHUNK_CHARS as is
+    md = "\n\n".join(f"абзац {i:02d} " + "ж" * 81 for i in range(5))  # 90 characters each
     out = ws.summarize_md(md, "en")
-    assert out.count("Тезисы готовы") == 4         # общие разделы + три части, ничего не потеряно
+    assert out.count("Тезисы готовы") == 4         # shared sections + three parts, nothing lost
     reqs = [b["messages"][1]["content"] for _, b in llm_srv.requests]
-    assert len(reqs) == 4                          # 3 части по 2+2+1 абзацу и склейка
+    assert len(reqs) == 4                          # 3 parts of 2+2+1 paragraphs and a merge
     assert "This is part 1 of 3" in reqs[0] and "This is part 3 of 3" in reqs[2]
     merge = reqs[3]
     assert merge.startswith(summ.SUMMARY_PROMPTS["en"]["merge"])
@@ -706,7 +706,7 @@ def test_summarize_limit_from_n_ctx(ws, llm_srv, monkeypatch):
     monkeypatch.setattr(summ, "_chunk_text", lambda text, limit: (seen.append(limit), real(text, limit))[1])
     llm_srv.n_ctx = 8192
     ws.summarize_md("коротко")
-    assert seen == [int((8192 - llm_mod.LLM_MAX_TOKENS - 1500) * 2.5)]  # (8192 - 4096 - 1500) * 2.5 = 6490 при дефолтных настройках
+    assert seen == [int((8192 - llm_mod.LLM_MAX_TOKENS - 1500) * 2.5)]  # (8192 - 4096 - 1500) * 2.5 = 6490 with the default settings
 
 
 def test_summarize_small_n_ctx_has_floor_of_4000(ws, llm_srv, monkeypatch):
@@ -746,7 +746,7 @@ def test_summarize_ensure_failure_sends_no_chat(ws, llm_srv):
 
 def test_summarize_long_transcript_maps_every_part(ws, llm_srv):
     paras = [f"[00:{i // 60:02d}:{i % 60:02d}] маркер M{i:04d} " + "т" * 80 for i in range(2600)]
-    md = "\n\n".join(paras)  # ~260k символов: несколько частей по 60k
+    md = "\n\n".join(paras)  # ~260k characters: several parts of 60k
     ws.summarize_md(md, "ru")
     part_reqs = [b["messages"][1]["content"] for _, b in llm_srv.requests[:-1]]
     merge_req = llm_srv.requests[-1][1]["messages"][1]["content"]
@@ -818,7 +818,7 @@ def test_write_windows_source_path_kept_in_json(ws, tmp_path):
 
 
 def test_write_one_megabyte_summary(ws, tmp_path):
-    text = "тезис " * 170_000  # ~1 МБ
+    text = "тезис " * 170_000  # ~1 MB
     paths = ws.write_summary(text, tmp_path, "big", ["md"], "en", "big.mp3")
     assert Path(paths[0]).stat().st_size > 1_000_000
 
@@ -874,7 +874,7 @@ def test_job_summary_stop_in_stream_propagates(ws, llm_srv, tmp_path):
     assert "summary_error" not in job
 
 
-# ============================================================ 7. задачи с файла (воркер и run_local_job)
+# ============================================================ 7. file jobs (worker and run_local_job)
 
 def test_local_summary_success_writes_transcript_and_summary(ws, local_env):
     job, ev = enqueue_local(ws, local_env, "lec.mp3", lang="en")
@@ -887,7 +887,7 @@ def test_local_summary_success_writes_transcript_and_summary(ws, local_env):
     assert job["summary_outputs"] == [str(summ)]
     assert str(out / "lec.md") in job["outputs"] and str(summ) in job["outputs"]
     assert "summary_error" not in job
-    assert local_env.unloads == [1]  # последняя задача с саммари — выгрузка модели
+    assert local_env.unloads == [1]  # the last job with a summary — the model is unloaded
 
 
 def test_local_summary_llm_error_keeps_transcript(ws, local_env):
@@ -930,7 +930,7 @@ def test_local_job_without_summary_never_calls_llm(ws, local_env):
     assert ev.wait(10)
     assert job["status"] == "done"
     assert local_env.llm.requests == [] and local_env.llm.scripts == []
-    assert local_env.unloads == []  # без саммари выгружать нечего
+    assert local_env.unloads == []  # without a summary there is nothing to unload
 
 
 def test_local_stop_during_summary_stops_unloads_both_models(ws, local_env):
@@ -939,14 +939,14 @@ def test_local_stop_during_summary_stops_unloads_both_models(ws, local_env):
     bind(job)
     assert ev.wait(10)
     assert job["status"] == "stopped"
-    assert local_env.mgr.unloads == 1       # Whisper выгружен
-    assert local_env.unloads == [1]         # и текстовая модель тоже
+    assert local_env.mgr.unloads == 1       # Whisper unloaded
+    assert local_env.unloads == [1]         # and the text model too
     assert llm_mod.llm.active == 0
     assert "summary_error" not in job
 
 
 def _idle_worker(ws):
-    # общий воркер может ещё доделывать задачу прошлого теста — её выгрузка сюда не относится
+    # the shared worker may still be finishing the previous test's job — its unload does not belong here
     for _ in range(200):
         if not any(j["status"] in ("running", "queued") for j in ws.JOBS.values()):
             break
@@ -954,8 +954,8 @@ def _idle_worker(ws):
 
 
 def test_local_batch_summaries_after_all_transcripts(ws, local_env, wait_for):
-    """Пачка (вариант А): саммари первой задачи ждёт, пока распознается вторая; перед саммари
-    Whisper выгружен, текстовая модель перезапущена целиком на GPU; выгрузка LLM — после последней."""
+    """Batch (variant A): the first job's summary waits until the second is transcribed; before the summary
+    Whisper is unloaded, the text model is restarted fully on the GPU; the LLM unload comes after the last one."""
     _idle_worker(ws)
     local_env.unloads.clear()
     ev1, ev2 = threading.Event(), threading.Event()
@@ -965,15 +965,15 @@ def test_local_batch_summaries_after_all_transcripts(ws, local_env, wait_for):
     ev1.set()
     wait_for(lambda: j1.get("summary_deferred") and j1["status"] == "queued", msg="first deferred")
     assert j1["progress"] == 50 and j1["outputs"] and j1["transcript_done"]
-    assert not e1.is_set() and local_env.llm.requests == []    # саммари ещё не начиналось
-    assert local_env.mgr.unloads == 0                          # Whisper нужен второй задаче
+    assert not e1.is_set() and local_env.llm.requests == []    # the summary has not started yet
+    assert local_env.mgr.unloads == 0                          # the second job needs Whisper
     ev2.set()
     assert e1.wait(10) and j1["status"] == "done", j1.get("error")
-    assert local_env.unloads == []                              # вторая ещё ждёт саммари
+    assert local_env.unloads == []                              # the second still waits for its summary
     assert e2.wait(10) and j2["status"] == "done", j2.get("error")
     assert local_env.unloads == [1]
-    assert local_env.mgr.unloads >= 1                           # Whisper выгружен перед саммари
-    assert local_env.llm.start_args == [llm_mod.LLM_BATCH_ARGS]  # перезапуск целиком на GPU — один раз
+    assert local_env.mgr.unloads >= 1                           # Whisper unloaded before the summary
+    assert local_env.llm.start_args == [llm_mod.LLM_BATCH_ARGS]  # restart fully on the GPU — once
     assert "summary_deferred" not in j1 and "summary_deferred" not in j2
     assert any(Path(x).name.startswith("summary_") for x in j1["outputs"])
 
@@ -1002,7 +1002,7 @@ def test_local_deferred_job_stopped_in_queue_reruns_summary_only(ws, local_env, 
     worker_mod.rerun(j1["id"])
     wait_for(lambda: j1["status"] in ("done", "error"), timeout=10)
     assert j1["status"] == "done", j1.get("error")
-    assert len(local_env.calls) == calls                        # заново не распознавали
+    assert len(local_env.calls) == calls                        # not transcribed again
     assert any(Path(x).name.startswith("summary_") for x in j1["outputs"])
 
 
@@ -1014,8 +1014,8 @@ def test_local_failed_summary_still_releases_model_after_job(ws, local_env):
 
 
 def test_local_restart_mid_summary_must_not_drop_summary(ws, local_env):
-    """Сбой/перезапуск во время саммари: транскрипт уже на диске, при возобновлении run_local_job
-    считает задачу готовой и выходит, не делая саммари. Ожидается — саммари всё равно сделано."""
+    """A crash/restart during the summary: the transcript is already on disk, on resume run_local_job
+    considers the job done and exits without the summary. Expected: the summary is made anyway."""
     out = local_env.tmp / "out"
     out.mkdir(parents=True)
     job = make_job(ws, out, formats=("md",), lang="en", id="resume1", resumed=1, path=str(local_env.tmp / "lec.mp3"),
@@ -1023,7 +1023,7 @@ def test_local_restart_mid_summary_must_not_drop_summary(ws, local_env):
                    hotwords=None, hotwords_source=None, vad_filter=True, overwrite=False, batched=False,
                    output_dir=str(out), status="queued")
     job["started"] = ws.now_iso()
-    (out / "lec.md").write_text("# транскрипт\n", encoding="utf-8")  # записан уже после старта прогона
+    (out / "lec.md").write_text("# транскрипт\n", encoding="utf-8")  # written after the run started
     job["planned_outputs"] = [str(out / "lec.md")]
     runners.run_local_job(job)
     assert job["status"] == "done"
@@ -1032,8 +1032,8 @@ def test_local_restart_mid_summary_must_not_drop_summary(ws, local_env):
 
 
 def test_stop_then_rerun_duplicates_transcript(ws, local_env, wait_for):
-    """Остановка во время саммари: транскрипт уже записан. «Запустить снова» распознаёт файл заново,
-    видит старый транскрипт и пишет вторую копию с меткой времени. Ожидается — без дубля."""
+    """A stop during the summary: the transcript is already written. "Run again" transcribes the file again,
+    sees the old transcript and writes a second copy with a time stamp. Expected: no duplicate."""
     bind = stop_when_chatting(local_env.llm)
     job, ev = enqueue_local(ws, local_env, "lec.mp3")
     bind(job)
@@ -1045,7 +1045,7 @@ def test_stop_then_rerun_duplicates_transcript(ws, local_env, wait_for):
     assert names == ["lec.md"]
 
 
-# ============================================================ 8. ссылки (run_url_job)
+# ============================================================ 8. links (run_url_job)
 
 def url_items(*rels):
     return [{"rel": r, "kind": "yt", "url": f"https://example.com/v/{i}"} for i, r in enumerate(rels)]
@@ -1081,7 +1081,7 @@ def test_url_multi_summary_error_goes_to_errors_txt_in_zip(ws, url_env):
                                  None, True, False, summary=True)
     assert ev.wait(10)
     assert job["status"] == "done", job.get("error")
-    assert "summary_error" not in job            # в многофайловом задании — только в _errors.txt
+    assert "summary_error" not in job            # in a multi-file job — only in _errors.txt
     assert len(job["errors"]) == 2 and all("summary:" in e for e in job["errors"])
     with zipfile.ZipFile(job["outputs"][0]) as z:
         names = z.namelist()
@@ -1131,15 +1131,15 @@ def test_url_without_summary_has_no_summary_outputs(ws, url_env):
     assert url_env.llm.requests == []
 
 
-# ============================================================ 9. ЛЛМ между задачами: гонка
+# ============================================================ 9. LLM between jobs: a race
 
 def test_unload_between_ensure_and_chat_must_not_kill_summary(ws, llm_srv, monkeypatch, tmp_path):
-    """Задача с саммари прошла ensure(), а перед первым запросом (n_ctx) фоновая выгрузка соседней
-    остановленной задачи гасит qwen-text. Ожидается — саммари всё равно сделано."""
+    """A job with a summary passed ensure(), and before the first request (n_ctx) a background unload for a neighbouring
+    stopped job stops qwen-text. Expected: the summary is made anyway."""
     real_n_ctx = llm_mod.llm.n_ctx
 
     def n_ctx_with_neighbour_unload():
-        llm_mod.llm.unload_if_idle()          # фоновая выгрузка успела между ensure() и chat()
+        llm_mod.llm.unload_if_idle()          # the background unload slipped in between ensure() and chat()
         return real_n_ctx()
 
     monkeypatch.setattr(llm_mod.llm, "n_ctx", n_ctx_with_neighbour_unload)
@@ -1149,14 +1149,14 @@ def test_unload_between_ensure_and_chat_must_not_kill_summary(ws, llm_srv, monke
     assert [Path(p).name for p in paths] == ["summary_lec.md"]
 
 
-# ============================================================ 10. эндпоинты (ASGI)
+# ============================================================ 10. endpoints (ASGI)
 
 @pytest.mark.parametrize("extra,summary,lang", [
     ({"summary": True, "summary_lang": "ru"}, True, "ru"),
     ({"summary": True, "summary_lang": "fr"}, True, "en"),
     ({"summary": True}, True, "en"),
-    ({"summary": True, "summary_lang": "RU"}, True, "en"),   # только точные en | ru
-    ({"summary_lang": "ru"}, False, "ru"),                    # без флага саммари не делается
+    ({"summary": True, "summary_lang": "RU"}, True, "en"),   # only exact en | ru
+    ({"summary_lang": "ru"}, False, "ru"),                    # without the flag no summary is made
     ({}, False, "en"),
 ])
 def test_url_endpoint_summary_fields(ws, extra, summary, lang):
@@ -1221,16 +1221,16 @@ def test_result_summary_download_and_transcript_separation(ws, tmp_path):
     r = asgi_call(ws, "GET", f"/v1/jobs/{jid}/result?summary=1&fmt=md")
     assert r["status"] == 200 and r["body"].decode("utf-8") == "САММАРИ"
     r = asgi_call(ws, "GET", f"/v1/jobs/{jid}/result?fmt=md")
-    assert r["status"] == 200 and r["body"].decode("utf-8") == "ТРАНСКРИПТ"  # саммари не подменяет расшифровку
+    assert r["status"] == 200 and r["body"].decode("utf-8") == "ТРАНСКРИПТ"  # the summary does not replace the transcript
     r = asgi_call(ws, "GET", f"/v1/jobs/{jid}/result")
-    assert r["body"].decode("utf-8") == "ТРАНСКРИПТ"                       # fmt по умолчанию — md
+    assert r["body"].decode("utf-8") == "ТРАНСКРИПТ"                       # fmt default — md
 
 
 @pytest.mark.parametrize("path", [
-    "/v1/jobs/{jid}/result?summary=1&fmt=srt",   # саммари в srt не делается
-    "/v1/jobs/{jid}/result?summary=1&fmt=json",  # json-саммари нет
+    "/v1/jobs/{jid}/result?summary=1&fmt=srt",   # no summary in srt
+    "/v1/jobs/{jid}/result?summary=1&fmt=json",  # no json summary
     "/v1/jobs/{jid}/result?summary=1&fmt=zip",
-    "/v1/jobs/{jid}/result?fmt=json",            # расшифровки json нет
+    "/v1/jobs/{jid}/result?fmt=json",            # no json transcript
 ])
 def test_result_404_for_missing_kinds(ws, tmp_path, path):
     job = make_done_summary_job(ws, tmp_path)
@@ -1275,7 +1275,7 @@ def test_summary_fields_survive_restart(ws, tmp_path, monkeypatch):
     assert rec["summary"] is True and rec["summary_lang"] == "ru" and rec["summary_outputs"] == job["summary_outputs"]
     with ws.JOBS_LOCK:
         ws.JOBS.clear()
-    assert ws.restore_jobs() == 0                # готовая задача — не в очередь
+    assert ws.restore_jobs() == 0                # a finished job is not queued
     r = asgi_call(ws, "GET", f"/v1/jobs/{job['id']}/result?summary=1&fmt=md")
     assert r["status"] == 200 and r["body"].decode("utf-8") == "САММАРИ"
 
@@ -1293,12 +1293,12 @@ def test_rerun_of_queued_summary_job_is_409(ws):
 
 
 def _wait_worker_idle(ws):
-    """Общий воркер может ещё доделывать задачу прошлого теста — дождаться, чтобы она не влияла."""
+    """The shared worker may still be finishing the previous test's job — wait so it has no effect."""
     for _ in range(200):
         if not any(j["status"] in ("running", "queued") for j in ws.JOBS.values()):
             break
         time.sleep(0.05)
-    time.sleep(0.3)  # воркер мог отметить задачу готовой, но ещё не дойти до выгрузки в finally
+    time.sleep(0.3)  # the worker may have marked the job done but not yet reached the unload in finally
 
 
 def test_stop_all_without_running_job_unloads_llm(ws, monkeypatch):
@@ -1325,10 +1325,10 @@ def test_stop_all_with_running_job_defers_unload_to_worker(ws, monkeypatch):
     r = asgi_call(ws, "POST", "/v1/jobs/stop-all")
     assert r["json"]["stopping"] == ["sr1"] and r["json"]["stopped"] == ["sq2"]
     assert ws.JOBS["sr1"]["stop_requested"] is True
-    assert calls == [] and mgr.unloads == 0  # выгрузит воркер, когда остановит саммари
+    assert calls == [] and mgr.unloads == 0  # the worker unloads when it stops the summary
 
 
-# ============================================================ 11. страница (node)
+# ============================================================ 11. page (node)
 
 RUNNER_JS = r"""
 const fs = require('fs'); const vm = require('vm');
@@ -1409,7 +1409,7 @@ const tick = () => new Promise((r) => setTimeout(r, 30));
 
 
 class _Elements(HTMLParser):
-    """Элементы страницы с id или data-i18n-атрибутами (для мини-DOM в node)."""
+    """Page elements with id or data-i18n attributes (for the mini-DOM in node)."""
 
     def __init__(self):
         super().__init__()
@@ -1527,7 +1527,7 @@ def test_page_sum_with_nothing_picked_shows_message_and_sends_nothing(ws, lang, 
 @needs_node
 @pytest.mark.parametrize("lang", ["en", "ru"])
 def test_page_sum_button_sends_summary_flag_only_for_links(ws, lang):
-    """Язык саммари — язык записи (Whisper), страница его не шлёт — даже при переключении UI."""
+    """The summary language is the recording language (Whisper); the page does not send it — even when the UI is switched."""
     res = run_page(ws, pre="__api.submit(true)", expr="JSON.stringify(null)", storage={"whisperLang": lang},
                    values={"urls": "https://example.com/v/1"})
     posts = [f for f in res["fetches"] if f["url"] == "/v1/url/transcribe"]
@@ -1586,7 +1586,7 @@ def test_page_job_rows_show_summary_links_tag_and_error(ws):
     res = run_page(ws, jobs=[JOB_OK, JOB_ERR], expr="JSON.stringify({jobs: __api.byId.jobs.innerHTML})")
     html_rows = json.loads(res["result"])["jobs"]
     assert html_rows.count("result?summary=1&fmt=md") == 1
-    assert html_rows.count("result?fmt=md") == 2  # по одной расшифровке в каждой строке
+    assert html_rows.count("result?fmt=md") == 2  # one transcript per line
     assert "summary.md" in html_rows
     assert " · with summary" in html_rows
     assert "summary failed: model down" in html_rows
@@ -1648,16 +1648,16 @@ def test_page_default_html_language_and_switcher(ws):
 
 
 def test_chat_raises_on_stream_error(ws, llm_srv):
-    """Ошибка llama-server посреди потока — RuntimeError с её текстом, а не «пустой ответ»."""
+    """A llama-server error mid-stream — RuntimeError with its text, not "empty answer"."""
     llm_srv.reply = ["a"]
     llm_srv.after_reply = ['data: {"error": {"message": "ctx full"}}']
     with pytest.raises(RuntimeError, match="ctx full"):
         llm_mod.llm.chat([{"role": "user", "content": "x"}])
 
-# ============================================================ ревью: чужие профили и URL-возобновление
+# ============================================================ review: other profiles and URL resume
 
 def test_ensure_slots_unavailable_does_not_stop_vision(ws, llm_srv):
-    """/slots не ответил — занятость неизвестна: чужой vision не останавливаем."""
+    """/slots did not answer — busy state unknown: someone else's vision is not stopped."""
     llm_srv.models = ["qwen-vision"]
     llm_srv.slots_code = 501
     with pytest.raises(RuntimeError, match="занят работой"):
@@ -1672,7 +1672,7 @@ def test_unload_skipped_when_slots_unavailable(ws, llm_srv):
 
 
 def test_unload_rechecks_profile_before_stop(ws, llm_srv, monkeypatch):
-    """Пока ждали освобождения слота, на порту поднялся чужой профиль — stop-скрипт не запускаем."""
+    """While waiting for a free slot another profile came up on the port — the stop script is not run."""
     llm_srv.busy_seq = [True]
     orig = llm_mod.llm.busy
 
@@ -1686,8 +1686,8 @@ def test_unload_rechecks_profile_before_stop(ws, llm_srv, monkeypatch):
 
 
 def test_url_stop_during_summary_then_rerun_does_only_summary(ws, url_env, wait_for):
-    """Одиночная ссылка: стоп во время саммари → «Запустить снова» не распознаёт файл заново (без дубля),
-    делает только саммари по готовому .md."""
+    """A single link: a stop during the summary → "Run again" does not transcribe the file again (no duplicate),
+    it only makes the summary from the ready .md."""
     url_env.items = url_items("lec.mp4")
     bind = stop_when_chatting(url_env.llm)
     job, ev = ws.enqueue_url_job("https://example.com/v/0", "large-v3", ["md"], None, "transcribe", None,
@@ -1702,15 +1702,15 @@ def test_url_stop_during_summary_then_rerun_does_only_summary(ws, url_env, wait_
     assert job["status"] == "done", job.get("error")
     after = sorted(p.name for p in out_dir.rglob("*.md"))
     transcripts = [n for n in after if not n.startswith("summary_")]
-    assert transcripts == [n for n in before if not n.startswith("summary_")]  # дубля нет
+    assert transcripts == [n for n in before if not n.startswith("summary_")]  # no duplicate
     assert any(n.startswith("summary_") for n in after)
     assert job["summary_outputs"]
 
 
-# ============================================================ пачка: сначала распознавание, потом саммари (вариант А)
+# ============================================================ batch: transcription first, then summaries (variant A)
 
 def _order_spy(monkeypatch, env):
-    """Порядок шагов: ("tr", метка) — распознавание, ("sum", файл) — саммари, ("whisper_unload",)."""
+    """Order of steps: ("tr", label) — transcription, ("sum", file) — summary, ("whisper_unload",)."""
     order = []
     fake = fake_transcribe()
 
@@ -1740,11 +1740,11 @@ def test_url_batch_transcribes_all_then_summaries_on_full_gpu(ws, url_env, monke
                                  None, True, False, summary=True, summary_lang="ru")
     assert ev.wait(10) and job["status"] == "done", job.get("error")
     kinds = [o[0] for o in order]
-    assert kinds[:3] == ["tr", "tr", "tr"]                     # сначала все распознавания
-    assert kinds[3] == "whisper_unload"                         # затем Whisper выгружен
+    assert kinds[:3] == ["tr", "tr", "tr"]                     # all transcriptions first
+    assert kinds[3] == "whisper_unload"                         # then Whisper is unloaded
     assert [o[1] for o in order if o[0] == "sum"] == ["a.mp4", "b.mp4", "c.mp4"]
-    assert url_env.llm.start_args == [llm_mod.LLM_BATCH_ARGS]   # модель перезапущена целиком на GPU
-    assert "resume" not in job                                  # готово: состояние возобновления снято
+    assert url_env.llm.start_args == [llm_mod.LLM_BATCH_ARGS]   # the model is restarted fully on the GPU
+    assert "resume" not in job                                  # done: the resume state is cleared
     names = sorted(zipfile.ZipFile(job["outputs"][0]).namelist())
     assert sum(n.split("/")[-1].startswith("summary_") for n in names) == 3
 
@@ -1755,7 +1755,7 @@ def test_url_single_item_summary_keeps_whisper_and_mode(ws, url_env, monkeypatch
     job, ev = ws.enqueue_url_job("https://example.com/v/0", "large-v3", ["md"], "ru", "transcribe", None,
                                  None, True, False, summary=True, summary_lang="ru")
     assert ev.wait(10) and job["status"] == "done", job.get("error")
-    assert [o[0] for o in order] == ["tr", "sum"]               # одиночный файл: как раньше
+    assert [o[0] for o in order] == ["tr", "sum"]               # a single file: as before
     assert url_env.llm.start_args == []
 
 
@@ -1767,18 +1767,18 @@ def test_url_batch_stop_during_summaries_rerun_does_only_remaining(ws, url_env, 
                                  None, True, False, summary=True, summary_lang="ru")
     bind(job)
     assert ev.wait(10) and job["status"] == "stopped"
-    assert job["resume"]["sum_todo"]                            # саммари ещё нужны — сохранено
+    assert job["resume"]["sum_todo"]                            # summaries still needed — saved
     url_env.llm.before_stream = None
     order.clear()
     worker_mod.rerun(job["id"])
     wait_for(lambda: job["status"] in ("done", "error"), timeout=10)
     assert job["status"] == "done", job.get("error")
-    assert [o[0] for o in order if o[0] == "tr"] == []          # заново не распознавали
+    assert [o[0] for o in order if o[0] == "tr"] == []          # not transcribed again
     assert [o[1] for o in order if o[0] == "sum"] == ["a.mp4", "b.mp4"]
 
 
 def test_url_resume_old_state_sum_pending_still_summarized(ws, url_env, monkeypatch):
-    """Состояние прежней версии (sum_pending) после обновления: саммари всё равно делается."""
+    """State of an older version (sum_pending) after an update: the summary is made anyway."""
     url_env.items = url_items("a.mp4", "b.mp4")
     out = url_env.tmp / "inbox" / "old"
     out.mkdir(parents=True)
@@ -1794,11 +1794,11 @@ def test_url_resume_old_state_sum_pending_still_summarized(ws, url_env, monkeypa
     order = _order_spy(monkeypatch, url_env)
     ORIG_RUN_URL(job)
     assert job["status"] == "done", job.get("error")
-    assert [o[0] for o in order].count("tr") == 1               # распознан только b.mp4
+    assert [o[0] for o in order].count("tr") == 1               # only b.mp4 is transcribed
     assert [o[1] for o in order if o[0] == "sum"] == ["a.mp4", "b.mp4"]
 
 
-# ------------------------------------------------------------ режим «целиком на GPU» у клиента LLM
+# ------------------------------------------------------------ the "fully on GPU" mode of the LLM client
 
 def test_ensure_full_gpu_restarts_idle_model_once(llm_srv):
     llm_mod.llm.ensure(full_gpu=True)
@@ -1806,7 +1806,7 @@ def test_ensure_full_gpu_restarts_idle_model_once(llm_srv):
     assert llm_srv.start_args == [llm_mod.LLM_BATCH_ARGS] and llm_mod.llm.full_gpu
     llm_mod.llm.ensure(full_gpu=True)
     llm_mod.llm.ensure()
-    assert llm_srv.scripts == [llm_srv.STOP, llm_srv.START]     # уже в нужном режиме — без перезапусков
+    assert llm_srv.scripts == [llm_srv.STOP, llm_srv.START]     # already in the right mode — no restarts
 
 
 def test_ensure_full_gpu_does_not_restart_busy_model(llm_srv):
@@ -1829,7 +1829,7 @@ def test_ensure_plain_start_has_no_extra_args(llm_srv):
 
 def test_free_vram_for_whisper_unloads_only_full_gpu_model(llm_srv):
     llm_mod.llm.free_vram_for_whisper()
-    assert llm_srv.scripts == []                                # обычный режим: обе модели помещаются
+    assert llm_srv.scripts == []                                # normal mode: both models fit
     llm_mod.llm.ensure(full_gpu=True)
     llm_srv.scripts.clear()
     llm_mod.llm.free_vram_for_whisper()
@@ -1837,7 +1837,7 @@ def test_free_vram_for_whisper_unloads_only_full_gpu_model(llm_srv):
 
 
 def test_free_vram_for_whisper_busy_model_logs_and_keeps_flag(llm_srv, caplog, monkeypatch):
-    monkeypatch.setattr(llm_mod, "LLM_TIMEOUT", 0.3)  # ждёт освобождения модели не дольше LLM_TIMEOUT
+    monkeypatch.setattr(llm_mod, "LLM_TIMEOUT", 0.3)  # waits for the model to be free no longer than LLM_TIMEOUT
     llm_mod.llm.ensure(full_gpu=True)
     llm_srv.scripts.clear()
     llm_srv.busy = True

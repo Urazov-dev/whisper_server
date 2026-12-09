@@ -1,10 +1,10 @@
-"""Вызовы ffmpeg: декодирование файла или потока в mono 16 kHz float32 (формат, который нужен Whisper).
+"""ffmpeg calls: decode a file or a stream into mono 16 kHz float32 (the format Whisper needs).
 
-Главное: load_audio (файл на диске; без ffmpeg — PyAV), _ffmpeg_cmd (командная строка для URL и pipe),
-_pcm (проверка, что звук не пустой).
-Зависимости: app.config (FFMPEG), numpy, faster_whisper.decode_audio.
-Легко сломать: параметры вывода (-ac 1 -ar 16000 -f f32le) должны совпадать с тем, что ждёт
-транскрибатор; FFMPEG читать как config.FFMPEG, иначе подмена в тестах не подействует.
+Main: load_audio (a file on disk; without ffmpeg — PyAV), _ffmpeg_cmd (command line for URL and pipe),
+_pcm (checks the audio is not empty).
+Depends on: app.config (FFMPEG), numpy, faster_whisper.decode_audio.
+Easy to break: output parameters (-ac 1 -ar 16000 -f f32le) must match what the transcriber
+expects; read FFMPEG as config.FFMPEG, otherwise test patches do not apply.
 """
 import subprocess
 
@@ -14,7 +14,7 @@ from faster_whisper import decode_audio
 from app import config
 
 def load_audio(path):
-    """Декодирует любой аудио/видеофайл в mono 16 kHz float32. ffmpeg, если есть; иначе PyAV."""
+    """Decodes any audio/video file into mono 16 kHz float32. ffmpeg if present; otherwise PyAV."""
     if config.FFMPEG:
         cmd = [config.FFMPEG, "-nostdin", "-hide_banner", "-loglevel", "error", "-i", str(path),
                "-vn", "-ac", "1", "-ar", "16000", "-f", "f32le", "-"]
@@ -25,7 +25,7 @@ def load_audio(path):
     return decode_audio(str(path))
 
 
-# --- ffmpeg: вход по URL или из pipe -> mono 16 kHz float32 в памяти
+# --- ffmpeg: input from a URL or a pipe -> mono 16 kHz float32 in memory
 def _ffmpeg_cmd(inp, headers=None):
     if not config.FFMPEG:
         raise RuntimeError("Для ссылок нужен ffmpeg (FFMPEG_PATH или PATH)")
@@ -40,6 +40,6 @@ def _ffmpeg_cmd(inp, headers=None):
 
 def _pcm(raw, what):
     audio = np.frombuffer(raw, dtype=np.float32).copy()
-    if audio.size < 1600:  # < 0.1 с
+    if audio.size < 1600:  # < 0.1 s
         raise RuntimeError(f"Нет звука: {what}")
     return audio

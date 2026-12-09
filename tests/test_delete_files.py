@@ -1,8 +1,8 @@
-"""DELETE /v1/jobs/{id}?files=true: удаление файлов результатов, защита исходника и папок вне INBOX_DIR,
-удаление идущей задачи после остановки (pending_delete), состояние после перезапуска.
+"""DELETE /v1/jobs/{id}?files=true: deleting result files, protecting the source and folders outside INBOX_DIR,
+deleting a running job after it stops (pending_delete), state after a restart.
 
-Эндпоинт вызывается двумя способами: функцией delete_job (с authorization=...) и через ASGI-вызов
-приложения с query-строкой (httpx не установлен, TestClient недоступен)."""
+The endpoint is called two ways: as the delete_job function (with authorization=...) and through an ASGI call
+of the app with a query string (httpx is not installed, TestClient is unavailable)."""
 import asyncio
 import json
 import threading
@@ -15,10 +15,10 @@ from app.jobs import runners
 from app.jobs import store
 
 
-# ---------------------------------------------------------------- помощники
+# ---------------------------------------------------------------- helpers
 
 def http_delete(ws, job_id, query="", auth=None):
-    """Один DELETE к приложению без сервера: статус и JSON-ответ."""
+    """One DELETE to the app without a server: status and JSON response."""
     headers = [(b"host", b"testserver")]
     if auth:
         headers.append((b"authorization", auth.encode("latin-1")))
@@ -47,7 +47,7 @@ def http_delete(ws, job_id, query="", auth=None):
 
 @pytest.fixture
 def inbox(ws, tmp_path, monkeypatch):
-    """INBOX_DIR — отдельная папка внутри tmp_path (модуль читает INBOX_DIR при каждом вызове)."""
+    """INBOX_DIR — a separate folder inside tmp_path (the module reads INBOX_DIR on every call)."""
     box = tmp_path / "inbox"
     box.mkdir()
     monkeypatch.setattr(config, "INBOX_DIR", str(box))
@@ -56,8 +56,8 @@ def inbox(ws, tmp_path, monkeypatch):
 
 @pytest.fixture
 def gate(ws, monkeypatch):
-    """Фейковая транскрибация: block* держит воркер до release, boom* падает, остальные пишут
-    <stem>.md в output_dir и становятся done. Ничего, кроме этих файлов, не создаётся."""
+    """Fake transcription: block* holds the worker until release, boom* fails, the rest write
+    <stem>.md into output_dir and become done. Nothing but these files is created."""
     g = SimpleNamespace(release=threading.Event(), calls=[])
 
     def fake_run(job):
@@ -86,7 +86,7 @@ def wait_status(ws, wait_for, job_id, status):
     wait_for(lambda: job_id in ws.JOBS and ws.JOBS[job_id]["status"] == status, msg=f"job {status}")
 
 
-# ---------------------------------------------------------------- _job_result_paths (чистая функция)
+# ---------------------------------------------------------------- _job_result_paths (pure function)
 
 def test_result_paths_collects_every_kind_of_result(ws, inbox):
     job = {"id": "j", "kind": "local", "path": str(inbox / "src.mp3"),
@@ -121,7 +121,7 @@ def test_result_source_match_is_case_insensitive_on_windows_names(ws, inbox):
 
 
 def test_result_url_job_has_no_source_exclusion(ws, inbox):
-    """У ссылки job["path"] — это URL, исходника на диске нет: ничего не исключаем."""
+    """For a link job["path"] is a URL, there is no source on disk: nothing is excluded."""
     job = {"id": "u", "kind": "url", "path": "https://example.com/watch?v=1",
            "outputs": [str(inbox / "a.md")]}
     files, _ = ws._job_result_paths(job)
@@ -136,7 +136,7 @@ def test_result_dirs_multi_url_folder_inside_inbox(ws, inbox):
 
 
 def test_result_single_url_output_dir_is_not_a_folder_to_remove(ws, inbox):
-    """Одиночная ссылка пишет прямо в папку дня: её нельзя сносить целиком."""
+    """A single link writes straight into the day folder: it must not be removed as a whole."""
     day = inbox / "2026-12-06"
     job = {"id": "u", "kind": "url", "path": "https://x/v", "items_total": 1, "output_dir": str(day)}
     assert ws._job_result_paths(job)[1] == set()
@@ -152,14 +152,14 @@ def test_result_dirs_outside_inbox_and_inbox_root_are_ignored(ws, inbox, tmp_pat
 
 
 def test_result_dirs_sibling_with_inbox_prefix_is_not_inside_inbox(ws, inbox):
-    """inbox2 — не внутри inbox, хотя строка начинается с «inbox»."""
+    """inbox2 is not inside inbox, even though the string starts with "inbox"."""
     sibling = Path(str(inbox) + "2") / "x"
     job = {"id": "u", "kind": "url", "path": "https://x/pl", "items_total": 2, "output_dir": str(sibling)}
     assert ws._job_result_paths(job)[1] == set()
 
 
 def test_result_dirs_dotdot_escape_is_resolved(ws, inbox):
-    """inbox/../outside после разрешения пути — вне INBOX_DIR."""
+    """inbox/../outside after resolving the path — outside INBOX_DIR."""
     escape = str(inbox / ".." / "outside")
     job = {"id": "u", "kind": "url", "path": "https://x/pl", "items_total": 2, "output_dir": escape}
     assert ws._job_result_paths(job)[1] == set()
@@ -172,7 +172,7 @@ def test_result_replaces_dir_inside_inbox_is_collected(ws, inbox):
     assert ws._job_result_paths(job)[1] == {str(old), str(inbox / "new-run")}
 
 
-# ---------------------------------------------------------------- delete_job_files (диск)
+# ---------------------------------------------------------------- delete_job_files (disk)
 
 def test_delete_files_removes_results_and_counts_them(ws, inbox, tmp_path):
     a, b = tmp_path / "Лекция 1 (черновик).md", tmp_path / "with space.srt"
@@ -190,7 +190,7 @@ def test_delete_files_skips_missing_files_without_error(ws, inbox, tmp_path):
 
 
 def test_delete_files_survives_locked_file(ws, inbox, tmp_path, monkeypatch):
-    """Файл занят (PermissionError на unlink): остальные результаты всё равно удаляются, исключения нет."""
+    """A busy file (PermissionError on unlink): the other results are still deleted, no exception."""
     locked, free = tmp_path / "locked.md", tmp_path / "free.md"
     locked.write_text("1", encoding="utf-8")
     free.write_text("2", encoding="utf-8")
@@ -220,7 +220,7 @@ def test_delete_files_never_removes_local_source(ws, inbox, tmp_path):
 
 
 def test_delete_files_upload_job_source_inside_inbox_is_kept(ws, inbox):
-    """Загруженный файл лежит в INBOX_DIR/<дата>/ рядом с результатами — сам файл не трогаем."""
+    """The uploaded file lies in INBOX_DIR/<date>/ next to the results — the file itself is left alone."""
     day = inbox / "2026-12-06"
     day.mkdir()
     src = day / "запись.m4a"
@@ -288,7 +288,7 @@ def test_delete_files_replaced_previous_run_is_removed(ws, inbox):
     assert not old_dir.exists() and not new_dir.exists()
 
 
-# ---------------------------------------------------------------- DELETE: готовые / ошибки / очередь
+# ---------------------------------------------------------------- DELETE: done / errors / queue
 
 def test_delete_done_without_files_keeps_results_and_reports_zero(ws, inbox, gate, wait_for, tmp_path):
     out_dir = tmp_path / "out"
@@ -343,7 +343,7 @@ def test_delete_queued_with_files_never_runs_and_removes_old_results(ws, inbox, 
     old = tmp_path / "old-result.md"
     old.write_text("старый", encoding="utf-8")
     queued, ev = enqueue(ws, inbox / "queued-q.mp3", tmp_path)
-    queued["outputs"] = [str(old)]  # прежний результат у задачи, поставленной заново
+    queued["outputs"] = [str(old)]  # the previous result of a job queued again
     res = http_delete(ws, queued["id"], query="files=true")
     assert res["json"]["was"] == "queued" and res["json"]["deleted"] == 1
     assert "pending" not in res["json"]
@@ -404,10 +404,10 @@ def test_concurrent_delete_with_files_on_done_job_one_winner(ws, inbox, gate, wa
 
 
 def test_two_jobs_sharing_output_name_delete_one_removes_other_result(ws, inbox, gate, wait_for, tmp_path):
-    """Повторная постановка того же файла: обе задачи указывают на один lec.md.
-    Удаление одной с файлами не должно стирать результат второй (она остаётся в списке как готовая).
+    """Queueing the same file again: both jobs point to one lec.md.
+    Deleting one with files must not erase the other's result (it stays in the list as done).
 
-    BUG (ожидаемое поведение): delete_job_files удаляет общий файл без проверки других задач."""
+    BUG (expected behaviour): delete_job_files deletes a shared file without checking other jobs."""
     first, _ = enqueue(ws, inbox / "dup.mp3", tmp_path)
     wait_status(ws, wait_for, first["id"], "done")
     second, _ = enqueue(ws, inbox / "dup.mp3", tmp_path)
@@ -418,7 +418,7 @@ def test_two_jobs_sharing_output_name_delete_one_removes_other_result(ws, inbox,
     assert second["id"] in ws.JOBS and shared.exists()
 
 
-# ---------------------------------------------------------------- DELETE: идущая задача
+# ---------------------------------------------------------------- DELETE: a running job
 
 def test_delete_running_returns_pending_and_keeps_job_until_stop(ws, inbox, gate, wait_for, tmp_path):
     out = tmp_path / "block-r.md"
@@ -457,7 +457,7 @@ def test_running_job_removed_after_stop_event_set_and_files_deleted(ws, inbox, g
 
 
 def test_running_job_that_finishes_normally_is_still_removed(ws, inbox, gate, wait_for, tmp_path):
-    """Пока шёл DELETE, задача успела стать done (сегмент дошёл до конца) — всё равно снимается."""
+    """While DELETE was in progress the job became done (the segment reached the end) — it is removed anyway."""
     out = tmp_path / "block-d.md"
     job, _ = enqueue(ws, inbox / "block-d.mp3", tmp_path)
     wait_status(ws, wait_for, job["id"], "running")
@@ -491,7 +491,7 @@ def test_running_job_source_is_never_deleted(ws, inbox, gate, wait_for, tmp_path
     src.write_bytes(b"audio")
     job, _ = enqueue(ws, src, tmp_path)
     wait_status(ws, wait_for, job["id"], "running")
-    ws.JOBS[job["id"]]["planned_outputs"] = [str(src)]  # патологический случай: результат совпал с исходником
+    ws.JOBS[job["id"]]["planned_outputs"] = [str(src)]  # a pathological case: the result equals the source
     http_delete(ws, job["id"], query="files=true")
     gate.release.set()
     wait_for(lambda: job["id"] not in ws.JOBS, msg="removed")
@@ -524,7 +524,7 @@ def test_second_delete_while_pending_stays_pending(ws, inbox, gate, wait_for, tm
 
 
 def test_stop_then_delete_running_job_removes_it(ws, inbox, gate, wait_for, tmp_path):
-    """«Остановить» и потом ✕ — та же остановка; удаление не теряется."""
+    """"Stop" and then ✕ — the same stop; the deletion is not lost."""
     job, _ = enqueue(ws, inbox / "block-sd.mp3", tmp_path)
     wait_status(ws, wait_for, job["id"], "running")
     assert ws.stop_job(job["id"], None)["was"] == "running"
@@ -541,7 +541,7 @@ def test_concurrent_stop_and_delete_running_job_is_consistent(ws, inbox, gate, w
     def do_stop():
         try:
             ws.stop_job(job["id"], None)
-        except Exception as e:  # 409 допустим, если задача уже снята
+        except Exception as e:  # 409 is acceptable if the job is already removed
             errors.append(getattr(e, "status_code", None))
 
     def do_delete():
@@ -560,14 +560,14 @@ def test_concurrent_stop_and_delete_running_job_is_consistent(ws, inbox, gate, w
     wait_for(lambda: job["id"] not in ws.JOBS, msg="removed")
 
 
-# ---------------------------------------------------------------- перезапуск
+# ---------------------------------------------------------------- restart
 
 def test_restart_during_pending_delete_does_not_resurrect_job(ws, inbox, gate, wait_for, tmp_path):
-    """Задача с ожидающим удалением сохранена на диске (running + stop_requested + pending_delete).
-    После перезапуска пользователь уже просил её удалить — она не должна вернуться в список.
+    """A job with a pending delete saved on disk (running + stop_requested + pending_delete).
+    After a restart — the user already asked to delete it — it must not come back to the list.
 
-    BUG: restore_jobs() переводит её в «stopped», снимает stop_requested, но pending_delete остаётся;
-    задача остаётся в списке и файлы не удаляются."""
+    BUG: restore_jobs() moves it to "stopped" and clears stop_requested, but pending_delete stays;
+    the job stays in the list and the files are not deleted."""
     job, _ = enqueue(ws, inbox / "block-rs.mp3", tmp_path)
     wait_status(ws, wait_for, job["id"], "running")
     http_delete(ws, job["id"], query="files=true")
@@ -580,7 +580,7 @@ def test_restart_during_pending_delete_does_not_resurrect_job(ws, inbox, gate, w
 
 
 def test_restart_keeps_normal_stopped_job_with_its_results(ws, inbox, gate, wait_for, tmp_path):
-    """Контроль: остановленная задача без ✕ после перезапуска остаётся со своими результатами."""
+    """Control: a stopped job without ✕ stays after a restart with its results."""
     out = tmp_path / "rs-keep.md"
     out.write_text("x", encoding="utf-8")
     job, _ = enqueue(ws, inbox / "rs-keep.mp3", tmp_path)
@@ -595,7 +595,7 @@ def test_restart_keeps_normal_stopped_job_with_its_results(ws, inbox, gate, wait
 
 
 def test_delete_files_multi_url_keeps_foreign_files_and_day_folder(ws, inbox):
-    """rmtree не используется: чужой файл в папке результатов и папка дня остаются."""
+    """rmtree is not used: someone else's file in the results folder and the day folder stay."""
     day = inbox / "2026-12-06"
     day.mkdir(parents=True)
     mine = day / "a.md"

@@ -1,9 +1,9 @@
-"""Остановка задачи («Остановить») и повторный запуск («Запустить снова»): эндпоинты stop/rerun,
-воркер очереди, распознавание с should_stop, паузы повтора, восстановление состояния с диска.
+"""Stopping a job ("Stop") and running it again ("Run again"): the stop/rerun endpoints,
+the queue worker, transcription with should_stop, retry pauses, restoring state from disk.
 
-Офлайн: модель Whisper, сеть и yt-dlp подменены заглушками. httpx не установлен, поэтому TestClient
-недоступен — запросы идут напрямую в ASGI-приложение (хелпер asgi_call, как в test_batched_resume.py).
-Воркер очереди — отдельный поток на собственной очереди (глобальная очередь и воркер не трогаем)."""
+Offline: the Whisper model, network and yt-dlp are stubs. httpx is not installed, so TestClient
+is unavailable — requests go straight to the ASGI app (the asgi_call helper, as in test_batched_resume.py).
+The queue worker is a separate thread on its own queue (the global queue and worker are not touched)."""
 import asyncio
 import copy
 import json
@@ -41,13 +41,13 @@ def _ws_module():
 
 @pytest.fixture(autouse=True)
 def _real_runners(_ws_module, monkeypatch):
-    """conftest подменяет run_*_job заглушкой; здесь возвращаем настоящие (тесты сами подменяют
-    transcribe/загрузку, где нужно)."""
+    """conftest replaces run_*_job with a stub; here the real ones are restored (tests patch
+    transcription/loading themselves where needed)."""
     monkeypatch.setattr(runners, "run_local_job", ORIG_RUN_LOCAL)
     monkeypatch.setattr(runners, "run_url_job", ORIG_RUN_URL)
 
 
-# ---------------------------------------------------------------- хелперы
+# ---------------------------------------------------------------- helpers
 
 def job_dict(jid="a1b2c3d4", status="queued", **kw):
     base = {
@@ -70,7 +70,7 @@ def url_job_dict(jid="u1", **kw):
 
 
 def asgi_call(ws, method, path, json_body=None):
-    """Один запрос к приложению без сервера. Возвращает status, body, json."""
+    """One request to the app without a server. Returns status, body, json."""
     body = json.dumps(json_body).encode("utf-8") if json_body is not None else b""
     headers = [(b"host", b"testserver"), (b"content-length", str(len(body)).encode())]
     if json_body is not None:
@@ -126,7 +126,7 @@ def drain(q):
 
 
 class TimeStub:
-    """Подмена ws.time: sleep записывает паузу (и может выставить остановку), остальное — настоящий time."""
+    """A ws.time stand-in: sleep records the pause (and may set a stop), the rest is the real time."""
 
     def __init__(self, on_sleep=None):
         self.sleeps = []
@@ -142,13 +142,13 @@ class TimeStub:
 
 
 class CountingEngine:
-    """Заглушка faster-whisper: ленивый генератор сегментов; считает, сколько реально выдано."""
+    """faster-whisper stub: a lazy segment generator; counts how many were really yielded."""
 
     def __init__(self, n=5, on_yield=None):
         self.n = n
         self.produced = 0
         self.calls = []
-        self.on_yield = on_yield  # on_yield(i) вызывается, когда сегмент i уже выдан генератором
+        self.on_yield = on_yield  # on_yield(i) is called when segment i has been yielded by the generator
         self.info = SimpleNamespace(duration=2.0 * n, language="ru")
 
     def transcribe(self, audio, **kw):
@@ -164,7 +164,7 @@ class CountingEngine:
 
 
 class MgrFake:
-    """Заглушка ModelManager: один слот, счётчики release/unload."""
+    """ModelManager stub: one slot, release/unload counters."""
 
     def __init__(self, model):
         self.slot = {"model": model, "batched": None, "active": 0, "last_used": 0.0,
@@ -185,7 +185,7 @@ class MgrFake:
 
 @pytest.fixture
 def state(_ws_module, monkeypatch, tmp_path):
-    """Свой STATE_FILE, своя очередь, своя INBOX_DIR — без воркера (очередь читает тест сам)."""
+    """Own STATE_FILE, own queue, own INBOX_DIR — no worker (the test reads the queue itself)."""
     ws = _ws_module
     path = tmp_path / "jobs_state.json"
     q = queue.Queue()
@@ -197,17 +197,17 @@ def state(_ws_module, monkeypatch, tmp_path):
 
 @pytest.fixture
 def worker(_ws_module, monkeypatch, tmp_path):
-    """Настоящий job_worker в отдельном потоке на собственной очереди."""
+    """The real job_worker in a separate thread on its own queue."""
     ws = _ws_module
     q = queue.Queue()
     monkeypatch.setattr(store, "JOB_QUEUE", q)
     monkeypatch.setattr(config, "STATE_FILE", str(tmp_path / "jobs_state.json"))
     monkeypatch.setattr(config, "INBOX_DIR", str(tmp_path / "inbox"))
-    threading.Thread(target=ws.job_worker, args=(q,), daemon=True).start()  # навсегда на своей очереди
+    threading.Thread(target=ws.job_worker, args=(q,), daemon=True).start()  # forever on its own queue
     return SimpleNamespace(queue=q, path=tmp_path / "jobs_state.json", inbox=tmp_path / "inbox")
 
 
-# ================================================================ 1. эндпоинт stop
+# ================================================================ 1. the stop endpoint
 
 def test_stop_queued_job_is_stopped_immediately(state, _ws_module):
     ws = _ws_module
@@ -216,7 +216,7 @@ def test_stop_queued_job_is_stopped_immediately(state, _ws_module):
     assert r["status"] == 200 and r["json"] == {"ok": True, "id": "q1", "was": "queued"}
     job = ws.JOBS["q1"]
     assert job["status"] == "stopped" and job["stage"] == "" and job["finished"]
-    assert "stop_requested" not in job  # в очереди флаг не нужен
+    assert "stop_requested" not in job  # no flag needed for a queued job
 
 
 def test_stop_queued_job_is_persisted_and_releases_waiter(state, _ws_module):
@@ -225,7 +225,7 @@ def test_stop_queued_job_is_persisted_and_releases_waiter(state, _ws_module):
     ev = threading.Event()
     ws.JOB_EVENTS["q2"] = ev
     stop(ws, "q2")
-    assert ev.is_set() and "q2" not in ws.JOB_EVENTS  # ждущий ?wait=true не висит
+    assert ev.is_set() and "q2" not in ws.JOB_EVENTS  # a ?wait=true waiter does not hang
     saved = read_state(state.path)["jobs"]
     assert [j["status"] for j in saved] == ["stopped"]
 
@@ -244,7 +244,7 @@ def test_stop_running_job_only_sets_flag(state, _ws_module):
     r = stop(ws, "r1")
     assert r["status"] == 200 and r["json"]["was"] == "running"
     job = ws.JOBS["r1"]
-    assert job["status"] == "running"  # останавливается воркер, а не эндпоинт
+    assert job["status"] == "running"  # the worker stops, not the endpoint
     assert job["stop_requested"] is True and job["stage"] == "останавливаю…"
     assert job["progress"] == 40
 
@@ -274,16 +274,16 @@ def test_stop_finished_or_stopped_job_is_409(state, _ws_module, status):
     ws.JOBS["f1"] = job_dict("f1", status=status)
     r = stop(ws, "f1")
     assert r["status"] == 409 and ws.JOBS["f1"]["status"] == status
-    assert not state.path.exists()  # отказ не пишет состояние на диск
+    assert not state.path.exists()  # a refusal does not write state to disk
 
 
 def test_stop_unknown_job_is_404(state, _ws_module):
     assert stop(_ws_module, "nope")["status"] == 404
 
 
-# ================================================================ 2. эндпоинт rerun
+# ================================================================ 2. the rerun endpoint
 
-@pytest.mark.parametrize("status", ["queued", "running"])  # done — можно (см. test_summary_progress.py)
+@pytest.mark.parametrize("status", ["queued", "running"])  # done — allowed (see test_summary_progress.py)
 def test_rerun_wrong_status_is_409_and_queue_untouched(state, _ws_module, status):
     ws = _ws_module
     ws.JOBS["w1"] = job_dict("w1", status=status, error=None)
@@ -325,14 +325,14 @@ def test_rerun_counter_grows_across_cycles(state, _ws_module):
     ws.JOBS["c1"] = job_dict("c1", status="stopped", reruns=2)
     assert rerun(ws, "c1")["status"] == 200
     assert ws.JOBS["c1"]["reruns"] == 3
-    ws.JOBS["c1"]["status"] = "stopped"  # снова остановили
+    ws.JOBS["c1"]["status"] = "stopped"  # stopped again
     assert rerun(ws, "c1")["status"] == 200
     assert ws.JOBS["c1"]["reruns"] == 4
     assert drain(state.queue) == ["c1", "c1"]
 
 
 def test_rerun_keeps_url_progress_and_resume(state, _ws_module):
-    """У ссылки прогресс — по файлам; «запустить снова» не сбрасывает его и состояние продолжения."""
+    """For a link the progress is per file; "run again" does not reset it or the resume state."""
     ws = _ws_module
     resume = {"done": ["x|1"], "files": {}, "stems": {}, "written": [], "used": [], "dur": 1.0, "shares": {}}
     ws.JOBS["u1"] = url_job_dict("u1", status="stopped", progress=50, resume=resume, items_done=1)
@@ -340,7 +340,7 @@ def test_rerun_keeps_url_progress_and_resume(state, _ws_module):
     assert r["status"] == 200
     job = ws.JOBS["u1"]
     assert job["progress"] == 50 and job["resume"] == resume
-    assert "resume" not in r["json"]["job"]  # в ответе служебного состояния нет
+    assert "resume" not in r["json"]["job"]  # no internal state in the response
 
 
 def test_rerun_response_is_public_copy(state, _ws_module):
@@ -355,11 +355,11 @@ def test_stop_then_rerun_via_endpoints_queues_once_per_rerun(state, _ws_module):
     ws.JOBS["sr"] = job_dict("sr", status="queued")
     stop(ws, "sr")
     assert rerun(ws, "sr")["status"] == 200
-    assert rerun(ws, "sr")["status"] == 409  # уже в очереди
+    assert rerun(ws, "sr")["status"] == 409  # already queued
     assert drain(state.queue) == ["sr"]
 
 
-# ---------------------------------------------------------------- конкуренция
+# ---------------------------------------------------------------- concurrency
 
 def _hammer(n, fn):
     with ThreadPoolExecutor(max_workers=n) as ex:
@@ -390,7 +390,7 @@ def test_concurrent_stop_of_running_job_all_accepted(state, _ws_module):
     assert codes == [200] * 6 and ws.JOBS["cc3"]["stop_requested"] is True
 
 
-# ================================================================ 3. распознавание с should_stop
+# ================================================================ 3. transcription with should_stop
 
 def test_stop_flag_helper_reads_live_value(_ws_module):
     job = job_dict("h1")
@@ -409,10 +409,10 @@ def test_decode_stops_before_start_without_calling_engine(_ws_module):
 
 def test_decode_stops_mid_stream_after_current_segment(_ws_module):
     eng = CountingEngine(n=5)
-    answers = iter([False, False, True])  # до старта, после сегмента 0, после сегмента 1
+    answers = iter([False, False, True])  # before the start, after segment 0, after segment 1
     with pytest.raises(_ws_module.JobStopped):
         _ws_module._decode_segments(eng, AUDIO, {"language": "ru"}, None, "t", lambda: next(answers))
-    assert eng.produced == 2  # генератор не тянут дальше
+    assert eng.produced == 2  # the generator is not pulled further
 
 
 def test_decode_without_stop_returns_all_segments(_ws_module):
@@ -430,7 +430,7 @@ def test_sequential_transcribe_stops_and_releases_slot(_ws_module, monkeypatch):
 
     def stop_after_two():
         seen["n"] += 1
-        return seen["n"] > 3  # 1-я проверка — до загрузки модели, 2-я — до старта
+        return seen["n"] > 3  # 1st check — before loading the model, 2nd — before the start
 
     with pytest.raises(ws.JobStopped):
         transcribe_mod.transcribe_audio(AUDIO, "large-v3", "ru", batched=False, should_stop=stop_after_two)
@@ -438,7 +438,7 @@ def test_sequential_transcribe_stops_and_releases_slot(_ws_module, monkeypatch):
 
 
 def test_batched_stop_does_not_fall_back_to_sequential(_ws_module, monkeypatch):
-    """JobStopped не похож на нехватку видеопамяти: пакетный режим не перезапускается обычным."""
+    """JobStopped is not like running out of VRAM: batched mode is not rerun as sequential."""
     ws = _ws_module
     model = CountingEngine(n=5)
     pipe = CountingEngine(n=5)
@@ -449,11 +449,11 @@ def test_batched_stop_does_not_fall_back_to_sequential(_ws_module, monkeypatch):
 
     def stop_after_one():
         seen["n"] += 1
-        return seen["n"] > 2  # 1-я проверка — до загрузки модели
+        return seen["n"] > 2  # 1st check — before loading the model
 
     with pytest.raises(ws.JobStopped):
         transcribe_mod.transcribe_audio(AUDIO, "large-v3", "ru", batched=True, should_stop=stop_after_one)
-    assert model.calls == []  # обычный режим не запускался
+    assert model.calls == []  # sequential mode did not run
     assert pipe.produced == 1 and mgr.released == 1
 
 
@@ -469,7 +469,7 @@ def test_batched_stop_before_start_skips_pipeline(_ws_module, monkeypatch):
 
 
 def test_oom_then_stop_during_sequential_retry_is_stop(_ws_module, monkeypatch):
-    """Пакетный режим упал по памяти → обычный режим, а пользователь нажал «Остановить» там же."""
+    """Batched mode failed on memory → sequential mode, and the user pressed "Stop" right there."""
     ws = _ws_module
 
     class OomEngine(CountingEngine):
@@ -487,14 +487,14 @@ def test_oom_then_stop_during_sequential_retry_is_stop(_ws_module, monkeypatch):
 
     def stop_on_second_check():
         seen["n"] += 1
-        return seen["n"] >= 2  # 1-я проверка — до пакетного режима, 2-я — до обычного
+        return seen["n"] >= 2  # 1st check — before batched mode, 2nd — before sequential
 
     with pytest.raises(ws.JobStopped):
         transcribe_mod.transcribe_audio(AUDIO, "large-v3", "ru", batched=True, should_stop=stop_on_second_check)
-    assert model.calls == []  # обычный режим не стартовал: остановка сработала до него
+    assert model.calls == []  # sequential mode did not start: the stop came before it
 
 
-# ================================================================ 4. паузы повтора
+# ================================================================ 4. retry pauses
 
 def test_retry_pause_steps_and_total(_ws_module, monkeypatch):
     ws = _ws_module
@@ -533,7 +533,7 @@ def test_retry_pause_stop_during_wait_ends_within_one_step(_ws_module, monkeypat
     monkeypatch.setattr(runners, "time", t)
     with pytest.raises(ws.JobStopped):
         runners.retry_pause(job, 30)
-    assert t.sleeps == [1.0, 1.0]  # не 30 с
+    assert t.sleeps == [1.0, 1.0]  # not 30 s
 
 
 def test_retry_pause_stop_on_last_step_still_raises(_ws_module, monkeypatch):
@@ -545,10 +545,10 @@ def test_retry_pause_stop_on_last_step_still_raises(_ws_module, monkeypatch):
         runners.retry_pause(job, 1.0)
 
 
-# ---------------------------------------------------------------- ссылка: повторы и остановка
+# ---------------------------------------------------------------- link: retries and stop
 
 class UrlFake:
-    """Заглушка ссылки: список файлов, скачивание, распознавание с возможностью остановить на шаге."""
+    """Link stub: file list, download, transcription with a way to stop at a step."""
 
     ITEMS = [
         {"rel": "Курс/01 Вступление.mp3", "url": "https://x.example/1", "title": "Вступление", "id": "1"},
@@ -560,9 +560,9 @@ class UrlFake:
     def __init__(self):
         self.transcribed = []
         self.downloads = []
-        self.fail_download = {}   # rel -> список исключений (по одному на попытку)
-        self.on_transcribe = None  # callable(rel), вызывается после распознавания файла
-        self.listing_error = None  # исключение, которое кидает список (один раз)
+        self.fail_download = {}   # rel -> list of exceptions (one per attempt)
+        self.on_transcribe = None  # callable(rel), called after a file is transcribed
+        self.listing_error = None  # the exception the listing raises (once)
 
 
 @pytest.fixture
@@ -606,7 +606,7 @@ def url_fake(state, _ws_module, monkeypatch):
 
 
 def test_url_retry_stop_during_download_retry_ends_job_as_stopped(url_fake, _ws_module, monkeypatch):
-    """Обрыв связи при скачивании: пауза прерывается остановкой, файл не помечается ошибкой."""
+    """Lost connection during a download: the pause is interrupted by the stop, the file is not marked as an error."""
     ws = _ws_module
     job = url_dict_live(ws, "ur1")
     url_fake.fail_download[UrlFake.ITEMS[0]["rel"]] = [ConnectionError("reset by peer")] * 5
@@ -619,7 +619,7 @@ def test_url_retry_stop_during_download_retry_ends_job_as_stopped(url_fake, _ws_
     monkeypatch.setattr(runners, "time", t)
     with pytest.raises(ws.JobStopped):
         runners.run_url_job(job)
-    assert url_fake.downloads == [UrlFake.ITEMS[0]["rel"]]  # повтор не случился
+    assert url_fake.downloads == [UrlFake.ITEMS[0]["rel"]]  # no retry happened
     assert t.sleeps == [1.0, 1.0]
     assert job.get("errors") == []
 
@@ -639,7 +639,7 @@ def test_url_listing_retry_stop_raises_job_stopped(url_fake, _ws_module, monkeyp
 
 
 def test_url_item_error_while_stopping_is_stop_not_item_error(url_fake, _ws_module, monkeypatch):
-    """Ошибка файла (не сетевая) в тот момент, когда уже нажали «Остановить», — это остановка."""
+    """A file error (not network) at a moment when "Stop" was already pressed is a stop."""
     ws = _ws_module
     job = url_dict_live(ws, "ur3")
     rel = UrlFake.ITEMS[1]["rel"]
@@ -673,7 +673,7 @@ def url_dict_live(ws, jid, **kw):
     return job
 
 
-# ================================================================ 5. воркер: остановка и повтор
+# ================================================================ 5. worker: stop and rerun
 
 def _wait_status(wait_for, ws, jid, status, timeout=5.0):
     wait_for(lambda: ws.JOBS[jid]["status"] == status, timeout=timeout,
@@ -681,7 +681,7 @@ def _wait_status(wait_for, ws, jid, status, timeout=5.0):
 
 
 def test_worker_skips_job_stopped_while_queued(worker, _ws_module, monkeypatch, wait_for):
-    """Остановленная в очереди задача не запускается, а следующая в очереди — запускается."""
+    """A job stopped while queued does not start, and the next one in the queue does."""
     ws = _ws_module
     gate = threading.Event()
     ran = []
@@ -725,7 +725,7 @@ def test_duplicate_queue_entry_runs_job_only_once(worker, _ws_module, monkeypatc
 
 
 def test_stop_then_rerun_leaves_stale_entry_but_runs_once(worker, _ws_module, monkeypatch, wait_for):
-    """Остановили в очереди (запись в очереди осталась), запустили снова (вторая запись): один запуск."""
+    """Stopped while queued (the queue entry stayed), run again (a second entry): one start."""
     ws = _ws_module
     gate = threading.Event()
     ran = []
@@ -764,9 +764,9 @@ def test_running_local_job_stopped_mid_transcription_by_endpoint(worker, _ws_mod
     worker.queue.put("loc")
     _wait_status(wait_for, ws, "loc", "stopped")
     job = ws.JOBS["loc"]
-    assert eng.produced <= 3  # остановка до пятого сегмента
-    assert mgr.unloads == 1 and mgr.released == 1  # модель выгружена из видеопамяти
-    assert not out.exists() or not any(out.iterdir())  # результатов нет
+    assert eng.produced <= 3  # stop before the fifth segment
+    assert mgr.unloads == 1 and mgr.released == 1  # the model is unloaded from VRAM
+    assert not out.exists() or not any(out.iterdir())  # no results
     assert job["stage"] == "" and job["progress"] < 100
     assert "stop_requested" not in job and "planned_outputs" not in job
 
@@ -793,12 +793,12 @@ def test_stopped_local_job_can_be_rerun_and_completes(worker, _ws_module, monkey
     job = ws.JOBS["re1"]
     assert job["reruns"] == 1 and job["progress"] == 100
     assert sorted(Path(p).name for p in job["outputs"]) == ["lec.md", "lec.srt"]
-    assert mgr.unloads == 1  # после остановки; после успешного прогона выгрузки нет
+    assert mgr.unloads == 1  # after the stop; after a successful run there is no unload
 
 
 def test_url_job_stopped_then_rerun_continues_from_next_file(worker, _ws_module, monkeypatch, wait_for):
-    """Остановили после второго файла → «Запустить снова» идёт с третьего, в той же папке,
-    zip содержит все файлы."""
+    """Stopped after the second file → "Run again" goes from the third, in the same folder,
+    the zip holds all files."""
     ws = _ws_module
     run = {"first": True}
     seen_transcribed = []
@@ -833,28 +833,28 @@ def test_url_job_stopped_then_rerun_continues_from_next_file(worker, _ws_module,
     assert rerun(ws, "zip1")["status"] == 200
     _wait_status(wait_for, ws, "zip1", "done")
     job = ws.JOBS["zip1"]
-    assert seen_transcribed == [i["rel"] for i in UrlFake.ITEMS]  # без повторов, по порядку
+    assert seen_transcribed == [i["rel"] for i in UrlFake.ITEMS]  # no repeats, in order
     assert job["output_dir"] == first_dir
     assert job["items_done"] == 4
     zips = [Path(p) for p in job["outputs"]]
     assert len(zips) == 1 and zips[0].suffix == ".zip"
     with zipfile.ZipFile(zips[0]) as z:
         names = sorted(z.namelist())
-    assert len(names) == 8  # 4 файла × (md, srt)
+    assert len(names) == 8  # 4 files × (md, srt)
     assert all(n.startswith("Курс/") for n in names)
     assert "Курс/01 Вступление.md" in names and "Курс/04 Вопросы.srt" in names
 
 
 def test_url_rerun_stopped_before_first_file_reuses_folder(worker, _ws_module, monkeypatch, wait_for):
-    """Остановили до первого файла: папка уже создана. «Запустить снова» должен писать в ту же папку
-    (как при перезапуске службы), а не создавать вторую с суффиксом времени."""
+    """Stopped before the first file: the folder is already created. "Run again" must write into the same folder
+    (as on a service restart), not create a second one with a time suffix."""
     ws = _ws_module
     stopped_once = {"v": False}
 
     def list_items(url):
         if not stopped_once["v"]:
             stopped_once["v"] = True
-            stop(ws, "early")  # остановка во время получения списка — до первого файла
+            stop(ws, "early")  # stop while getting the list — before the first file
         return "Курс", [dict(i) for i in UrlFake.ITEMS]
 
     monkeypatch.setattr(runners, "list_url_items", list_items)
@@ -865,13 +865,13 @@ def test_url_rerun_stopped_before_first_file_reuses_folder(worker, _ws_module, m
     worker.queue.put("early")
     _wait_status(wait_for, ws, "early", "stopped")
     first_dir = ws.JOBS["early"]["output_dir"]
-    assert first_dir  # папка уже назначена
+    assert first_dir  # the folder is already assigned
     rerun(ws, "early")
     _wait_status(wait_for, ws, "early", "done")
     assert ws.JOBS["early"]["output_dir"] == first_dir
 
 
-# ================================================================ 6. восстановление с диска
+# ================================================================ 6. restore from disk
 
 def test_restore_stopped_job_stays_stopped_and_not_queued(state, _ws_module):
     ws = _ws_module
@@ -888,17 +888,17 @@ def test_restore_running_with_stop_requested_becomes_stopped(state, _ws_module):
     ws = _ws_module
     write_state(state.path, [job_dict("rr1", status="running", stop_requested=True, resumed=0,
                                       planned_outputs=["C:\\x\\a.md"], stage="останавливаю…")])
-    assert ws.restore_jobs() == 0  # не возобновляется
+    assert ws.restore_jobs() == 0  # not resumed
     job = ws.JOBS["rr1"]
     assert job["status"] == "stopped" and job["stage"] == ""
-    assert job["resumed"] == 0  # это не «прерывание», счётчик не растёт
+    assert job["resumed"] == 0  # this is not an "interruption", the counter does not grow
     assert "stop_requested" not in job and "planned_outputs" not in job
     assert state.queue.empty()
     assert "stop_requested" not in read_state(state.path)["jobs"][0]
 
 
 def test_restore_running_without_stop_still_resumes(state, _ws_module):
-    """Контроль: обычная прерванная задача по-прежнему возобновляется."""
+    """Control: a plain interrupted job is still resumed."""
     ws = _ws_module
     write_state(state.path, [job_dict("rr2", status="running", resumed=0)])
     assert ws.restore_jobs() == 1
@@ -916,7 +916,7 @@ def test_restore_then_rerun_stopped_job_queues_it(state, _ws_module):
 
 
 def test_stop_persisted_then_restart_keeps_stopped(state, _ws_module):
-    """Остановили задачу, перезапуск службы: остановленная остаётся остановленной, не запускается сама."""
+    """A job was stopped, the service restarted: the stopped job stays stopped and does not start by itself."""
     ws = _ws_module
     ws.JOBS["ps1"] = job_dict("ps1", status="queued")
     stop(ws, "ps1")
@@ -927,14 +927,14 @@ def test_stop_persisted_then_restart_keeps_stopped(state, _ws_module):
 
 
 def test_url_stopped_resume_state_survives_restart_and_rerun_continues(url_fake, state, _ws_module):
-    """Остановка после первого файла → перезапуск службы → «Запустить снова» продолжает со второго."""
+    """Stop after the first file → service restart → "Run again" continues from the second."""
     ws = _ws_module
     job = url_dict_live(ws, "rst")
     url_fake.on_transcribe = lambda rel: job.__setitem__("stop_requested", True) \
         if rel == UrlFake.ITEMS[0]["rel"] else None
     with pytest.raises(ws.JobStopped):
         runners.run_url_job(job)
-    # как в воркере: статус «остановлена», состояние продолжения остаётся, затем сохранение
+    # as in the worker: status "stopped", the resume state stays, then a save
     job.update(status="stopped", stage="")
     job.pop("stop_requested", None)
     store.save_jobs()
@@ -946,11 +946,11 @@ def test_url_stopped_resume_state_survives_restart_and_rerun_continues(url_fake,
     assert drain(state.queue) == ["rst"]
     url_fake.on_transcribe = None
     runners.run_url_job(job)
-    assert url_fake.transcribed == [i["rel"] for i in UrlFake.ITEMS]  # первый не распознан повторно
+    assert url_fake.transcribed == [i["rel"] for i in UrlFake.ITEMS]  # the first is not transcribed again
     assert job["items_done"] == 4
 
 
-# ================================================================ 7. страница (JS) — строки
+# ================================================================ 7. page (JS) — strings
 
 def test_page_wires_stop_and_rerun_endpoints(_ws_module):
     page = _ws_module.WEB_PAGE
@@ -959,13 +959,13 @@ def test_page_wires_stop_and_rerun_endpoints(_ws_module):
     assert "jobAct('\"+id+\"','rerun')" in page
 
 
-# ================================================================ 8. «Остановить все» (stop-all)
+# ================================================================ 8. "Stop all" (stop-all)
 
 STOP_ALL = "/v1/jobs/stop-all"
 
 
 class CountMgr(MgrFake):
-    """MgrFake с учётом загрузок (acquire) и вызовов unload; unload возвращает список выгруженных."""
+    """MgrFake that counts loads (acquire) and unload calls; unload returns the list of unloaded models."""
 
     def __init__(self, model=None, unload_result=("large-v3",)):
         super().__init__(model)
@@ -988,7 +988,7 @@ def _use_mgr(monkeypatch, ws, model=None, unload_result=("large-v3",)):
 
 
 def _call(ws, method, path, json_body=None, authorization=None):
-    """Запрос в ASGI-приложение без сервера; можно передать заголовок Authorization."""
+    """A request to the ASGI app without a server; an Authorization header may be passed."""
     body = json.dumps(json_body).encode("utf-8") if json_body is not None else b""
     headers = [(b"host", b"testserver"), (b"content-length", str(len(body)).encode())]
     if json_body is not None:
@@ -1027,7 +1027,7 @@ def stop_all(ws, authorization=None):
 
 
 def gate_engine(n=5):
-    """CountingEngine: на сегменте 1 сообщает reached и ждёт gate — задача «идёт», пока тест не отпустит."""
+    """CountingEngine: on segment 1 it signals reached and waits for gate — the job "runs" until the test releases it."""
     reached, gate = threading.Event(), threading.Event()
 
     def on_yield(i):
@@ -1044,7 +1044,7 @@ def _local(tmp, jid, status="queued", **kw):
 
 
 def _sentinel_runner(monkeypatch, ws):
-    """Маркер конца очереди: задача 'sentinel' сразу done; остальные — настоящий run_local_job."""
+    """End-of-queue marker: the 'sentinel' job is done at once; the others run the real run_local_job."""
     def run(job):
         if job["id"] == "sentinel":
             job.update(status="done", progress=100)
@@ -1054,14 +1054,14 @@ def _sentinel_runner(monkeypatch, ws):
     monkeypatch.setattr(runners, "run_local_job", run)
 
 
-# ---------------- пустая очередь, только очередь, без повторной загрузки
+# ---------------- empty queue, queue only, no reload
 
 def test_stop_all_empty_returns_ok_with_empty_lists(state, _ws_module, monkeypatch):
     m = _use_mgr(monkeypatch, _ws_module, unload_result=[])
     r = stop_all(_ws_module)
     assert r["status"] == 200
     assert r["json"] == {"ok": True, "stopped": [], "stopping": [], "unloaded": []}
-    assert m.unloads == 1 and m.acquired == []  # ничего не шло: выгрузка сразу
+    assert m.unloads == 1 and m.acquired == []  # nothing was running: unload at once
 
 
 def test_stop_all_only_queued_stops_each_and_unloads_immediately(state, _ws_module, monkeypatch):
@@ -1096,19 +1096,19 @@ def test_stop_all_running_and_queued_queued_never_start(worker, _ws_module, monk
     r = stop_all(ws)
     assert r["status"] == 200
     assert r["json"]["stopping"] == ["run1"] and sorted(r["json"]["stopped"]) == ["q1", "q2", "q3"]
-    assert r["json"]["unloaded"] == []  # идущая выгрузит модель сама, когда остановится
-    assert m.unloads == 0  # до остановки идущей модель не трогаем
-    # маркер кладём ПОСЛЕ stop-all: он должен запуститься, а мёртвые записи q1..q3 — нет
+    assert r["json"]["unloaded"] == []  # the running job unloads the model itself when it stops
+    assert m.unloads == 0  # the model is not touched until the running job stops
+    # the marker goes in AFTER stop-all: it must start, the dead entries q1..q3 must not
     ws.JOBS["sentinel"] = job_dict("sentinel", status="queued")
     worker.queue.put("sentinel")
     gate.set()
     _wait_status(wait_for, ws, "run1", "stopped")
-    _wait_status(wait_for, ws, "sentinel", "done")  # очередь дошла до конца: все «мёртвые» записи прочитаны
+    _wait_status(wait_for, ws, "sentinel", "done")  # the queue reached its end: all "dead" entries were read
 
     for jid in ("q1", "q2", "q3"):
         assert ws.JOBS[jid]["status"] == "stopped" and ws.JOBS[jid]["started"] is None
-    assert m.acquired == ["large-v3"] and len(eng.calls) == 1  # модель грузилась один раз — для run1
-    assert m.unloads == 1  # ровно одна выгрузка — от воркера после остановки
+    assert m.acquired == ["large-v3"] and len(eng.calls) == 1  # the model was loaded once — for run1
+    assert m.unloads == 1  # exactly one unload — from the worker after the stop
     assert "stop_requested" not in ws.JOBS["run1"]
 
 
@@ -1169,7 +1169,7 @@ def test_stop_all_running_then_restart_restores_stopped_and_queues_nothing(state
     saved = {j["id"]: j for j in read_state(state.path)["jobs"]}
     assert saved["r1"]["status"] == "running" and saved["r1"]["stop_requested"] is True
     assert saved["q1"]["status"] == "stopped"
-    # перезапуск до того, как идущая успела остановиться: её не возобновлять, очередь пуста
+    # restart before the running job managed to stop: do not resume it, the queue is empty
     with ws.JOBS_LOCK:
         ws.JOBS.clear()
     assert ws.restore_jobs() == 0
@@ -1184,8 +1184,8 @@ def test_stop_all_requires_api_key_when_set(state, _ws_module, monkeypatch):
     ws.JOBS["q1"] = job_dict("q1", status="queued")
     assert stop_all(ws)["status"] == 401
     assert stop_all(ws, authorization="Bearer wrong")["status"] == 401
-    assert stop_all(ws, authorization="secret")["status"] == 401  # без слова Bearer
-    assert ws.JOBS["q1"]["status"] == "queued" and m.unloads == 0  # отказ не меняет очередь и модель
+    assert stop_all(ws, authorization="secret")["status"] == 401  # no Bearer word
+    assert ws.JOBS["q1"]["status"] == "queued" and m.unloads == 0  # a refusal changes neither the queue nor the model
     r = stop_all(ws, authorization="Bearer secret")
     assert r["status"] == 200 and r["json"]["stopped"] == ["q1"] and m.unloads == 1
 
@@ -1202,7 +1202,7 @@ def test_stop_all_job_added_after_is_not_stopped(state, _ws_module, monkeypatch,
 
 
 def test_stop_all_running_then_rerun_completes(worker, _ws_module, monkeypatch, tmp_path, wait_for):
-    """После «Остановить все» и очередь, и идущая задача запускаются снова («Запустить снова»)."""
+    """After "Stop all" both the queued and the running job can be run again ("Run again")."""
     ws = _ws_module
     eng, reached, gate = gate_engine(n=5)
     m = _use_mgr(monkeypatch, ws, model=eng)
@@ -1220,8 +1220,8 @@ def test_stop_all_running_then_rerun_completes(worker, _ws_module, monkeypatch, 
     assert rerun(ws, "run1")["status"] == 200
     _wait_status(wait_for, ws, "run1", "done")
     assert ws.JOBS["run1"]["outputs"] and ws.JOBS["q1"]["outputs"]
-    assert len(m.acquired) == 3  # run1, q1, run1 снова
-    assert m.unloads == 1  # выгрузка только после первой остановки
+    assert len(m.acquired) == 3  # run1, q1, run1 again
+    assert m.unloads == 1  # an unload only after the first stop
 
 
 def test_stop_all_releases_wait_true_clients_queued_and_running(worker, _ws_module, monkeypatch, tmp_path,
@@ -1240,7 +1240,7 @@ def test_stop_all_releases_wait_true_clients_queued_and_running(worker, _ws_modu
     t_run = threading.Thread(target=call, args=("run", tmp_path / "run1.mp3"), daemon=True)
     t_run.start()
     wait_for(lambda: any(j["path"].endswith("run1.mp3") for j in ws.JOBS.values()), msg="run1 в очереди")
-    assert reached.wait(5)  # run1 уже идёт
+    assert reached.wait(5)  # run1 is already running
     t_q = threading.Thread(target=call, args=("queued", tmp_path / "q1.mp3"), daemon=True)
     t_q.start()
     wait_for(lambda: any(j["path"].endswith("q1.mp3") for j in ws.JOBS.values()), msg="q1 в очереди")
@@ -1252,7 +1252,7 @@ def test_stop_all_releases_wait_true_clients_queued_and_running(worker, _ws_modu
     t_q.join(5)
     assert not t_q.is_alive(), "клиент с wait=true для задачи в очереди не отпущен"
     assert results["queued"]["json"]["jobs"][0]["status"] == "stopped"
-    assert t_run.is_alive()  # идущая ещё останавливается — её клиент ждёт
+    assert t_run.is_alive()  # the running job is still stopping — its client waits
     gate.set()
     t_run.join(5)
     assert not t_run.is_alive(), "клиент с wait=true для идущей задачи не отпущен"
@@ -1268,18 +1268,18 @@ def test_stop_all_concurrent_calls_stop_each_queued_job_once(state, _ws_module, 
     results = _hammer(6, lambda: stop_all(ws))
     assert all(r["status"] == 200 for r in results)
     stopped = [jid for r in results for jid in r["json"]["stopped"]]
-    assert sorted(stopped) == sorted(ids)  # ни одна задача не потеряна и не учтена дважды
+    assert sorted(stopped) == sorted(ids)  # no job is lost or counted twice
     assert all(ws.JOBS[j]["status"] == "stopped" for j in ids)
 
 
-# ---------------- BUG: модель не выгружается, если идущая задача успела дойти до конца
+# ---------------- BUG: the model is not unloaded if the running job managed to reach the end
 
 def test_stop_all_on_last_segment_still_unloads_model(worker, _ws_module, monkeypatch, tmp_path, wait_for):
     ws = _ws_module
     reached, gate = threading.Event(), threading.Event()
 
     def on_yield(i):
-        if i == 4:  # последний из пяти сегментов
+        if i == 4:  # the last of five segments
             reached.set()
             gate.wait(5)
 
@@ -1295,11 +1295,11 @@ def test_stop_all_on_last_segment_still_unloads_model(worker, _ws_module, monkey
     worker.queue.put("sentinel")
     gate.set()
     _wait_status(wait_for, ws, "sentinel", "done")
-    assert ws.JOBS["last"]["status"] == "done"  # задача дошла до конца
-    assert m.unloads == 1  # ожидаемо: остановку запросили, модель должна уйти
+    assert ws.JOBS["last"]["status"] == "done"  # the job reached the end
+    assert m.unloads == 1  # expected: a stop was requested, the model must go
 
 
-# ---------------- авторизация, конкуренция, страница
+# ---------------- authorization, concurrency, page
 
 def _node_body(ws):
     s = ws.WEB_PAGE
@@ -1428,16 +1428,16 @@ def test_stopall_click_disables_posts_and_repolls(_ws_module):
     ]
     res = _sb_run({"body": body, "live": [], "click": cases})["click"]
     ok, with_key, unauth, net = res
-    # сразу после нажатия кнопка заблокирована, POST уходит на stop-all с заголовками hdr()
+    # right after the click the button is disabled, POST goes to stop-all with the hdr() headers
     assert ok["sync"] is True
     assert ok["calls"][0] == {"url": "/v1/jobs/stop-all", "method": "POST", "headers": {}}
-    assert ok["calls"][1]["url"] == "/v1/jobs"  # затем poll
-    assert ok["alerts"] == [] and ok["after"] is True  # нет задач — кнопка остаётся выключенной
+    assert ok["calls"][1]["url"] == "/v1/jobs"  # then poll
+    assert ok["alerts"] == [] and ok["after"] is True  # no jobs — the button stays disabled
     assert with_key["calls"][0]["headers"] == {"Authorization": "Bearer abc"}
     assert with_key["calls"][1]["headers"] == {"Authorization": "Bearer abc"}
-    assert with_key["after"] is False  # задача ещё «останавливается» — кнопка снова доступна
+    assert with_key["after"] is False  # the job is still "stopping" — the button is available again
     assert unauth["alerts"] == ["Ошибка 401: Invalid API key"]
-    assert unauth["after"] is False  # poll увидел очередь
+    assert unauth["after"] is False  # poll saw the queue
     assert net["alerts"] == ["Ошибка сети"]
 
 
@@ -1445,4 +1445,4 @@ def test_stopall_click_disables_posts_and_repolls(_ws_module):
 def test_stopall_whitespace_key_sends_no_auth_header(_ws_module):
     cases = [{"mode": {"stop": "ok", "poll": "ok", "jobs": []}, "key": "  "}]
     res = _sb_run({"body": _node_body(_ws_module), "live": [], "click": cases})["click"][0]
-    assert res["calls"][0]["headers"] == {}  # пробелы в поле ключа — то же, что пусто
+    assert res["calls"][0]["headers"] == {}  # spaces in the key field are the same as empty

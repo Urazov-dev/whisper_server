@@ -1,9 +1,9 @@
-"""Проверка API-ключа запроса (заголовок Authorization: Bearer <API_KEY>).
+"""Request API key check (header Authorization: Bearer <API_KEY>).
 
-Главное: check_auth(authorization) — 401, если ключ задан в настройках и не совпал; без ключа пускает всех.
-Зависимости: app.config (API_KEY читается при каждом вызове — подмена в тестах действует).
-Используют: app.api и роутеры app.routes.*; отдельный модуль, чтобы роутеры не импортировали app.api
-(циклический импорт: app.api подключает роутеры).
+Main: check_auth(authorization) — 401 if a key is configured and does not match; without a key everyone passes.
+Depends on: app.config (API_KEY is read on every call — test patches apply).
+Used by: app.api and the app.routes.* routers; a separate module so routers do not import app.api
+(import cycle: app.api includes the routers).
 """
 from fastapi import HTTPException
 

@@ -1,12 +1,12 @@
-"""yt-dlp: список роликов по ссылке, скачивание звука, cookies YouTube, блокировка «подтвердите, что вы не бот».
+"""yt-dlp: video list for a link, audio download, YouTube cookies, the "confirm you're not a bot" block.
 
-Главное: ytdlp_list (ролик/плейлист -> элементы), decode_ytdlp (yt_call + pipe, запасной прямой URL),
-decode_ytdlp_pipe (yt-dlp -o - | ffmpeg), decode_ytdlp_direct, yt_call (сначала без cookies, при
-блокировке — с копией cookies; _yt_blocked_until запоминает блокировку на 30 минут), has_cookies,
-clean_cookie_copies, write_cookies_file (запись файла по запросу /v1/cookies; сам эндпоинт — в app/api.py).
-Зависимости: app.config, app.errors, app.audio, app.sources.common, yt_dlp (запуском и импортом).
-Легко сломать: _yt_blocked_until переприсваивается (global) — читать/подменять только как
-youtube._yt_blocked_until; decode_ytdlp_pipe/direct, subprocess, time и _ffmpeg_cmd тесты подменяют в этом модуле.
+Main: ytdlp_list (video/playlist -> items), decode_ytdlp (yt_call + pipe, direct URL as fallback),
+decode_ytdlp_pipe (yt-dlp -o - | ffmpeg), decode_ytdlp_direct, yt_call (first without cookies, when
+blocked — with a copy of the cookies; _yt_blocked_until remembers a block for 30 minutes), has_cookies,
+clean_cookie_copies, write_cookies_file (writes the file for a /v1/cookies request; the endpoint itself is in app/api.py).
+Depends on: app.config, app.errors, app.audio, app.sources.common, yt_dlp (run and imported).
+Easy to break: _yt_blocked_until is reassigned (global) — read/patch it only as
+youtube._yt_blocked_until; tests patch decode_ytdlp_pipe/direct, subprocess, time and _ffmpeg_cmd in this module.
 """
 import contextlib
 import logging
@@ -32,7 +32,7 @@ log = logging.getLogger("whisper")
 
 BOT_CHECK_RE = re.compile(r"confirm you.{1,5}re not a bot", re.I | re.S)
 YOUTUBE_RE = re.compile(r"https?://(?:[\w-]+\.)*(?:youtube\.com|youtu\.be|youtube-nocookie\.com)(?:[:/?#]|$)", re.I)
-_yt_blocked_until = 0.0  # недавно была блокировка: не дразнить YouTube запросами без cookies
+_yt_blocked_until = 0.0  # there was a block recently: do not tease YouTube with requests without cookies
 
 
 def is_bot_check(e):
@@ -53,12 +53,12 @@ def clean_cookie_copies():
 
 
 class NotSignedIn(Exception):
-    """В присланных cookies нет признаков входа в аккаунт YouTube."""
+    """The sent cookies show no sign of a YouTube login."""
 
 
 def write_cookies_file(cookies):
-    """Netscape-файл из cookies расширения (только youtube.com) в config.COOKIES_FILE; возвращает их число.
-    NotSignedIn — вышли из аккаунта (прежний файл не трогаем), PermissionError — файл занят 5 попыток."""
+    """Netscape file from the extension's cookies (youtube.com only) into config.COOKIES_FILE; returns their count.
+    NotSignedIn — logged out (the previous file is left alone), PermissionError — the file was busy for 5 attempts."""
     lines, names = ["# Netscape HTTP Cookie File"], set()
     for c in cookies:
         host = c.domain.lstrip(".").lower()
@@ -79,7 +79,7 @@ def write_cookies_file(cookies):
             try:
                 os.replace(tmp, config.COOKIES_FILE)
                 break
-            except PermissionError:  # Windows: файл как раз копирует yt_call
+            except PermissionError:  # Windows: yt_call may be copying the file right now
                 if attempt == 4:
                     raise
                 time.sleep(0.2)
@@ -90,8 +90,8 @@ def write_cookies_file(cookies):
 
 
 def yt_call(url, fn):
-    """fn(cookiefile | None): сначала без cookies, при блокировке YouTube — с ними (аккаунт под
-    автоматические запросы попадает, только когда иначе никак). Не вышло — YtBlocked."""
+    """fn(cookiefile | None): first without cookies, when YouTube blocks — with them (the account is exposed to
+    automated requests only when there is no other way). If that fails — YtBlocked."""
     global _yt_blocked_until
     if not YOUTUBE_RE.match(url):
         return fn(None)
@@ -105,8 +105,8 @@ def yt_call(url, fn):
                 raise YtBlocked(True) from None
             _yt_blocked_until = time.time() + 1800
             log.info("YouTube bot check, retrying with cookies")
-    # yt-dlp дописывает файл cookies при выходе — даём копию, чтобы не спорить с расширением
-    # (рядом с оригиналом, не в общем %TEMP%; остатки после сбоя убирает clean_cookie_copies)
+    # yt-dlp rewrites the cookies file on exit — give it a copy so it does not fight the extension
+    # (next to the original, not in the shared %TEMP%; clean_cookie_copies removes leftovers after a crash)
     src = Path(config.COOKIES_FILE)
     fd, tmp = tempfile.mkstemp(prefix=src.name + ".", suffix=".use", dir=src.resolve().parent)
     os.close(fd)
@@ -123,7 +123,7 @@ def yt_call(url, fn):
 
 
 def decode_ytdlp_pipe(url, fmt, cookies=None):
-    # yt-dlp кладёт фрагменты (--FragN) в текущую папку; убитый не успевает их убрать
+    # yt-dlp puts fragments (--FragN) into the current folder; a killed one cannot clean them up
     cwd = tempfile.mkdtemp(prefix="whisper-dl-")
     try:
         return _decode_ytdlp_pipe(url, fmt, cookies, cwd)
@@ -132,14 +132,14 @@ def decode_ytdlp_pipe(url, fmt, cookies=None):
 
 
 def _decode_ytdlp_pipe(url, fmt, cookies, cwd):
-    """yt-dlp -o - | ffmpeg -i pipe:0. yt-dlp сам качает кусками/фрагментами (YouTube, HLS, DASH)."""
+    """yt-dlp -o - | ffmpeg -i pipe:0. yt-dlp downloads in chunks/fragments itself (YouTube, HLS, DASH)."""
     ydl = subprocess.Popen(
         [sys.executable, "-m", "yt_dlp", "-f", fmt, "-o", "-", "--no-playlist", "--no-part",
          "--quiet", "--no-warnings", "--no-progress", *(["--cookies", cookies] if cookies else []), url],
         stdout=subprocess.PIPE, stderr=subprocess.PIPE, cwd=cwd)
     ff = subprocess.Popen(_ffmpeg_cmd("pipe:0"), stdin=ydl.stdout,
                           stdout=subprocess.PIPE, stderr=subprocess.PIPE)
-    ydl.stdout.close()  # чтобы yt-dlp получил EPIPE, если ffmpeg завершится раньше
+    ydl.stdout.close()  # so yt-dlp gets EPIPE if ffmpeg exits first
     ydl_err = []
     t = threading.Thread(target=lambda: ydl_err.append(ydl.stderr.read()), daemon=True)
     t.start()
@@ -150,14 +150,14 @@ def _decode_ytdlp_pipe(url, fmt, cookies, cwd):
     if ydl.returncode != 0 or ff.returncode != 0:
         msg = (b"".join(ydl_err) or ff_err).decode("utf-8", "replace").strip()
         bot = BOT_CHECK_RE.search(err_text(msg))
-        if bot:  # целиком: обрезка до 500 знаков могла бы срезать признак блокировки
+        if bot:  # the whole text: cutting to 500 characters could cut off the block marker
             raise RuntimeError(f"yt-dlp: {bot.group(0)}")
         raise RuntimeError(f"yt-dlp/ffmpeg: {msg[-500:]}")
     return _pcm(out, url)
 
 
 def decode_ytdlp_direct(url, fmt, cookies=None):
-    """Запасной путь: прямой URL выбранного формата -> ffmpeg (умеет seek, если moov в конце mp4)."""
+    """Fallback: the direct URL of the chosen format -> ffmpeg (can seek if moov is at the end of the mp4)."""
     from yt_dlp import YoutubeDL
     with YoutubeDL({"quiet": True, "no_warnings": True, "format": fmt, "noplaylist": True,
                     "socket_timeout": 30, **({"cookiefile": cookies} if cookies else {})}) as ydl:
@@ -190,7 +190,7 @@ def _decode_ytdlp(url, fmt, cookies):
             raise RuntimeError(f"{e}; direct: {e2}") from None
 
 
-# --- онлайн-видео и плейлисты (всё, что умеет yt-dlp)
+# --- online video and playlists (anything yt-dlp supports)
 def ytdlp_list(url):
     return yt_call(url, lambda cookies: _ytdlp_list(url, cookies))
 

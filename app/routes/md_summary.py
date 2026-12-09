@@ -1,10 +1,10 @@
-"""Эндпоинт POST /v1/summary/md: загрузить готовые .md и поставить задачи «только саммари».
+"""Endpoint POST /v1/summary/md: upload ready .md files and queue "summary only" jobs.
 
-Главное: router (APIRouter); summarize_md_files — проверка ключа, только *.md, сохранение в INBOX_DIR/<дата>/,
-проверка каждого файла (read_md), затем задачи; несколько файлов — пачка (Whisper выгружается).
-Ответ: {"jobs": [...]} как у /v1/upload; 400 — не .md, пустой, не UTF-8 или больше лимита (сохранённые
-файлы этого запроса удаляются, задачи не ставятся).
-Зависимости: app.auth, app.uploads, app.jobs.md_summary, app.jobs.store. Подключается в app.api.
+Main: router (APIRouter); summarize_md_files — key check, *.md only, saving to INBOX_DIR/<date>/,
+checking every file (read_md), then the jobs; several files form a batch (Whisper is unloaded).
+Response: {"jobs": [...]} as in /v1/upload; 400 — not .md, empty, not UTF-8 or over the limit (files saved
+by this request are deleted, no jobs are queued).
+Depends on: app.auth, app.uploads, app.jobs.md_summary, app.jobs.store. Included in app.api.
 """
 from typing import List
 
@@ -33,7 +33,7 @@ def summarize_md_files(
         for uf in files:
             saved.append(uploads.save_upload(uf, folder, max_bytes=md_summary.MAX_MD_BYTES, suffix=".md"))
             md_summary.read_md(saved[-1])
-    except Exception as e:  # ничего из этого запроса не оставлять: ни при плохом файле, ни при ошибке диска
+    except Exception as e:  # keep nothing from this request: neither on a bad file nor on a disk error
         for p in saved:
             p.unlink(missing_ok=True)
         if isinstance(e, (uploads.UploadTooLarge, md_summary.MdError)):

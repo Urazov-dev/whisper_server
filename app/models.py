@@ -1,11 +1,11 @@
-"""Модели Whisper: загрузка по требованию, кэш по имени, выгрузка простаивающих, освобождение памяти GPU.
+"""Whisper models: load on demand, cache by name, unload idle ones, free GPU memory.
 
-Главное: ModelManager (слоты {model, batched, last_used, active}; acquire/release считают активных
-пользователей слота; unload выгружает только неактивные, по таймауту IDLE_TIMEOUT — фоновый _reaper) и
-единственный экземпляр manager; infer_lock — одна транскрипция за раз (бережём VRAM).
-Зависимости: app.config (DEVICE, COMPUTE_TYPE, CPU_THREADS, MODEL_DIR, IDLE_TIMEOUT), faster_whisper.
-Легко сломать: manager читать как models.manager (тесты подменяют его на модуле); настройки — только
-config.X; unload обязан вызывать gc.collect() после сброса ссылок, иначе VRAM не освободится.
+Main: ModelManager (slots {model, batched, last_used, active}; acquire/release count active
+users of a slot; unload unloads only inactive ones, by IDLE_TIMEOUT — the background _reaper) and
+the single instance manager; infer_lock — one transcription at a time (saves VRAM).
+Depends on: app.config (DEVICE, COMPUTE_TYPE, CPU_THREADS, MODEL_DIR, IDLE_TIMEOUT), faster_whisper.
+Easy to break: read manager as models.manager (tests patch it on the module); settings only as
+config.X; unload must call gc.collect() after dropping references, otherwise VRAM is not freed.
 """
 import gc
 import logging
@@ -23,7 +23,7 @@ class ModelManager:
     def __init__(self):
         self._slots = {}
         self._lock = threading.Lock()
-        self.infer_lock = threading.Lock()  # одна транскрипция за раз (бережём VRAM)
+        self.infer_lock = threading.Lock()  # one transcription at a time (saves VRAM)
         threading.Thread(target=self._reaper, daemon=True).start()
 
     def acquire(self, name):

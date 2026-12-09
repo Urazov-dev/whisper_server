@@ -1,12 +1,12 @@
-"""Общее для источников по ссылке: безопасные имена, ffmpeg по URL, «убиваемое» скачивание.
+"""Shared code for link sources: safe names, ffmpeg from a URL, a "killable" download.
 
-Главное: decode_url (ffmpeg читает URL напрямую, процесс держит _killable), _killable (пока идёт
-скачивание, «Остановить»/✕ убивают дерево процессов сразу, а в этапе задачи растёт время), _DL
-(thread-local: задача, для которой поток качает звук), JOBS_LOCK (замок хранилища задач; живёт в
-app.jobs.store, тут импортируется), _part/_safe_name/_is_media/_split_rel/_too_many, HTTP_TIMEOUT, BROWSER_UA.
-Зависимости: app.config, app.audio, app.errors, app.jobs.store (только JOBS_LOCK). whisper_server импортировать нельзя (цикл).
-Легко сломать: _DL, subprocess, time и _ffmpeg_cmd тесты подменяют в ЭТОМ модуле, не в whisper_server;
-JOBS_LOCK — один объект из app.jobs.store (здесь не создавать заново); app.jobs.store не должен импортировать app.sources (цикл).
+Main: decode_url (ffmpeg reads the URL directly, the process is held by _killable), _killable (while a
+download runs, "Stop"/✕ kill the process tree at once, and the job stage shows a growing time), _DL
+(thread-local: the job this thread downloads audio for), JOBS_LOCK (the job store lock; lives in
+app.jobs.store, imported here), _part/_safe_name/_is_media/_split_rel/_too_many, HTTP_TIMEOUT, BROWSER_UA.
+Depends on: app.config, app.audio, app.errors, app.jobs.store (only JOBS_LOCK). Must not import whisper_server (cycle).
+Easy to break: tests patch _DL, subprocess, time and _ffmpeg_cmd in THIS module, not in whisper_server;
+JOBS_LOCK is the one object from app.jobs.store (never recreate it here); app.jobs.store must not import app.sources (cycle).
 """
 import contextlib
 import os
@@ -30,7 +30,7 @@ def _safe_name(name):
 
 
 def _part(name):
-    """Безопасное имя файла/папки для Windows, не длиннее 120 символов."""
+    """A safe Windows file/folder name, at most 120 characters."""
     return _safe_name(name)[:120].strip(" .") or "audio"
 
 
@@ -39,7 +39,7 @@ def _is_media(name, mime=""):
 
 
 def _split_rel(rel):
-    """'Папка/Подпапка/Доклад.mp4' -> ('Папка/Подпапка', 'Доклад'); расширение срезается, только если это медиа."""
+    """'Folder/Sub/Talk.mp4' -> ('Folder/Sub', 'Talk'); the extension is cut only if it is media."""
     parts = rel.split("/")
     name = parts[-1]
     stem = Path(name).stem if Path(name).suffix.lower() in config.AUDIO_EXTS else name
@@ -51,13 +51,13 @@ def _too_many(items):
         raise RuntimeError(f"Больше {config.URL_MAX_ITEMS} файлов по ссылке (URL_MAX_ITEMS)")
 
 
-_DL = threading.local()  # .job — задача, для которой этот поток сейчас скачивает звук
+_DL = threading.local()  # .job — the job this thread is downloading audio for right now
 
 
 def _kill_tree(p):
     if p.poll() is not None:
         return
-    if os.name == "nt":  # yt-dlp мог запустить свои ffmpeg/deno
+    if os.name == "nt":  # yt-dlp may have started its own ffmpeg/deno
         with contextlib.suppress(Exception):
             subprocess.run(["taskkill", "/F", "/T", "/PID", str(p.pid)], capture_output=True, timeout=10)
     with contextlib.suppress(OSError):
@@ -66,8 +66,8 @@ def _kill_tree(p):
 
 @contextlib.contextmanager
 def _killable(*procs):
-    """Пока идёт скачивание: «Остановить» и ✕ убивают процессы сразу (иначе ждали бы конца скачивания),
-    а в этапе задачи растёт время — видно, что она не зависла."""
+    """While a download runs: "Stop" and ✕ kill the processes at once (otherwise they would wait for the download),
+    and the job stage shows a growing time — so it is visibly not stuck."""
     job = getattr(_DL, "job", None)
     if job is None:
         yield
@@ -77,12 +77,12 @@ def _killable(*procs):
     def watch():
         while not done.wait(0.5):
             if job.get("stop_requested"):
-                for p in procs:  # не убился — ещё раз на следующем шаге
+                for p in procs:  # not killed — try again on the next step
                     _kill_tree(p)
                 continue
             sec = int(time.time() - t0)
             if sec >= 10:
-                with JOBS_LOCK:  # не затереть «останавливаю…»
+                with JOBS_LOCK:  # do not overwrite "stopping…"
                     if not job.get("stop_requested") and not done.is_set():
                         job["stage"] = f"{base} · {sec // 60}:{sec % 60:02d}"
 
