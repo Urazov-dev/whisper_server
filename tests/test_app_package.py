@@ -1,7 +1,7 @@
-"""Пакет app (саммари вынесено из whisper_server.py): порядок импорта, один JobStopped, логгер, нет циклов.
+"""The app package (summary moved out of whisper_server.py): import order, a single JobStopped, the logger, no cycles.
 
-Главное: настройки LLM_* и SUMMARY_* из whisper.env должны примениться (app импортируется после
-загрузки whisper.env), а app не должен импортировать whisper_server."""
+Main: LLM_* and SUMMARY_* settings from whisper.env must apply (app is imported after
+whisper.env is loaded), and app must not import whisper_server."""
 import logging
 import os
 import re

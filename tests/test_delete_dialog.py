@@ -1,7 +1,7 @@
-"""Окно ✕ на веб-странице: <dialog id=deldlg> с тремя кнопками, запросы DELETE и i18n.
+"""The ✕ dialog on the web page: <dialog id=deldlg> with three buttons, DELETE requests and i18n.
 
-Работает в node с мини-DOM из test_summary.run_page. Стабы showModal/close — в pre-коде:
-в фейковом DOM диалога нет, поэтому open/close только записываются в __api.log."""
+Runs in node with the mini-DOM from test_summary.run_page. showModal/close stubs are in the pre-code:
+the fake DOM has no dialog, so open/close are only recorded in __api.log."""
 import json
 
 import pytest
@@ -34,7 +34,7 @@ def i18n_js(key):
     return f"__api.all.find((e) => e.dataset.i18n === {json.dumps(key)}).textContent"
 
 
-# ---------------------------------------------------------------- разметка (строки)
+# ---------------------------------------------------------------- markup (strings)
 
 def test_dialog_markup_before_script_with_three_actions(ws):
     page = ws.WEB_PAGE
@@ -56,7 +56,7 @@ def test_i18n_keys_exist_in_both_languages(ws):
         assert f"{key}:" in en_block and f"{key}:" in ru_block
 
 
-# ---------------------------------------------------------------- ✕ в таблице
+# ---------------------------------------------------------------- ✕ in the table
 
 @pytest.mark.parametrize("status", ["done", "stopped", "error", "queued", "running"])
 @needs_node
@@ -81,7 +81,7 @@ def test_delete_button_titles_per_language(ws):
     assert "title='Delete…'" in en_run and "title='Удалить…'" in ru_run
 
 
-# ---------------------------------------------------------------- окно подтверждения
+# ---------------------------------------------------------------- the confirmation dialog
 
 @needs_node
 def test_open_for_queued_job_shows_plain_question(ws):
@@ -162,7 +162,7 @@ def test_error_response_shows_alert_with_status(ws):
 
 @needs_node
 def test_not_found_is_silent(ws):
-    """404 — задачи уже нет (удалена в другой вкладке): ошибки не показываем, список обновляем."""
+    """404 — the job is already gone (deleted in another tab): no error shown, the list is refreshed."""
     pre = SETUP + "delJob('x1', false); delDo(false);"
     out = run_page(ws, jobs=[job("done")], pre=pre, expr="JSON.stringify(null)",
                    postStatus=404, postText="{}")

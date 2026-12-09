@@ -1,7 +1,7 @@
-"""Индекс разделов в md-саммари: add_index / _slug / _clean_heading / write_summary.
+"""Section index in a summary md: add_index / _slug / _clean_heading / write_summary.
 
-Чистые функции, офлайн: модель и сеть не нужны (для части с частями и склейкой текстовая модель
-подменена заглушкой). Эталонный GitHub-slug и проверка номеров строк написаны здесь независимо от кода."""
+Pure functions, offline: no model or network needed (for the parts-and-merge case the text model
+is a stub). The reference GitHub slug and the line-number check are written here independently of the code."""
 import contextlib
 import importlib
 import json
@@ -22,8 +22,8 @@ FENCE = re.compile(r"^\s*(```|~~~)")
 
 
 def gh_slug(h):
-    """Эталон GitHub (github-slugger): нижний регистр, пробел -> '-', убрать знаки пунктуации и символы;
-    буквы, цифры, диакритика (категория M), '-' и '_' остаются."""
+    """GitHub reference (github-slugger): lower case, space -> '-', drop punctuation and symbols;
+    letters, digits, diacritics (category M), '-' and '_' stay."""
     out = []
     for c in h.lower():
         if c == " ":
@@ -34,7 +34,7 @@ def gh_slug(h):
 
 
 def file_headings(lines):
-    """Номера строк (1-based) заголовков ## вне блоков кода — по готовому файлу."""
+    """Line numbers (1-based) of ## headings outside code blocks — from the finished file."""
     res, fence = [], False
     for n, line in enumerate(lines, 1):
         if FENCE.match(line):
@@ -50,8 +50,8 @@ def parse_rows(out):
 
 
 def check_index(out, expect_rows=None):
-    """Проверка готового файла: каждая строка индекса ведёт на свой заголовок, диапазон строк точно
-    покрывает раздел (первая строка — заголовок, последняя — непустая перед следующим ## или концом)."""
+    """Check of the finished file: every index row leads to its heading, the line range exactly
+    covers the section (first line — the heading, last — the non-empty line before the next ## or the end)."""
     lines = out.split("\n")
     rows = parse_rows(out)
     heads = file_headings(lines)
@@ -76,11 +76,11 @@ def run(text, title="Summary: lec.mp3", lang="en"):
 
 
 def sec(*heads_bodies):
-    """Собрать текст: пары (заголовок, тело)."""
+    """Build the text: (heading, body) pairs."""
     return "\n".join(f"## {h}\n{b}" for h, b in heads_bodies)
 
 
-# ---------------------------------------------------------------- структура индекса
+# ---------------------------------------------------------------- index structure
 
 def test_basic_index_table_and_labels():
     out = run("## Overview\n> about the talk\nbody one\n\n## Key points\n- [00:01:00] point\n")
@@ -104,7 +104,7 @@ def test_ranges_consistent_with_trailing_blank_lines_and_subheadings():
 def test_last_section_runs_to_end_of_file():
     out = run("## A\na\n\n## B\nb1\nb2\nb3")
     rows = check_index(out, expect_rows=2)
-    assert int(rows[1]["e"]) == len(out.split("\n")) - 1  # последняя строка тела, без хвостового \n
+    assert int(rows[1]["e"]) == len(out.split("\n")) - 1  # the last body line, without the trailing \n
 
 
 def test_section_with_only_heading_is_single_line_range():
@@ -131,7 +131,7 @@ def test_fewer_than_two_sections_keeps_old_format(text):
 
 
 def test_empty_heading_marks_do_not_count_as_section_text():
-    # "##" без текста не заголовок; "## " с пробелом в конце — тоже
+    # "##" without text is not a heading; "## " with a trailing space neither
     assert run("##\n## \nbody") == "# Summary: lec.mp3\n\n##\n## \nbody\n"
 
 
@@ -148,7 +148,7 @@ def test_large_summary_many_sections_fast_and_consistent():
     check_index(out, expect_rows=400)
 
 
-# ---------------------------------------------------------------- блоки кода
+# ---------------------------------------------------------------- code blocks
 
 def test_heading_inside_backtick_fence_is_hidden():
     out = run("## A\nx\n```\n## fake\n```\n## B\ny")
@@ -169,7 +169,7 @@ def test_fence_with_info_string_is_fence():
 def test_section_range_spans_fenced_block():
     out = run("## A\nx\n```\n## fake\n```\nafter fence\n## B\ny")
     rows = check_index(out, expect_rows=2)
-    # раздел A включает блок кода и строку после него; B начинается сразу за ними
+    # section A includes the code block and the line after it; B starts right after them
     assert int(rows[0]["e"]) == int(rows[1]["s"]) - 1
     assert out.split("\n")[int(rows[0]["e"]) - 1] == "after fence"
 
@@ -188,7 +188,7 @@ def test_only_heading_before_unclosed_fence_gives_no_index():
 
 def test_indented_heading_is_not_indexed():
     out = run("## A\na\n   ## B\nb")
-    assert out == "# Summary: lec.mp3\n\n## A\na\n   ## B\nb\n"  # один раздел — без индекса
+    assert out == "# Summary: lec.mp3\n\n## A\na\n   ## B\nb\n"  # one section — no index
 
 
 def test_tilde_inside_backtick_fence_does_not_close_it():
@@ -211,7 +211,7 @@ def test_four_space_indented_fence_is_not_a_fence():
     assert [r["h"] for r in parse_rows(out)] == ["A", "B"]
 
 
-# ---------------------------------------------------------------- slug (как у GitHub)
+# ---------------------------------------------------------------- slug (as on GitHub)
 
 @pytest.mark.parametrize("heading, anchor", [
     ("Hello World", "hello-world"),
@@ -248,7 +248,7 @@ def test_hebrew_niqqud_heading_text_is_preserved():
     assert "## שָׁלוֹם" in out.split("\n")
 
 
-# ---------------------------------------------------------------- дубликаты
+# ---------------------------------------------------------------- duplicates
 
 def test_duplicate_headings_get_numbered_and_stay_linkable():
     out = run(sec(("Overview", "a"), ("Overview", "b"), ("Overview", "c")))
@@ -295,7 +295,7 @@ def test_repeated_overview_from_summary_parts_is_deduplicated():
     assert len({r["a"] for r in rows}) == 4
 
 
-# ---------------------------------------------------------------- очистка заголовков
+# ---------------------------------------------------------------- heading cleanup
 
 @pytest.mark.parametrize("raw", [
     "A | B [c] #d: `e` *f* _g_",
@@ -310,9 +310,9 @@ def test_special_characters_in_heading_do_not_break_the_row(raw):
     out = run(sec((raw, "a"), ("Other", "b")))
     rows = check_index(out, expect_rows=2)
     row_lines = [l for l in out.split("\n") if l.startswith("| [")]
-    assert all(l.count("|") == 5 for l in row_lines), row_lines  # 4 ячейки, без лишних |
+    assert all(l.count("|") == 5 for l in row_lines), row_lines  # 4 cells, no extra |
     assert "[[#" + rows[0]["h"] + "]]" in out
-    for inner in re.findall(r"\[\[#(.*?)\]\]", out):  # в Obsidian-ссылке нет запрещённых знаков
+    for inner in re.findall(r"\[\[#(.*?)\]\]", out):  # no forbidden characters in the Obsidian link
         assert not re.search(r"[\[\]|#:]", inner), inner
 
 
@@ -332,7 +332,7 @@ def test_heading_emoji_is_removed_from_file_heading():
     assert "## Start here" in out.split("\n")
 
 
-# ---------------------------------------------------------------- описания
+# ---------------------------------------------------------------- descriptions
 
 def test_missing_description_gives_empty_cell():
     out = run(sec(("A", "plain text"), ("B", "> desc")))
@@ -377,7 +377,7 @@ def test_description_with_u2028_does_not_leak_into_the_file():
     assert "\u2028" not in out
 
 
-# ---------------------------------------------------------------- переводы строк
+# ---------------------------------------------------------------- line breaks
 
 def test_crlf_text_is_normalised():
     out = run("## A\r\n> d\r\nx\r\n\r\n## B\r\ny\r\n")
@@ -407,7 +407,7 @@ def test_unusual_separators_do_not_merge_sections(sep):
     assert [r["h"] for r in parse_rows(out)] == ["A", "B"]
 
 
-# ---------------------------------------------------------------- заголовок отчёта
+# ---------------------------------------------------------------- report title
 
 def test_title_with_special_characters_is_not_in_index_rows():
     out = run("## A\na\n## B\nb", title="Summary: a | b [c] #d `e` *f*")
@@ -420,7 +420,7 @@ def test_title_with_newline_keeps_line_ranges_exact():
     check_index(out, expect_rows=2)
 
 
-# ---------------------------------------------------------------- языки
+# ---------------------------------------------------------------- languages
 
 def test_ru_labels_and_note():
     out = run("## Тезисы\nx\n## Выводы\ny", title="Саммари: лекция", lang="ru")
@@ -536,10 +536,10 @@ def test_concurrent_add_index_calls_are_independent():
     assert results and all(r == expected for r in results)
 
 
-# ---------------------------------------------------------------- части + склейка
+# ---------------------------------------------------------------- parts + merge
 
 class _FakeLLM:
-    """Заглушка текстовой модели: ответы по порядку вызовов; без сети и без llama-server."""
+    """Text model stub: answers in call order; no network and no llama-server."""
 
     def __init__(self, answers):
         self.answers = list(answers)
@@ -569,7 +569,7 @@ def test_parts_then_merge_produce_one_consistent_index(out_dir, monkeypatch):
     fake = _FakeLLM([part1, part2, part3, merged])
     monkeypatch.setattr(llm_mod, "llm", fake)
     result = ws.summarize_md(md, "ru")
-    assert len(fake.calls) == 4  # три части и склейка
+    assert len(fake.calls) == 4  # three parts and a merge
     paths = ws.write_summary(result, out_dir, "parts", ["md"], "ru", "лекция.mp3")
     text = open(paths[0], encoding="utf-8").read()
     rows = check_index(text, expect_rows=5)
@@ -578,7 +578,7 @@ def test_parts_then_merge_produce_one_consistent_index(out_dir, monkeypatch):
 
 
 def test_parts_with_concatenated_duplicates_are_numbered(out_dir):
-    # если склейка не сработала и части слиплись: повторы заголовков получают номера, а не ломают ссылки
+    # if the merge failed and parts stuck together: repeated headings get numbers instead of breaking links
     joined = "\n---\n".join([sec(("Overview", "p1"), ("Тезисы", "t1")),
                              sec(("Overview", "p2"), ("Тезисы", "t2"))])
     rows = check_index(run(joined, lang="ru"), expect_rows=4)

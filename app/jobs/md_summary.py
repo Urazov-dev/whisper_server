@@ -1,12 +1,12 @@
-"""Задача «саммари из готового .md»: без распознавания, Whisper не нужен.
+"""Job "summary from a ready .md": no transcription, Whisper is not needed.
 
-Главное: read_md(path) — текст .md или MdError (нет файла, больше MAX_MD_BYTES, не UTF-8, пусто);
-enqueue_md_summary(md_path, out_dir, deferred) — задача kind="md" в общей очереди; run_md_job(job) — её
-выполнение воркером: саммари тем же store.job_summary, прогресс 0–100, ошибка саммари = ошибка задачи.
-Несколько .md разом — пачка (deferred=True): перед саммари enter_summary_phase выгружает Whisper и ставит
-текстовую модель целиком на GPU, как у пачки аудио (вариант А).
-Зависимости: app.jobs.store, app.jobs.runners (enter_summary_phase), app.render, app.summary.summarize.
-Легко сломать: результат — summary_<имя>.<формат> рядом с .md (write_summary перезаписывает одноимённый).
+Main: read_md(path) — the .md text or MdError (no file, larger than MAX_MD_BYTES, not UTF-8, empty);
+enqueue_md_summary(md_path, out_dir, deferred) — a kind="md" job in the shared queue; run_md_job(job) — its
+execution by the worker: the summary via the same store.job_summary, progress 0–100, a summary error = a job error.
+Several .md at once form a batch (deferred=True): before the summaries enter_summary_phase unloads Whisper and puts
+the text model fully on the GPU, as for an audio batch (variant A).
+Depends on: app.jobs.store, app.jobs.runners (enter_summary_phase), app.render, app.summary.summarize.
+Easy to break: the result is summary_<name>.<format> next to the .md (write_summary overwrites a same-named one).
 """
 import logging
 import uuid
@@ -18,7 +18,7 @@ from app.summary.summarize import _md_lang, _summary_lang
 
 log = logging.getLogger("whisper")
 
-MAX_MD_BYTES = 10 * 1024 * 1024  # расшифровка 4 ч — около 250 КБ
+MAX_MD_BYTES = 10 * 1024 * 1024  # a 4 h transcript is about 250 KB
 
 
 class MdError(ValueError):
@@ -62,13 +62,13 @@ def run_md_job(job):
     job.update(status="running", started=now_iso())
     md = Path(job["path"])
     text = read_md(md)
-    if job.get("summary_deferred"):  # снимается в конце: после перезапуска пачка снова готовит GPU
+    if job.get("summary_deferred"):  # cleared at the end: after a restart the batch prepares the GPU again
         runners.enter_summary_phase(job)
     job.pop("summary_error", None)
-    # язык саммари: из шапки .md (language:), иначе выбранный на странице (summary_lang), а не en
+    # summary language: from the .md header (language:), otherwise the one chosen on the page (summary_lang), not en
     outputs = store.job_summary(job, text, Path(job["output_dir"]), md.stem, md.name, base=0, span=100,
                                 detected=_md_lang(text) or job.get("summary_lang"))
-    if not outputs:  # у задачи «только саммари» другого результата нет — это ошибка задачи
+    if not outputs:  # a summary-only job has no other result — this is a job error
         raise RuntimeError(job.pop("summary_error", None) or "саммари не сделано")
     job.pop("summary_deferred", None)
     job.update(status="done", progress=100, outputs=list(outputs), summary_outputs=list(outputs), stage="")

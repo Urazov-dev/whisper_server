@@ -1,7 +1,7 @@
-"""Микро-статус в заголовке страницы (live(all) в WEB_PAGE).
+"""The micro status in the page header (live(all) in WEB_PAGE).
 
-Строковые проверки разметки плюс запуск JS-функций live() и poll() в node с минимальным фейковым DOM.
-Если node не найден, JS-тесты пропускаются."""
+String checks of the markup plus running the JS functions live() and poll() in node with a minimal fake DOM.
+If node is not found, the JS tests are skipped."""
 import json
 import shutil
 import subprocess
@@ -10,7 +10,7 @@ import pytest
 
 NODE = shutil.which("node")
 
-# Раннер: получает на stdin {"body": ..., "cases": [...]} и печатает JSON-результаты.
+# Runner: reads {"body": ..., "cases": [...]} on stdin and prints JSON results.
 RUNNER_JS = r"""
 const fs = require('fs');
 // страница по умолчанию английская; эти проверки — на русских подписях
@@ -187,7 +187,7 @@ def node_required():
         pytest.skip("node не найден: JS-проверки live() пропущены")
 
 
-# ---------- строковые проверки разметки ----------
+# ---------- markup string checks ----------
 
 def test_header_has_live_indicator_markup(ws):
     page = ws.WEB_PAGE
@@ -225,7 +225,7 @@ def test_live_uses_items_done_plus_errors_plus_one(ws):
     assert 'txt=tot>1?Math.min(seen+1,tot)+"/"+tot:(run.progress||0)+"%";' in page
 
 
-# ---------- JS: live() в node ----------
+# ---------- JS: live() in node ----------
 
 @pytest.mark.parametrize("case_id,jobs,expected", LIVE_CASES, ids=[c[0] for c in LIVE_CASES])
 def test_live_computed_text_class_title(ws, node_required, case_id, jobs, expected):
@@ -249,10 +249,10 @@ def test_live_resets_to_idle_after_jobs_finish(ws, node_required):
     assert res[1] == {"text": "", "on": False, "title": "Очередь пуста", "doc": "Whisper"}
 
 
-# ---------- JS: poll() в node ----------
+# ---------- JS: poll() in node ----------
 
 def test_poll_passes_jobs_beyond_30_to_live(ws, node_required):
-    """live() получает полный список, поэтому работающая задача на 35-й позиции тоже видна."""
+    """live() gets the full list, so a running job at position 35 is visible too."""
     jobs = [_job(status="done", progress=100) for _ in range(34)] + [_job(**RUNNING_URL)]
     res = _run_node(_full_body(ws), polls=[{"jobs": jobs, "second": "ok"}])["poll"][0]
     assert res["first"]["text"] == "1/76"
@@ -283,8 +283,8 @@ def test_poll_http_error_resets_indicator(ws, node_required):
 
 
 def test_render_error_does_not_show_no_connection(ws, node_required):
-    """Ошибка отрисовки списка (например, у done-задачи нет outputs) — это не «нет связи»."""
-    jobs = [_job(status="done", progress=100)] + [_job(**RUNNING_URL)]  # у _job нет outputs
+    """A list rendering error (e.g. a done job without outputs) is not "no connection"."""
+    jobs = [_job(status="done", progress=100)] + [_job(**RUNNING_URL)]  # _job has no outputs
     res = _run_node(_full_body(ws), polls=[{"jobs": jobs, "second": "ok"}])["poll"][0]
     assert res["first"]["text"] == "1/76" and res["first"]["on"] is True
 
@@ -292,7 +292,7 @@ def test_render_error_does_not_show_no_connection(ws, node_required):
 @pytest.mark.parametrize("mode,text", [("status500", "ошибка 500"), ("badjson", "ошибка ответа"),
                                        ("throw", "нет связи"), ("status", "нет доступа")])
 def test_poll_failure_sets_amber_state_and_restores_title(ws, node_required, mode, text):
-    """Ревью п.5: класс off, текст по виду сбоя, название вкладки без старого счётчика."""
+    """Review item 5: the off class, the text by the kind of failure, the tab title without the old counter."""
     res = _run_node(_full_body(ws), polls=[{"jobs": [_job(**RUNNING_URL)], "second": mode}])["poll"][0]
     assert res["first"]["on"] is True
     assert res["second"]["text"] == text
@@ -301,6 +301,6 @@ def test_poll_failure_sets_amber_state_and_restores_title(ws, node_required, mod
 
 
 def test_poll_hanging_request_times_out_to_no_connection(ws, node_required):
-    """Ревью п.1: запрос без ответа отменяется через 8 с, индикатор — «нет связи»."""
+    """Review item 1: a request without an answer is aborted after 8 s, the indicator shows "no connection"."""
     res = _run_node(_full_body(ws), polls=[{"jobs": [_job(**RUNNING_URL)], "second": "hang"}])["poll"][0]
     assert res["second"]["text"] == "нет связи" and res["second"]["off"] is True

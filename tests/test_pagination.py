@@ -1,4 +1,4 @@
-"""Веб-страница: список задач по 20 на страницу, до 10 страниц."""
+"""Web page: the job list 20 per page, up to 10 pages."""
 import json
 
 import pytest

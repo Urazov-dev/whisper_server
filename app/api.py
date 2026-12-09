@@ -1,12 +1,12 @@
-"""HTTP API: приложение FastAPI (app) и все эндпоинты, модели запросов, веб-страница.
+"""HTTP API: the FastAPI application (app) and all endpoints, request models, the web page.
 
-Главное: app, check_auth/resolve_model/parse_formats/check_allowed_path, /v1/local/transcribe, /v1/url/transcribe,
-/v1/upload, /v1/jobs* (тонкие обёртки над app.jobs.worker), /v1/cookies, /v1/audio/transcriptions, /, /health, /unload.
-Новые группы эндпоинтов — в app.routes.* (APIRouter), здесь только include_router.
-Зависимости: app.auth, app.uploads, app.routes, app.jobs.{store,runners,worker}, app.models, app.audio, app.transcribe, app.render, app.config.
-Легко сломать: тесты подменяют check_allowed_path здесь, а load_audio/transcribe_audio в app.audio/app.transcribe
-(вызовы через audio_mod.*/transcribe_mod.*); коды ответов, тексты ошибок и порядок проверок (ключ -> путь -> модель).
-Этот модуль не должен импортировать whisper_server; воркер здесь не стартует (его запускает whisper_server).
+Main: app, check_auth/resolve_model/parse_formats/check_allowed_path, /v1/local/transcribe, /v1/url/transcribe,
+/v1/upload, /v1/jobs* (thin wrappers over app.jobs.worker), /v1/cookies, /v1/audio/transcriptions, /, /health, /unload.
+New endpoint groups go to app.routes.* (APIRouter); only include_router here.
+Depends on: app.auth, app.uploads, app.routes, app.jobs.{store,runners,worker}, app.models, app.audio, app.transcribe, app.render, app.config.
+Easy to break: tests patch check_allowed_path here, but load_audio/transcribe_audio in app.audio/app.transcribe
+(called as audio_mod.*/transcribe_mod.*); status codes, error texts and the order of checks (key -> path -> model).
+This module must not import whisper_server; the worker is not started here (whisper_server starts it).
 """
 import json
 import logging
@@ -33,7 +33,7 @@ from app.sources.youtube import NotSignedIn, has_cookies, write_cookies_file
 
 log = logging.getLogger("whisper")
 app = FastAPI(title="Whisper server")
-app.include_router(md_routes.router)  # POST /v1/summary/md — саммари из готовых .md
+app.include_router(md_routes.router)  # POST /v1/summary/md — summary from ready .md files
 
 
 def resolve_model(name):
@@ -62,27 +62,27 @@ def check_allowed_path(p: Path):
 
 
 class LocalRequest(BaseModel):
-    path: str                          # файл ИЛИ папка на диске сервера
+    path: str                          # a file OR a folder on the server disk
     language: Optional[str] = None
     model: Optional[str] = None
-    formats: Optional[str] = None      # по умолчанию DEFAULT_FORMATS (md,srt)
+    formats: Optional[str] = None      # default DEFAULT_FORMATS (md,srt)
     task: str = "transcribe"
-    prompt: Optional[str] = None       # иначе берётся из whisper_prompt.txt рядом с аудио
-    hotwords: Optional[str] = None     # иначе из whisper_hotwords.txt
+    prompt: Optional[str] = None       # otherwise taken from whisper_prompt.txt next to the audio
+    hotwords: Optional[str] = None     # otherwise from whisper_hotwords.txt
     vad_filter: bool = True
     output_dir: Optional[str] = None
     overwrite: bool = False
-    recursive: bool = False            # для папки: включая подпапки
-    skip_existing: Optional[bool] = None  # по умолчанию: True для папки, False для файла
-    batched: bool = False              # пакетный режим: в разы быстрее, куски распознаются независимо
-    summary: bool = False              # + тезисное саммари локальной моделью (summary_<имя>.<формат>)
-    summary_lang: str = "en"           # устарело: язык саммари = язык записи по Whisper
+    recursive: bool = False            # for a folder: include subfolders
+    skip_existing: Optional[bool] = None  # default: True for a folder, False for a file
+    batched: bool = False              # batched mode: several times faster, chunks are recognised independently
+    summary: bool = False              # + bullet summary by the local model (summary_<name>.<format>)
+    summary_lang: str = "en"           # obsolete: summary language = recording language detected by Whisper
     wait: bool = False
 
 
 @app.post("/v1/local/transcribe")
 def local_transcribe(req: LocalRequest, authorization: str = Header(None)):
-    """Файл -> одна задача. Папка -> задача на каждый аудио/видеофайл. Ответ: {jobs, skipped}."""
+    """File -> one job. Folder -> a job per audio/video file. Response: {jobs, skipped}."""
     check_auth(authorization)
     src = Path(req.path)
     if not src.exists():
@@ -142,33 +142,33 @@ def get_job(job_id: str, authorization: str = Header(None)):
 
 @app.delete("/v1/jobs/{job_id}")
 def delete_job(job_id: str, files: bool = False, authorization: str = Header(None)):
-    """Убирает задачу из списка. В очереди — снимается (воркер её пропустит). Идущая — останавливается
-    и убирается после остановки (ответ "pending": true). files=true — удалить и файлы результатов
-    (исходник не трогается); без него файлы остаются на диске."""
+    """Removes a job from the list. Queued — taken off (the worker skips it). Running — stopped
+    and removed after the stop (response "pending": true). files=true — also delete result files
+    (the source is never touched); without it the files stay on disk."""
     check_auth(authorization)
     return worker.delete(job_id, files)
 
 
 @app.post("/v1/jobs/{job_id}/stop")
 def stop_job(job_id: str, authorization: str = Header(None)):
-    """Остановить задачу: в очереди — сразу, идущую — после текущего сегмента (обычно секунды),
-    затем модель выгружается из видеопамяти. Задачу можно запустить снова: POST /v1/jobs/{id}/rerun
-    (ссылка на папку продолжит со следующего непройденного файла, текущий файл — заново)."""
+    """Stop a job: queued — at once, running — after the current segment (usually seconds),
+    then the model is unloaded from VRAM. The job can be started again: POST /v1/jobs/{id}/rerun
+    (a folder link continues with the next unfinished file, the current file starts over)."""
     check_auth(authorization)
     return worker.stop(job_id)
 
 
 @app.post("/v1/jobs/stop-all")
 def stop_all_jobs(authorization: str = Header(None)):
-    """«Остановить все»: очередь — сразу в stopped (следующая задача не загрузит модель снова),
-    идущая — после текущего сегмента, затем модель выгружается. Если ничего не шло — выгрузка сразу."""
+    """"Stop all": queued jobs go to stopped at once (the next job will not load the model again),
+    the running one after the current segment, then the model is unloaded. If nothing ran — unload at once."""
     check_auth(authorization)
     return worker.stop_all()
 
 
 @app.post("/v1/jobs/{job_id}/rerun")
 def rerun_job(job_id: str, authorization: str = Header(None)):
-    """Снова поставить в очередь остановленную задачу или задачу с ошибкой (в конец очереди)."""
+    """Queue a stopped or failed job again (at the end of the queue)."""
     check_auth(authorization)
     return {"ok": True, "job": store.public(worker.rerun(job_id))}
 
@@ -192,7 +192,7 @@ def upload(
     summary_lang: str = Form("en"),
     authorization: str = Header(None),
 ):
-    """Файлы с любого устройства -> INBOX_DIR/<дата>/ -> фоновые задачи; результаты рядом в inbox."""
+    """Files from any device -> INBOX_DIR/<date>/ -> background jobs; results next to them in inbox."""
     check_auth(authorization)
     name = resolve_model(model)
     fmts = parse_formats(formats)
@@ -212,8 +212,8 @@ def upload(
 @app.get("/v1/jobs/{job_id}/result")
 def job_result(job_id: str, fmt: str = "md", authorization: str = Header(None), key: str = None,
                summary: bool = False):
-    """Скачать результат задачи. key= — для ссылок из браузера, когда задан API_KEY.
-    summary=1 — саммари (summary_<имя>.<fmt>)."""
+    """Download a job result. key= — for browser links when API_KEY is set.
+    summary=1 — the summary (summary_<name>.<fmt>)."""
     check_auth(authorization or (f"Bearer {key}" if key else None))
     job = JOBS.get(job_id)
     if not job or job["status"] != "done":
@@ -245,8 +245,8 @@ class CookiesRequest(BaseModel):
 
 @app.post("/v1/cookies")
 def put_cookies(req: CookiesRequest, request: Request, origin: str = Header(None)):
-    """Cookies YouTube от расширения Chrome (chrome-extension/). Только с этого ПК и только от нашего
-    расширения (Origin страница подделать не может). Обратно cookies не отдаются."""
+    """YouTube cookies from the Chrome extension (chrome-extension/). Only from this PC and only from our
+    extension (a web page cannot fake Origin). Cookies are never sent back."""
     if not request.client or request.client.host not in ("127.0.0.1", "::1"):
         raise HTTPException(403, "Only from this PC")
     if origin != f"chrome-extension://{config.EXTENSION_ID}":
@@ -255,34 +255,34 @@ def put_cookies(req: CookiesRequest, request: Request, origin: str = Header(None
         raise HTTPException(409, "COOKIES_FILE is empty")
     try:
         count = write_cookies_file(req.cookies)
-    except NotSignedIn:  # вышли из аккаунта: прежние cookies не затирать
+    except NotSignedIn:  # logged out: do not overwrite the previous cookies
         raise HTTPException(422, "Not signed in to YouTube")
     except PermissionError:
         raise HTTPException(503, "cookies file is busy")
-    # задачи, которые упёрлись в блокировку без cookies, — сразу в работу
+    # jobs that hit the block without cookies — start them now
     released = worker.release_blocked(lambda j: j.get("need_cookies"))
     log.info("YouTube cookies updated (%d), %d job(s) released", count, len(released))
     return {"ok": True, "cookies": count, "released": released}
 
 
 class UrlRequest(BaseModel):
-    url: str                           # одна ссылка или несколько через перевод строки/пробел
+    url: str                           # one link or several separated by newlines/spaces
     language: Optional[str] = None
     model: Optional[str] = None
-    formats: Optional[str] = None      # по умолчанию DEFAULT_FORMATS (md,srt)
+    formats: Optional[str] = None      # default DEFAULT_FORMATS (md,srt)
     task: str = "transcribe"
     prompt: Optional[str] = None
     hotwords: Optional[str] = None
     vad_filter: bool = True
-    batched: bool = False              # пакетный режим: в разы быстрее, куски распознаются независимо
-    summary: bool = False              # + тезисное саммари локальной моделью (summary_<имя>.<формат>)
-    summary_lang: str = "en"           # устарело: язык саммари = язык записи по Whisper
+    batched: bool = False              # batched mode: several times faster, chunks are recognised independently
+    summary: bool = False              # + bullet summary by the local model (summary_<name>.<format>)
+    summary_lang: str = "en"           # obsolete: summary language = recording language detected by Whisper
     wait: bool = False
 
 
 @app.post("/v1/url/transcribe")
 def url_transcribe(req: UrlRequest, authorization: str = Header(None)):
-    """Ссылка -> задача. Одно видео -> файлы форматов; папка/плейлист -> один zip со структурой папок."""
+    """Link -> job. One video -> files per format; folder/playlist -> one zip with the folder structure."""
     check_auth(authorization)
     urls = [u for u in req.url.split() if u]
     bad = [u for u in urls if not re.match(r"https?://", u, re.I)]

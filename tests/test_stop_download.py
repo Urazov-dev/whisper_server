@@ -1,11 +1,11 @@
-"""Остановка и удаление во время скачивания звука по ссылке: _killable (убийство дерева процессов,
-JobStopped, подпись времени в этапе), decode_url / decode_ytdlp_pipe (временная папка yt-dlp),
-цепочка fallback (JobStopped не уходит в запасные пути и не повторяется), download() в run_url_job,
-эндпоинты stop / stop-all / delete / rerun и настоящий job_worker.
+"""Stop and delete while link audio is downloading: _killable (killing the process tree,
+JobStopped, the time label in the stage), decode_url / decode_ytdlp_pipe (yt-dlp temp folder),
+the fallback chain (JobStopped does not go into fallbacks and is not retried), download() in run_url_job,
+the stop / stop-all / delete / rerun endpoints and the real job_worker.
 
-Офлайн и быстро: вместо yt-dlp и ffmpeg запускаются безвредные процессы python (sleep, вывод PCM).
-subprocess внутри whisper_server подменяется прокси: вызов «python -m yt_dlp» переписывается на
-скрипт-заглушку. Сеть, Whisper, боевой cookies.txt и боевой jobs_state.json не трогаются."""
+Offline and fast: harmless python processes (sleep, PCM output) run instead of yt-dlp and ffmpeg.
+subprocess inside whisper_server is replaced with a proxy: a "python -m yt_dlp" call is rewritten to
+a stub script. Network, Whisper, the real cookies.txt and the real jobs_state.json are never touched."""
 import importlib
 import json
 import queue
@@ -29,14 +29,14 @@ from app.jobs import worker as worker_mod
 from app.sources import cloud, common as src_common, youtube as src_youtube
 
 WS = importlib.import_module("whisper_server")
-REAL_RUN_URL = runners.run_url_job  # до фикстур conftest: conftest подменяет run_url_job заглушкой
+REAL_RUN_URL = runners.run_url_job  # before the conftest fixtures: conftest replaces run_url_job with a stub
 JobStopped = WS.JobStopped
 AUDIO = np.zeros(16000, dtype=np.float32)
 
 ITEM = {"rel": "Лекция 1.mp4", "title": "Лекция 1", "kind": "ytdlp", "url": "https://example.com/v1"}
 
 
-# ---------------------------------------------------------------- скрипты-заглушки
+# ---------------------------------------------------------------- stub scripts
 
 SLEEPER = """import pathlib, sys, time
 if len(sys.argv) > 2 and sys.argv[2] == "frag":  # как --FragN у yt-dlp: файл в текущей папке
@@ -76,7 +76,7 @@ def scripts(tmp_path_factory):
 
 
 class SubprocessProxy:
-    """Подмена модуля subprocess внутри whisper_server: «python -m yt_dlp» -> заглушка, остальное как есть."""
+    """A stand-in for the subprocess module inside whisper_server: "python -m yt_dlp" -> stub, the rest as is."""
 
     def __init__(self, real, rewrite):
         self._real, self._rewrite = real, rewrite
@@ -92,7 +92,7 @@ class SubprocessProxy:
 
 
 class FakeClock:
-    """Подмена модуля time внутри whisper_server: time.time() сдвигается на offset (для «10 с» без ожидания)."""
+    """A stand-in for the time module inside whisper_server: time.time() is shifted by offset (for "10 s" without waiting)."""
 
     def __init__(self, real):
         self._real, self.offset = real, 0.0
@@ -104,13 +104,13 @@ class FakeClock:
         return getattr(self._real, name)
 
 
-# ---------------------------------------------------------------- фикстуры и хелперы
+# ---------------------------------------------------------------- fixtures and helpers
 
 @pytest.fixture(autouse=True)
 def isolated(tmp_path, monkeypatch):
-    """Свой _DL, свои пути (cookies, state, inbox), своя очередь; выгрузка моделей — заглушка."""
+    """Own _DL, own paths (cookies, state, inbox), own queue; model unloads are stubs."""
     monkeypatch.setattr(src_common, "_DL", threading.local())
-    monkeypatch.setattr(config, "COOKIES_FILE", str(tmp_path / "cookies.txt"))  # боевой cookies.txt не трогаем
+    monkeypatch.setattr(config, "COOKIES_FILE", str(tmp_path / "cookies.txt"))  # the real cookies.txt is left alone
     monkeypatch.setattr(config, "STATE_FILE", str(tmp_path / "jobs_state.json"))
     monkeypatch.setattr(config, "INBOX_DIR", str(tmp_path / "inbox"))
     monkeypatch.setattr(config, "URL_RETRY_DELAY", 0.0)
@@ -118,23 +118,23 @@ def isolated(tmp_path, monkeypatch):
     monkeypatch.setattr(store, "JOB_QUEUE", queue.Queue())
     monkeypatch.setattr(models_mod.manager, "unload", lambda *a, **k: [])
     monkeypatch.setattr(worker_mod, "unload_llm_async", lambda: None)
-    monkeypatch.setattr(runners, "run_url_job", runners.run_url_job)  # настоящий (conftest подменяет заглушкой)
+    monkeypatch.setattr(runners, "run_url_job", runners.run_url_job)  # the real one (conftest replaces it with a stub)
     return tmp_path
 
 
 @pytest.fixture
 def worker(monkeypatch):
-    """Настоящий job_worker на собственной очереди (глобальная очередь не трогается)."""
+    """The real job_worker on its own queue (the global queue is not touched)."""
     q = queue.Queue()
     monkeypatch.setattr(store, "JOB_QUEUE", q)
-    monkeypatch.setattr(runners, "run_url_job", REAL_RUN_URL)  # conftest подменяет заглушкой (done без скачивания)
+    monkeypatch.setattr(runners, "run_url_job", REAL_RUN_URL)  # conftest replaces it with a stub (done without downloading)
     threading.Thread(target=WS.job_worker, args=(q,), daemon=True).start()
     return q
 
 
 @pytest.fixture
 def proc_tools(monkeypatch, scripts):
-    """Прокси subprocess: yt_dlp-заглушка выбирается через MODE['m'] (sleep | ok | fail)."""
+    """subprocess proxy: the yt_dlp stub is chosen via MODE['m'] (sleep | ok | fail)."""
     mode = {"m": "sleep"}
 
     def rewrite(args):
@@ -221,7 +221,7 @@ def fake_transcribe(ws_calls=None):
 
 
 def sleep_download(monkeypatch, scripts):
-    """item_audio-заглушка: настоящий _killable над настоящим дочерним процессом (ждёт, пока не остановят)."""
+    """item_audio stub: the real _killable over a real child process (waits until stopped)."""
     seen = {}
 
     def item_audio(item):
@@ -236,7 +236,7 @@ def sleep_download(monkeypatch, scripts):
     return seen
 
 
-# ================================================================ 1. _killable с настоящими процессами
+# ================================================================ 1. _killable with real processes
 
 def test_stop_kills_sleeping_child_quickly():
     job = dl_job()
@@ -285,7 +285,7 @@ def test_stop_kills_every_given_process():
 
 
 def test_stop_during_process_end_is_JobStopped_not_returncode_error():
-    """Процесс убит в момент конца: тело возвращается нормально, но ненулевой код не должен стать ошибкой."""
+    """The process is killed right at the end: the body returns normally, but a non-zero code must not become an error."""
     job = dl_job()
     src_common._DL.job = job
     p = spawn_sleep(60)
@@ -293,7 +293,7 @@ def test_stop_during_process_end_is_JobStopped_not_returncode_error():
     with pytest.raises(JobStopped):
         with src_common._killable(p):
             p.wait()
-    assert p.returncode != 0  # убит, а не завершился сам
+    assert p.returncode != 0  # killed, not finished by itself
 
 
 def test_stop_after_process_ended_normally_still_JobStopped():
@@ -304,7 +304,7 @@ def test_stop_after_process_ended_normally_still_JobStopped():
         with src_common._killable(p):
             p.wait()
             assert p.returncode == 0
-            job["stop_requested"] = True  # остановка пришла сразу после конца процесса
+            job["stop_requested"] = True  # the stop arrived right after the process ended
 
 
 def test_stop_flag_set_before_entry_kills_within_seconds():
@@ -334,7 +334,7 @@ def test_normal_success_restores_stage_and_leaves_no_watcher():
 def test_without_job_context_is_plain_passthrough():
     src_common._DL.job = None
     p = subprocess.Popen([sys.executable, "-c", "import sys; sys.exit(3)"])
-    with src_common._killable(p):  # не скачивание по ссылке: контекст ничего не делает
+    with src_common._killable(p):  # not a link download: the context does nothing
         p.wait()
     assert p.returncode == 3
 
@@ -347,7 +347,7 @@ def test_body_exception_propagates_unchanged_without_stop():
             raise RuntimeError("boom")
 
 
-# ---------------------------------------------------------------- 2. подпись времени в этапе
+# ---------------------------------------------------------------- 2. the time label in the stage
 
 @pytest.fixture
 def fake_clock(monkeypatch):
@@ -423,7 +423,7 @@ def test_elapsed_suffix_restored_to_base_after_success(fake_clock):
 
 
 def test_stage_restored_after_body_error(fake_clock):
-    """Регрессия: при исключении в теле _killable не восстанавливает этап: «· 0:11» остаётся в статусе ошибки."""
+    """Regression: on an exception in the body _killable does not restore the stage: "· 0:11" stays in the error status."""
     job = dl_job()
     src_common._DL.job = job
     base = job["stage"]
@@ -435,7 +435,7 @@ def test_stage_restored_after_body_error(fake_clock):
     assert job["stage"] == base
 
 
-# ================================================================ 3. decode_url и decode_ytdlp_pipe
+# ================================================================ 3. decode_url and decode_ytdlp_pipe
 
 def dl_ctx(job=None):
     job = job or dl_job()
@@ -495,7 +495,7 @@ def test_pipe_stop_kills_yt_dlp_and_ffmpeg_and_removes_temp_dir(monkeypatch, scr
     job = dl_ctx()
     set_ff(monkeypatch, ff_sleep(scripts))
     proc_tools.mode["m"] = "sleep"
-    stop_later(job, 0.8)  # yt-dlp успевает создать --Frag1 в своей папке
+    stop_later(job, 0.8)  # yt-dlp manages to create --Frag1 in its folder
     t0 = time.monotonic()
     with pytest.raises(JobStopped):
         src_youtube.decode_ytdlp_pipe("https://example.com/v1", "bestaudio")
@@ -543,7 +543,7 @@ def test_pipe_stop_already_set_gives_JobStopped_after_success(monkeypatch, proc_
     assert not Path(proc_tools.proxy.cwds[0]).exists()
 
 
-# ================================================================ 4. fallback: JobStopped не уходит в запасной путь
+# ================================================================ 4. fallback: JobStopped does not go to the fallback
 
 def test_pipe_JobStopped_skips_direct_fallback(monkeypatch):
     dl_ctx()
@@ -608,7 +608,7 @@ def test_gdrive_video_plain_error_uses_source_file(monkeypatch):
     assert WS.gdrive_audio({"id": "f1", "mime": "video/mp4", "url": "u"}) is AUDIO
 
 
-# ================================================================ 5. with_retries и паузы
+# ================================================================ 5. with_retries and pauses
 
 def test_with_retries_never_retries_JobStopped(monkeypatch):
     job = dl_job()
@@ -661,7 +661,7 @@ def test_stop_during_retry_pause_is_JobStopped_without_second_attempt(monkeypatc
     assert len(calls) == 1
 
 
-# ================================================================ 6. download() в run_url_job
+# ================================================================ 6. download() in run_url_job
 
 def test_download_sets_and_clears_DL_job(monkeypatch):
     seen = {}
@@ -703,7 +703,7 @@ def test_error_while_stop_requested_becomes_JobStopped(monkeypatch):
     monkeypatch.setattr(runners, "list_url_items", lambda url: ("Курс", [dict(ITEM)]))
 
     def item_audio(item):
-        src_common._DL.job["stop_requested"] = True  # оборвалось из-за остановки
+        src_common._DL.job["stop_requested"] = True  # aborted because of the stop
         raise RuntimeError("read error")
     monkeypatch.setattr(runners, "item_audio", item_audio)
     job = make_url_job()
@@ -789,13 +789,13 @@ def test_multi_item_one_error_other_success_is_done_with_errors(monkeypatch):
     assert src_common._DL.job is None
 
 
-# ================================================================ 7. cookies: копия удаляется при остановке
+# ================================================================ 7. cookies: the copy is deleted on stop
 
 @pytest.fixture
 def yt_cookies(tmp_path, monkeypatch):
     src = tmp_path / "cookies.txt"
     src.write_text("# Netscape HTTP Cookie File\n", encoding="utf-8")
-    monkeypatch.setattr(src_youtube, "_yt_blocked_until", time.time() + 600)  # сразу с cookies
+    monkeypatch.setattr(src_youtube, "_yt_blocked_until", time.time() + 600)  # with cookies right away
     return src
 
 
@@ -832,7 +832,7 @@ def test_cookie_copy_removed_after_error(yt_cookies, tmp_path):
     assert list(tmp_path.glob("cookies.txt.*.use")) == []
 
 
-# ================================================================ 8. эндпоинты и настоящий job_worker
+# ================================================================ 8. endpoints and the real job_worker
 
 def wait_status(jid, statuses, timeout=15.0):
     wait_until(lambda: (WS.JOBS.get(jid) or {}).get("status") in statuses or jid not in WS.JOBS,
@@ -841,7 +841,7 @@ def wait_status(jid, statuses, timeout=15.0):
 
 
 def test_real_chain_stop_marks_job_stopped_fast(worker, monkeypatch, scripts, proc_tools, isolated):
-    """Настоящие item_audio -> decode_ytdlp -> decode_ytdlp_pipe, yt-dlp и ffmpeg — заглушки-процессы."""
+    """The real item_audio -> decode_ytdlp -> decode_ytdlp_pipe; yt-dlp and ffmpeg are stub processes."""
     set_ff(monkeypatch, ff_sleep(scripts))
     proc_tools.mode["m"] = "sleep"
     monkeypatch.setattr(runners, "list_url_items", lambda url: ("Курс", [dict(ITEM)]))
@@ -857,7 +857,7 @@ def test_real_chain_stop_marks_job_stopped_fast(worker, monkeypatch, scripts, pr
     assert wait_status("real1", ("stopped",)) == "stopped"
     assert time.monotonic() - t0 < 8
     assert WS.JOBS["real1"]["stage"] == ""
-    # статус «stopped» ставится раньше последнего сохранения: ждём, пока воркер запишет файл
+    # the "stopped" status is set before the last save: wait until the worker writes the file
     def saved_job():
         try:
             state = json.loads(Path(config.STATE_FILE).read_text(encoding="utf-8"))
@@ -882,7 +882,7 @@ def test_delete_running_with_files_removes_job_and_files(worker, monkeypatch, sc
     assert r["pending"] is True
     assert wait_status("d1", ("removed",)) is None
     assert "d1" not in WS.JOBS
-    wait_until(lambda: not out.exists(), msg="result file deleted")  # файлы — после снятия из списка
+    wait_until(lambda: not out.exists(), msg="result file deleted")  # files — after removal from the list
     assert seen["proc"].poll() is not None
 
 
@@ -906,14 +906,14 @@ def test_double_delete_does_not_cancel_files_flag(worker, monkeypatch, scripts, 
     worker.put("d3")
     wait_until(lambda: "proc" in seen, msg="download started")
     WS.delete_job("d3", files=True)
-    WS.delete_job("d3", files=False)  # второй клик без галочки не отменяет «с файлами»
+    WS.delete_job("d3", files=False)  # a second click without the checkbox does not cancel "with files"
     wait_until(lambda: not out.exists(), msg="result file deleted")
 
 
 def test_delete_queued_job_is_immediate_no_pending(isolated):
     WS.JOBS["q9"] = make_url_job("q9", status="queued")
     r = WS.delete_job("q9", files=False)
-    assert not r.get("pending") and "q9" not in WS.JOBS  # в ответе ключа pending нет
+    assert not r.get("pending") and "q9" not in WS.JOBS  # the response has no pending key
 
 
 def test_stop_done_job_is_409():
@@ -969,12 +969,12 @@ def test_rerun_after_stopped_download_completes_in_same_folder(worker, monkeypat
     assert "stop_requested" not in WS.JOBS["rs"]
     folder = WS.JOBS["rs"].get("output_dir")
 
-    # второй прогон: звук скачивается нормально
+    # second run: the audio downloads normally
     monkeypatch.setattr(runners, "item_audio", lambda item: AUDIO)
     WS.rerun_job("rs")
     assert wait_status("rs", ("done",)) == "done"
     assert WS.JOBS["rs"]["reruns"] == 1
-    assert WS.JOBS["rs"]["output_dir"] == folder  # та же папка результатов
+    assert WS.JOBS["rs"]["output_dir"] == folder  # the same results folder
     assert (Path(folder) / "Лекция 1.md").exists()
 
 
@@ -986,8 +986,8 @@ def test_rerun_of_running_job_is_409():
 
 
 def test_state_file_has_no_stop_flags_after_stop(worker, monkeypatch, scripts):
-    """После снятия задачи последний снимок на диске не содержит служебных флагов остановки.
-    Читаем файл сразу после записи воркером (из того же потока): параллельное чтение мешает os.replace на Windows."""
+    """After the job is removed the last snapshot on disk holds no internal stop flags.
+    The file is read right after the worker writes it (from the same thread): a parallel read disturbs os.replace on Windows."""
     seen = sleep_download(monkeypatch, scripts)
     WS.JOBS["sf"] = make_url_job("sf", status="queued")
     written = threading.Event()
@@ -1000,14 +1000,14 @@ def test_state_file_has_no_stop_flags_after_stop(worker, monkeypatch, scripts):
     monkeypatch.setattr(store, "save_jobs", spy_save)
     worker.put("sf")
     wait_until(lambda: "proc" in seen, msg="download started")
-    WS.delete_job("sf", files=False)  # pending_delete вместе с stop_requested
+    WS.delete_job("sf", files=False)  # pending_delete together with stop_requested
     assert written.wait(10), "state was not saved after the job was removed"
     text = Path(config.STATE_FILE).read_text(encoding="utf-8")
     assert '"sf"' not in text
     assert "stop_requested" not in text and "pending_delete" not in text
 
 
-# ================================================================ 9. YouTube list и страница
+# ================================================================ 9. YouTube list and the page
 
 def test_ytdlp_list_single_video_keeps_live_status(monkeypatch):
     info = {"id": "v1", "title": "Стрим", "live_status": "post_live", "webpage_url": "https://www.youtube.com/watch?v=v1"}
@@ -1031,8 +1031,8 @@ def test_ytdlp_list_single_video_keeps_live_status(monkeypatch):
 
 
 def test_ytdlp_list_playlist_entries_keep_live_status(monkeypatch):
-    """Регрессия: whisper_server.py:2042 (walk) — элементы плейлиста теряют live_status, поэтому
-    post_live-ролики в плейлисте не получают подпись «(медленно)»."""
+    """Regression: whisper_server.py:2042 (walk) — playlist items lose live_status, so
+    post_live videos in a playlist do not get the "(slow)" label."""
     info = {"_type": "playlist", "title": "Канал", "id": "pl",
             "entries": [{"id": "a", "title": "Live A", "url": "https://www.youtube.com/watch?v=a",
                          "ie_key": "Youtube", "live_status": "post_live"}]}
@@ -1058,5 +1058,5 @@ def test_page_has_english_stage_for_post_live():
     page = WS.WEB_PAGE
     assert '"скачиваю звук недавнего стрима (медленно):"' in page
     assert '"downloading a recent stream (slow):"' in page
-    # порядок: длинная подпись стоит раньше короткой «скачиваю звук:» (иначе перевод не сработает)
+    # order: the long label comes before the short "downloading audio:" (otherwise the translation does not apply)
     assert page.index("скачиваю звук недавнего стрима") < page.index('["распознаю:"')

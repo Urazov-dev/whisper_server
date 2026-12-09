@@ -1,1 +1,1 @@
-"""Роутеры FastAPI для новых групп эндпоинтов (подключаются в app.api через app.include_router)."""
+"""FastAPI routers for new endpoint groups (included in app.api via app.include_router)."""

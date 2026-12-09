@@ -1,13 +1,13 @@
-"""Распознавание речи: обычный и пакетный (BatchedInferencePipeline) режимы, выбор языка, сбор сегментов.
+"""Speech recognition: sequential and batched (BatchedInferencePipeline) modes, language choice, segment collection.
 
-Главное: transcribe_audio (берёт слот модели у models.manager, выбирает язык, собирает kwargs:
-prompt, hotwords, temperature, multilingual), _decode_segments (сегменты + прогресс + проверка
-остановки после каждого сегмента), pick_language, _is_oom (нехватка видеопамяти -> откат пакетного
-режима на обычный с исходными kwargs).
-Зависимости: app.models (manager), app.config, app.errors (JobStopped), app.summary.llm
-(освободить VRAM от текстовой модели в режиме пачки), faster_whisper.
-Легко сломать: manager брать как models.manager, BatchedInferencePipeline/pick_language/gc/time —
-через этот модуль (тесты подменяют их здесь); JobStopped не должен путаться с OOM-откатом.
+Main: transcribe_audio (takes a model slot from models.manager, picks the language, builds kwargs:
+prompt, hotwords, temperature, multilingual), _decode_segments (segments + progress + a stop
+check after each segment), pick_language, _is_oom (out of VRAM -> fall back from batched
+to sequential with the original kwargs).
+Depends on: app.models (manager), app.config, app.errors (JobStopped), app.summary.llm
+(free VRAM from the text model in batch mode), faster_whisper.
+Easy to break: take manager as models.manager, BatchedInferencePipeline/pick_language/gc/time —
+through this module (tests patch them here); JobStopped must not be confused with the OOM fallback.
 """
 import gc
 import logging
@@ -36,9 +36,9 @@ def pick_language(model, audio, requested):
 
 
 def _decode_segments(engine, audio, kwargs, progress, label, should_stop=None):
-    """Запуск транскрипции и сбор сегментов с прогрессом. Старый faster-whisper без hotwords/
-    multilingual: параметр отбрасывается с предупреждением. should_stop() проверяется после каждого
-    сегмента: True — JobStopped (генератор бросается, модель свободна)."""
+    """Runs transcription and collects segments with progress. Old faster-whisper without hotwords/
+    multilingual: the parameter is dropped with a warning. should_stop() is checked after each
+    segment: True — JobStopped (the generator is abandoned, the model is free)."""
     if should_stop and should_stop():
         raise JobStopped()
     while True:
@@ -78,12 +78,12 @@ def _is_oom(e):
 def transcribe_audio(audio, model_name, language=None, task="transcribe", prompt=None,
                      vad_filter=True, temperature=None, progress=None, label="", hotwords=None,
                      batched=False, should_stop=None):
-    """batched=True — пакетный режим faster-whisper (BatchedInferencePipeline): запись режется по
-    паузам (VAD) на куски до 30 с, на GPU идёт BATCH_SIZE кусков разом — в разы быстрее; куски
-    распознаются независимо (без текста предыдущего). Не хватило видеопамяти — обычный режим."""
-    if should_stop and should_stop():  # остановили, пока скачивался звук: модель не загружать
+    """batched=True — faster-whisper batched mode (BatchedInferencePipeline): the recording is cut at
+    pauses (VAD) into chunks of up to 30 s, the GPU runs BATCH_SIZE chunks at once — several times faster; chunks
+    are recognised independently (without the previous text). Out of VRAM — sequential mode."""
+    if should_stop and should_stop():  # stopped while the audio was downloading: do not load the model
         raise JobStopped()
-    llm_mod.llm.free_vram_for_whisper(should_stop)  # текстовая модель целиком на GPU (саммари пачки) — выгрузить
+    llm_mod.llm.free_vram_for_whisper(should_stop)  # the text model fully on the GPU (batch summary) — unload it
     slot = models.manager.acquire(model_name)
     try:
         with models.manager.infer_lock:
@@ -101,8 +101,8 @@ def transcribe_audio(audio, model_name, language=None, task="transcribe", prompt
             if batched:
                 if slot["batched"] is None:
                     slot["batched"] = BatchedInferencePipeline(model=m)
-                # без VAD пакетный режим не режет запись; without_timestamps=False — иначе один сегмент
-                # на кусок до 30 с и крупные блоки в SRT/VTT
+                # without VAD batched mode does not cut the recording; without_timestamps=False — otherwise one segment
+                # per chunk of up to 30 s and large blocks in SRT/VTT
                 bkw = dict(kwargs, vad_filter=True, batch_size=config.BATCH_SIZE, without_timestamps=False)
                 try:
                     segs, info = _decode_segments(slot["batched"], audio, bkw, progress, label,

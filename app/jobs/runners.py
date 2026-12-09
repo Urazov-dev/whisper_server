@@ -1,15 +1,15 @@
-"""Выполнение задач: распознавание локального файла и ссылки (run_local_job, run_url_job) и повторы.
+"""Job execution: transcribing a local file and a link (run_local_job, run_url_job) and retries.
 
-Главное: run_local_job (файл; возобновление после сбоя, саммари по готовому .md), run_url_job (ссылка:
-список файлов, скачивание, распознавание, zip; состояние для возобновления в job["resume"]; разбит на
-_UrlRun с короткими методами), item_audio, with_retries/retry_pause/is_network_error, outputs_exist.
-Зависимости: app.jobs.store, app.config, app.render, app.audio, app.transcribe, app.sources.*, app.errors.
-Легко сломать: load_audio и transcribe_audio брать как audio_mod.* / transcribe_mod.* (тесты подменяют их
-в тех модулях); item_audio, list_url_items, render, time, retry_pause — в ЭТОМ модуле; save_jobs и
-job_summary — как store.*; порядок шагов и save_resume после каждого файла определяют возобновление.
-Пачка с саммари (вариант А): сначала распознаются все файлы, затем enter_summary_phase выгружает Whisper и
-поднимает текстовую модель целиком на GPU; у локальных файлов саммари откладывается в конец очереди
-(summary_deferred), у ссылки — вторая фаза summarize_todo (resume["sum_todo"]).
+Main: run_local_job (a file; resume after a failure, summary from a ready .md), run_url_job (a link:
+file list, download, transcription, zip; resume state in job["resume"]; split into
+_UrlRun with short methods), item_audio, with_retries/retry_pause/is_network_error, outputs_exist.
+Depends on: app.jobs.store, app.config, app.render, app.audio, app.transcribe, app.sources.*, app.errors.
+Easy to break: take load_audio and transcribe_audio as audio_mod.* / transcribe_mod.* (tests patch them
+in those modules); item_audio, list_url_items, render, time, retry_pause — in THIS module; save_jobs and
+job_summary — as store.*; the order of steps and save_resume after each file define resuming.
+Batch with summaries (variant A): all files are transcribed first, then enter_summary_phase unloads Whisper and
+starts the text model fully on the GPU; for local files the summary is deferred to the end of the queue
+(summary_deferred), for a link — a second phase summarize_todo (resume["sum_todo"]).
 """
 import logging
 import re
@@ -36,7 +36,7 @@ log = logging.getLogger("whisper")
 
 
 def _paths_after(paths, since_iso):
-    """Все файлы есть и записаны не раньше since_iso — прерванный прогон успел их сохранить."""
+    """All files exist and were written no earlier than since_iso — the interrupted run managed to save them."""
     try:
         since = datetime.fromisoformat(since_iso).timestamp() - 2
         paths = [Path(x) for x in paths]
@@ -60,11 +60,11 @@ def outputs_exist(out_dir, stem, formats):
 
 
 def enter_summary_phase(job):
-    """Пачка (вариант А): все файлы распознаны — выгрузить Whisper и поднять текстовую модель целиком
-    на GPU. Не вышло (порт занят другим профилем и т.п.) — саммари само сообщит причину."""
+    """Batch (variant A): all files transcribed — unload Whisper and start the text model fully
+    on the GPU. If that fails (port taken by another profile etc.), the summary itself reports why."""
     job["stage"] = "готовлю саммари пачки"
     models.manager.unload()
-    # Whisper ещё занят (синхронный запрос /v1/audio/transcriptions) — модель целиком на GPU не поместится
+    # Whisper is still busy (a synchronous /v1/audio/transcriptions request) — the whole model will not fit on the GPU
     full = not any(s.get("loaded") for s in models.manager.status().values())
     try:
         llm_mod.llm.ensure(full_gpu=full)
@@ -76,12 +76,12 @@ def run_local_job(job):
     prev_started = job.get("started") if job.get("resumed") else None
     job.update(status="running", started=now_iso())
     src = Path(job["path"])
-    td = job.get("transcript_done")  # расшифровка записана, саммари прервано (стоп, перезапуск)
-    deferred = job.pop("summary_deferred", None)  # саммари пачки: отложено до конца распознаваний
+    td = job.get("transcript_done")  # transcript written, summary interrupted (stop, restart)
+    deferred = job.pop("summary_deferred", None)  # batch summary: deferred until all transcriptions are done
     reuse_stem = None
     if td and all(Path(x).is_file() for x in td.get("outputs", [])):
         md = next((x for x in td["outputs"] if x.endswith(".md")), None)
-        if md:  # саммари по готовому .md, без повторного распознавания и без дубля расшифровки
+        if md:  # summary from the ready .md, without transcribing again and without a duplicate transcript
             if deferred:
                 enter_summary_phase(job)
             job["summary_outputs"] = store.job_summary(job, Path(md).read_text(encoding="utf-8"),
@@ -90,19 +90,19 @@ def run_local_job(job):
             job.update(status="done", progress=100, outputs=td["outputs"] + job["summary_outputs"],
                        stage="", **td.get("info", {}))
             return
-        reuse_stem = td["stem"]  # .md не заказан — распознать заново в те же файлы
+        reuse_stem = td["stem"]  # .md was not requested — transcribe again into the same files
     elif prev_started:
         planned = job.get("planned_outputs")
         done = (_paths_after(planned, prev_started) if planned
                 else _outputs_after(Path(job["output_dir"]), src.stem, job["formats"], prev_started))
-        if done:  # сбой случился между записью файлов и отметкой «готово»
+        if done:  # the failure happened between writing the files and marking "done"
             md = next((x for x in done if x.endswith(".md")), None)
-            if job.get("summary") and not job.get("summary_outputs") and md:  # саммари не успело
+            if job.get("summary") and not job.get("summary_outputs") and md:  # the summary did not get done
                 job["summary_outputs"] = store.job_summary(job, Path(md).read_text(encoding="utf-8"), Path(md).parent,
                                                      Path(md).stem, src.name)
             job.update(status="done", progress=100, outputs=done + (job.get("summary_outputs") or []), stage="")
             return
-        for x in planned or []:  # недописанные файлы прерванного прогона — иначе будет дубль с суффиксом
+        for x in planned or []:  # partial files of the interrupted run — otherwise a duplicate with a suffix appears
             try:
                 if Path(x).is_file() and _paths_after([x], prev_started):
                     Path(x).unlink()
@@ -124,8 +124,8 @@ def run_local_job(job):
             "language_mode": "multi" if job["language"] == "multi" else None,
             "prompt_source": job["prompt_source"], "hotwords_source": job["hotwords_source"]}
     paths = [out_dir / f"{stem}{OUTPUT_FORMATS[f]}" for f in job["formats"]]
-    job["planned_outputs"] = [str(x) for x in paths]  # имена могут быть с суффиксом даты —
-    store.save_jobs()                                        # после сбоя возобновление найдёт именно их
+    job["planned_outputs"] = [str(x) for x in paths]  # names may carry a date suffix —
+    store.save_jobs()                                        # after a failure the resume finds exactly them
     outputs = []
     for f, p in zip(job["formats"], paths):
         p.write_text(render(f, segs, info, meta), encoding="utf-8")
@@ -134,12 +134,12 @@ def run_local_job(job):
     res = dict(language=next(iter(shares), info.language),
                languages={l: round(v, 3) for l, v in shares.items()}, duration=round(info.duration, 1))
     if job.get("summary"):
-        # расшифровка готова: если саммари прервут, «Запустить снова» / перезапуск сделают только саммари
+        # transcript ready: if the summary is interrupted, "Run again" / a restart only redo the summary
         job["transcript_done"] = {"outputs": list(outputs), "stem": stem, "info": res,
                                   "summary_lang": main_language(segs, info)}
         if "md" in job["formats"] and store.summary_jobs_queued(exclude=job["id"]):
-            # пачка: саммари — после распознавания остальных файлов, когда Whisper можно выгрузить
-            # (по записанному .md; без .md отложить нечего — саммари сразу, как раньше)
+            # batch: the summary comes after the other files are transcribed, when Whisper can be unloaded
+            # (from the written .md; without .md there is nothing to defer — summary at once, as before)
             with JOBS_LOCK:
                 stop = bool(job.get("stop_requested"))
                 if not stop:
@@ -178,15 +178,15 @@ NETWORK_ERROR_RE = re.compile(
 
 
 def is_network_error(e):
-    """Похоже на обрыв связи (стоит повторить), а не на постоянную ошибку (удалённое видео,
-    неподдерживаемая ссылка, нет ffmpeg, слишком много файлов) — те не ждут 30+60+90 с."""
+    """Looks like a lost connection (worth retrying), not a permanent error (deleted video,
+    unsupported link, no ffmpeg, too many files) — those do not wait 30+60+90 s."""
     if isinstance(e, (requests.ConnectionError, requests.Timeout, ConnectionError, TimeoutError)):
         return True
     return bool(NETWORK_ERROR_RE.search(f"{type(e).__name__}: {e}"))
 
 
 def retry_pause(job, delay):
-    """Пауза перед повтором шагами по 1 с: «Остановить» не ждёт её конца."""
+    """Pause before a retry in 1 s steps: "Stop" does not wait for it to end."""
     left = delay
     while left > 0:
         if job.get("stop_requested"):
@@ -199,7 +199,7 @@ def retry_pause(job, delay):
 
 
 def with_retries(fn, job, what):
-    """Обрыв связи: повторить fn() до URL_RETRIES раз с растущей паузой (30, 60, 90 с)."""
+    """Lost connection: retry fn() up to URL_RETRIES times with a growing pause (30, 60, 90 s)."""
     for attempt in range(config.URL_RETRIES + 1):
         try:
             return fn()
@@ -218,8 +218,8 @@ def _item_key(it):
 
 
 class _UrlRun:
-    """Состояние одного прогона run_url_job. Все изменяемые коллекции живут здесь; save_resume
-    кладёт их копию в job["resume"] (после каждого файла), по ней задача продолжится после сбоя."""
+    """State of one run_url_job run. All mutable collections live here; save_resume
+    puts a copy into job["resume"] (after each file); the job continues from it after a failure."""
 
     def __init__(self, job, items, title):
         self.job = job
@@ -234,19 +234,19 @@ class _UrlRun:
         self._load_written()
         self.total_dur, self.shares_acc = float(st.get("dur", 0.0)), dict(st.get("shares", {}))
         self.errors = []
-        self.langs = {}  # язык распознанного файла — для языка саммари (после перезапуска — по .md)
+        self.langs = {}  # language of the transcribed file — for the summary language (after a restart — from the .md)
         self.should_stop = _stop_check(job)
-        # распознанные файлы, которым ещё нужно саммари (вторая фаза); sum_pending — состояние прежних версий
+        # transcribed files that still need a summary (second phase); sum_pending — state of older versions
         self.todo = [k for k in st.get("sum_todo", []) if k in self.done_keys]
         if st.get("sum_pending") in self.done_keys and st["sum_pending"] not in self.todo:
             self.todo.append(st["sum_pending"])
-        # пачка с саммари: распознавание — первая половина прогресса, саммари — вторая. Только с форматом md:
-        # саммари второй фазы читается из записанного .md (переживает стоп и перезапуск службы)
+        # batch with summaries: transcription is the first half of the progress, summaries the second. Only with the md format:
+        # the second-phase summary reads the written .md (survives a stop and a service restart)
         self.two_phase = self.multi and bool(job.get("summary")) and "md" in job["formats"]
 
     def _drop_lost(self):
         lost = {k for k in self.done_keys if not all(Path(x).is_file() for x in self.files_map.get(k, []))}
-        if lost:  # результаты удалили между запусками — распознать эти файлы заново
+        if lost:  # results were deleted between runs — transcribe these files again
             log.warning("URL job %s: %d finished item(s) lost their files, redoing", self.job["id"], len(lost))
             self.done_keys -= lost
             for k in lost:
@@ -255,7 +255,7 @@ class _UrlRun:
 
     def _open_root(self):
         job = self.job
-        # продолжение после перезапуска или после «Остановить» → «Запустить снова»: та же папка результатов
+        # continuing after a restart or after "Stop" → "Run again": the same results folder
         if job.get("output_dir") and (job.get("resumed") or job.get("reruns") or job.get("block_retries") or self.st):
             root = Path(job["output_dir"])
         else:
@@ -273,12 +273,12 @@ class _UrlRun:
             self.written = [Path(x) for k in sorted(self.done_keys) for x in self.files_map.get(k, [])]
             self.used = {(self.stems_map[k][0], self.stems_map[k][1].lower())
                          for k in self.done_keys if k in self.stems_map}
-        else:  # состояние без поэлементной разбивки
+        else:  # state without a per-item breakdown
             self.written = [Path(x) for x in st.get("written", []) if Path(x).is_file()]
             self.used = {(u[0], u[1].lower()) for u in st.get("used", [])}
 
     def save_resume(self):
-        # новый объект целиком (а не правка на месте) — save_jobs сериализует его без гонок
+        # a whole new object (not an in-place edit) — save_jobs serialises it without races
         self.job["resume"] = {"done": sorted(self.done_keys), "written": [str(x) for x in self.written],
                               "used": [list(u) for u in self.used], "files": dict(self.files_map),
                               "stems": dict(self.stems_map), "dur": self.total_dur,
@@ -287,10 +287,10 @@ class _UrlRun:
 
     def summarize_item(self, key, md_text, out_dir, stem, rel, i=0, detected=None):
         job, n = self.job, self.n
-        # доля файла i из n: вторая половина — саммари (в пачке — вторая половина всей задачи)
+        # share of file i of n: the second half is the summary (in a batch — the second half of the whole job)
         base, span = (50 + i * 50 / n, 50 / n) if self.two_phase else ((i * 100 + 50) / n, 50 / n)
         sm = store.job_summary(job, md_text, out_dir, stem, rel, base=base, span=span, detected=detected)
-        if self.multi and job.get("summary_error"):  # ошибка саммари одного файла — в _errors.txt zip
+        if self.multi and job.get("summary_error"):  # a summary error of one file goes to _errors.txt in the zip
             self.errors.append(f"{rel}: summary: {job.pop('summary_error')}")
             job["errors"] = list(self.errors)
         self.written.extend(Path(x) for x in sm)
@@ -301,8 +301,8 @@ class _UrlRun:
         self.save_resume()
 
     def summarize_todo(self, items):
-        """Вторая фаза: саммари распознанных файлов по готовым .md. В пачке перед ней Whisper
-        выгружается, а текстовая модель встаёт целиком на GPU (вариант А)."""
+        """Second phase: summaries of the transcribed files from the ready .md files. In a batch Whisper is
+        unloaded before it and the text model goes fully on the GPU (variant A)."""
         if not self.todo:
             return
         if not self.job.get("summary"):
@@ -318,7 +318,7 @@ class _UrlRun:
             i, it = where.get(key, (None, None))
             md = next((x for x in self.files_map.get(key, []) if x.endswith(".md")
                        and not Path(x).name.startswith("summary_")), None)
-            if it is None or not md:  # файла больше нет в списке или .md не заказан (саммари было сразу)
+            if it is None or not md:  # the file is no longer in the list or .md was not requested (the summary was done at once)
                 self.todo.remove(key)
                 self.save_resume()
                 continue
@@ -329,7 +329,7 @@ class _UrlRun:
 
     def download(self, it, dl_stage):
         job = self.job
-        with JOBS_LOCK:  # повтор после обрыва: вместо «нет связи? повтор…»
+        with JOBS_LOCK:  # retry after a lost connection: instead of "no connection? retry…"
             if job.get("stop_requested"):
                 raise JobStopped()
             job["stage"] = dl_stage
@@ -353,7 +353,7 @@ class _UrlRun:
 
     def _pick_stem(self, out_dir, rel_dir, stem):
         base_stem, k = stem, 2
-        if self.multi:  # одинаковые имена в одной папке (a.mp4 и a.mkv, одноимённые видео плейлиста)
+        if self.multi:  # same names in one folder (a.mp4 and a.mkv, same-named playlist videos)
             while (rel_dir, stem.lower()) in self.used:
                 stem, k = f"{base_stem} ({k})", k + 1
         elif outputs_exist(out_dir, stem, self.job["formats"]):
@@ -362,7 +362,7 @@ class _UrlRun:
         return stem
 
     def save_item(self, i, it, key, segs, info, rel_dir, stem):
-        """Записать файлы форматов, отметить файл готовым и (если нужно) сделать саммари."""
+        """Write the format files, mark the file done and (if needed) make the summary."""
         job = self.job
         out_dir = self.root / rel_dir if rel_dir else self.root
         out_dir.mkdir(parents=True, exist_ok=True)
@@ -383,15 +383,15 @@ class _UrlRun:
             self.shares_acc[l] = self.shares_acc.get(l, 0) + v * (info.duration or 0)
         job["items_done"] += 1
         job["block_retries"] = 0
-        job["interrupts"] = 0  # продвинулись: счётчик прерываний подряд начинается заново
+        job["interrupts"] = 0  # progress made: the count of interruptions in a row starts over
         self.done_keys.add(key)
-        # расшифровка файла сохранена до саммари: остановка или перезапуск во время саммари
-        # не заставят распознавать файл заново (sum_todo — саммари ещё нужно, делается после всех файлов)
+        # the file transcript is saved before the summary: a stop or restart during the summary
+        # will not force transcribing the file again (sum_todo — summary still needed, done after all files)
         if job.get("summary"):
             self.todo.append(key)
             self.langs[key] = main_language(segs, info)
         self.save_resume()
-        if job.get("summary") and not self.two_phase:  # один файл или без .md — саммари сразу, как раньше
+        if job.get("summary") and not self.two_phase:  # one file or no .md — summary at once, as before
             self.summarize_item(key, render("md", segs, info, meta), out_dir, stem, it["rel"], i,
                                 detected=self.langs[key])
 
@@ -404,7 +404,7 @@ class _UrlRun:
             raise JobStopped()
         rel_dir, stem = _split_rel(it["rel"])
         where = f"{i + 1}/{n} {it['rel']}" if self.multi else it["rel"]
-        # post_live: стрим окончен, но YouTube ещё не собрал запись — отдаёт сотнями мелких кусков
+        # post_live: the stream is over, but YouTube has not assembled the recording yet — it serves hundreds of small chunks
         slow = " недавнего стрима (медленно)" if it.get("live_status") == "post_live" else ""
         dl_stage = f"скачиваю звук{slow}: {where}"
         job.update(stage=dl_stage, progress=int(i * (50 if self.two_phase else 100) / n))
@@ -414,9 +414,9 @@ class _UrlRun:
         except JobStopped:
             raise
         except Exception as e:
-            if self.should_stop():  # ошибка из-за остановки (оборванное скачивание) — не ошибка файла
+            if self.should_stop():  # an error caused by the stop (aborted download) — not a file error
                 raise JobStopped() from e
-            if not self.multi or isinstance(e, YtBlocked):  # блокировка: не перебирать остальные ролики
+            if not self.multi or isinstance(e, YtBlocked):  # blocked: do not try the remaining videos
                 raise
             log.exception("URL job %s: item failed: %s", job["id"], it["rel"])
             self.errors.append(f"{it['rel']}: {err_text(e)}")
@@ -436,7 +436,7 @@ class _UrlRun:
                 if self.errors:
                     z.writestr("_errors.txt", "\n".join(self.errors) + "\n")
             outputs = [str(zpath)]
-            job["written_files"] = [str(p) for p in written]  # файлы в папке — для ✕ «с файлами» и ↻
+            job["written_files"] = [str(p) for p in written]  # files in the folder — for ✕ "with files" and ↻
         tot = sum(self.shares_acc.values()) or 1
         shares = dict(sorted(((l, v / tot) for l, v in self.shares_acc.items()), key=lambda x: -x[1]))
         job.update(status="done", progress=100, outputs=outputs, stage="", errors=self.errors,
@@ -445,8 +445,8 @@ class _UrlRun:
 
 
 def run_url_job(job):
-    """Состояние для возобновления — в job["resume"] (сохраняется в STATE_FILE после каждого файла):
-    после перезапуска готовые файлы папки/плейлиста не распознаются заново, упавшие — повторяются."""
+    """Resume state lives in job["resume"] (saved to STATE_FILE after each file):
+    after a restart finished files of a folder/playlist are not transcribed again, failed ones are retried."""
     job.update(status="running", started=now_iso(), stage="получаю список файлов по ссылке")
     title, items = with_retries(lambda: list_url_items(job["path"]), job, "список файлов")
     if not items:

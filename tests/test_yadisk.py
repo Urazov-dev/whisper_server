@@ -1,4 +1,4 @@
-"""Яндекс Диск: разбор ссылок (_ya_split) и обход папок (yadisk_list). requests.get подменён, сети нет."""
+"""Yandex Disk: parsing links (_ya_split) and walking folders (yadisk_list). requests.get is replaced, no network."""
 import json
 from urllib.parse import quote
 
@@ -37,8 +37,8 @@ def D(name, path):
 
 
 def install_disk(monkeypatch, ws, public_key, nodes, page=2):
-    """Фейковое публичное API Диска. nodes: путь -> {'type':'dir','name','children'} или {'type':'file',...}.
-    Отдаёт страницы по `page` элементов, чтобы проверить пагинацию. Возвращает список параметров запросов."""
+    """Fake public Disk API. nodes: path -> {'type':'dir','name','children'} or {'type':'file',...}.
+    Serves pages of `page` items to check pagination. Returns the list of request parameters."""
     calls = []
 
     def fake_get(url, params=None, timeout=None):

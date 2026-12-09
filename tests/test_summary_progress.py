@@ -1,8 +1,8 @@
-"""Прогресс саммари (распознавание 0–50, саммари 50–100), язык саммари по распознанной речи,
-«Запустить снова» для готовой задачи и кнопка ↻ на странице.
+"""Summary progress (transcription 0–50, summary 50–100), summary language from the recognised speech,
+"Run again" for a finished job and the ↻ button on the page.
 
-Офлайн: llama-server — фейк из test_summary.py, Whisper, yt-dlp и сеть — заглушки. Очередь подменяется
-на свою, чтобы фоновый воркер не забрал задачи, которые тест запускает сам."""
+Offline: llama-server is the fake from test_summary.py, Whisper, yt-dlp and network are stubs. The queue is replaced
+with an own one so the background worker does not take jobs the test runs itself."""
 import json
 import queue
 import threading
@@ -19,16 +19,16 @@ from app import audio as audio_mod
 from app.jobs import store
 from app import transcribe as transcribe_mod
 from app.jobs import worker as worker_mod
-from test_summary import (  # фикстуры и хелперы саммари (тот же модуль, те же фейки)
+from test_summary import (  # summary fixtures and helpers (same module, same fakes)
     FakeManager, ORIG_RUN_LOCAL, ORIG_RUN_URL, asgi_call, fake_transcribe, llm_srv, local_env, make_job,  # noqa: F401
     needs_node, put_job, real_runners, run_page, stop_when_chatting, url_env, url_items, _segs, JOB_OK,
 )
 
-pytestmark = pytest.mark.usefixtures("llm_srv")  # llm_srv — фейк llama-server, чтобы ни одна проверка не ушла в сеть
+pytestmark = pytest.mark.usefixtures("llm_srv")  # llm_srv — the fake llama-server, so no check goes to the network
 
 
 class Rec(dict):
-    """Задача, которая запоминает все значения progress (job.__setitem__ и obj[...] = ...)."""
+    """A job that records every progress value (job.__setitem__ and obj[...] = ...)."""
 
     def __init__(self, *a, **kw):
         super().__init__(*a, **kw)
@@ -41,12 +41,12 @@ class Rec(dict):
 
 
 def fine_progress(ws, monkeypatch, expected=100):
-    """Одна «пачка» токенов даёт заметный шаг полосы: 20 кусков = 0.2 при ожидаемых 100 токенах."""
+    """One "batch" of tokens gives a visible bar step: 20 chunks = 0.2 with 100 tokens expected."""
     monkeypatch.setattr(llm_mod, "SUMMARY_EXPECTED_TOKENS", expected)
 
 
 def scripted_transcribe(ws, monkeypatch, calls, segs=None, language="ru", steps=(0, 100)):
-    """Заглушка transcribe_audio: отдаёт прогресс steps и сегменты segs (по умолчанию русские)."""
+    """transcribe_audio stub: reports progress steps and segments segs (Russian by default)."""
     def fake(audio, model_name, language_=None, task="transcribe", prompt=None, vad_filter=True,
              progress=None, label="", hotwords=None, batched=False, should_stop=None, **kw):
         calls.append(label)
@@ -58,7 +58,7 @@ def scripted_transcribe(ws, monkeypatch, calls, segs=None, language="ru", steps=
 
 
 def local_job(ws, tmp, **kw):
-    """Задача локального файла, которую запускает run_local_job (без очереди: Rec, чтобы видеть progress)."""
+    """A local file job that run_local_job runs (no queue: Rec, to see progress)."""
     audio = tmp / "lec.mp3"
     if not audio.exists():
         audio.write_bytes(b"x")
@@ -73,7 +73,7 @@ def local_job(ws, tmp, **kw):
 
 
 def url_job_rec(ws, monkeypatch, url="https://example.com/pl", **kw):
-    """Задача по ссылке, созданная как при запуске (enqueue_url_job), но без очереди; возвращает Rec."""
+    """A link job created as at launch (enqueue_url_job), but without the queue; returns Rec."""
     monkeypatch.setattr(store, "JOB_QUEUE", queue.Queue())
     job, _ = ws.enqueue_url_job(url, "large-v3", ["md"], "ru", "transcribe", None, None, True, False,
                                 summary=True, summary_lang="en")
@@ -82,16 +82,16 @@ def url_job_rec(ws, monkeypatch, url="https://example.com/pl", **kw):
     return rec
 
 
-# ============================================================ 1. прогресс: строительные блоки
+# ============================================================ 1. progress: building blocks
 
 def test_chat_reports_every_20_pieces_capped_at_095(ws, llm_srv, monkeypatch):
     fine_progress(ws, monkeypatch, expected=100)
     llm_srv.reply = ["w"] * 200
     seen = []
     llm_mod.llm.chat([{"role": "user", "content": "x"}], progress=seen.append)
-    assert len(seen) == 10                       # каждые 20 кусков
+    assert len(seen) == 10                       # every 20 chunks
     assert seen[:4] == pytest.approx([0.2, 0.4, 0.6, 0.8])
-    assert seen[-1] == 0.95 and max(seen) <= 0.95  # полоса не доходит до 100 без ответа
+    assert seen[-1] == 0.95 and max(seen) <= 0.95  # the bar does not reach 100 without an answer
     assert seen == sorted(seen)
 
 
@@ -109,7 +109,7 @@ def test_chat_without_progress_callback_still_answers(ws, llm_srv):
 
 
 def test_chat_progress_callback_exception_is_not_swallowed_silently(ws, llm_srv, monkeypatch):
-    """Колбэк прогресса — часть потока: его ошибка не должна молча съесть ответ модели."""
+    """The progress callback is part of the stream: its error must not silently eat the model's answer."""
     fine_progress(ws, monkeypatch)
     llm_srv.reply = ["w"] * 40
 
@@ -117,7 +117,7 @@ def test_chat_progress_callback_exception_is_not_swallowed_silently(ws, llm_srv,
         raise ValueError("progress boom")
     with pytest.raises(ValueError, match="progress boom"):
         llm_mod.llm.chat([{"role": "user", "content": "x"}], progress=boom)
-    assert llm_mod.llm.active == 0  # счётчик занятости вернулся
+    assert llm_mod.llm.active == 0  # the busy counter went back
 
 
 def test_summarize_single_part_progress_monotonic_in_unit_range(ws, llm_srv, monkeypatch):
@@ -130,7 +130,7 @@ def test_summarize_single_part_progress_monotonic_in_unit_range(ws, llm_srv, mon
 
 
 def test_summarize_multi_part_progress_spreads_over_calls_monotonic(ws, llm_srv, monkeypatch):
-    """3 части + склейка = 4 запроса; доля каждого запроса — четверть, без скачков назад."""
+    """3 parts + merge = 4 requests; each request gets a quarter, no jumps back."""
     fine_progress(ws, monkeypatch)
     monkeypatch.setattr(summ, "SUMMARY_CHUNK_CHARS", 4000)
     llm_srv.reply = ["w"] * 60
@@ -138,10 +138,10 @@ def test_summarize_multi_part_progress_spreads_over_calls_monotonic(ws, llm_srv,
     seen = []
     ws.summarize_md(f"{para}\n\n{para}\n\n{para}", "ru", progress=seen.append)
     assert len(llm_srv.requests) == 4
-    assert len(seen) == 4 * 3                      # по 3 отчёта на запрос (20, 40, 60 кусков)
-    assert seen == sorted(seen)                    # монотонно через границы запросов
+    assert len(seen) == 4 * 3                      # 3 reports per request (20, 40, 60 chunks)
+    assert seen == sorted(seen)                    # monotonic across request boundaries
     assert all(0 < f < 1 for f in seen)
-    assert seen[-1] > 0.75                         # последний запрос (склейка) — верхняя четверть
+    assert seen[-1] > 0.75                         # the last request (merge) — the top quarter
 
 
 def test_summarize_without_progress_callback_unchanged(ws, llm_srv):
@@ -151,7 +151,7 @@ def test_summarize_without_progress_callback_unchanged(ws, llm_srv):
 
 @pytest.mark.parametrize("i, n", [(0, 1), (0, 2), (1, 2), (2, 3), (3, 4), (9, 10)])
 def test_job_summary_progress_stays_in_item_slice(ws, llm_srv, monkeypatch, tmp_path, i, n):
-    """Доля файла i из n: саммари — (i*100+50)/n .. (i*100+100)/n; значения не выходят за неё."""
+    """Share of file i of n: summary — (i*100+50)/n .. (i*100+100)/n; values stay inside it."""
     fine_progress(ws, monkeypatch)
     llm_srv.reply = ["w"] * 60
     job = Rec(make_job(ws, out_dir=tmp_path))
@@ -175,10 +175,10 @@ def test_job_summary_error_leaves_progress_at_slice_start(ws, llm_srv, tmp_path)
     job = Rec(make_job(ws, out_dir=tmp_path))
     assert store.job_summary(job, "текст", tmp_path, "lec", "lec.mp3") == []
     assert job["summary_error"]
-    assert job.hist == [50]  # ошибка не двигает полосу назад и не ставит 100
+    assert job.hist == [50]  # an error does not move the bar back and does not set 100
 
 
-# ============================================================ 2. прогресс: задачи целиком
+# ============================================================ 2. progress: whole jobs
 
 def test_local_job_progress_transcribe_half_then_summary_half(ws, llm_srv, monkeypatch, tmp_path):
     fine_progress(ws, monkeypatch)
@@ -191,11 +191,11 @@ def test_local_job_progress_transcribe_half_then_summary_half(ws, llm_srv, monke
     job = local_job(ws, tmp_path)
     ORIG_RUN_LOCAL(job)
     assert job["status"] == "done" and job["progress"] == 100
-    assert job.hist == sorted(job.hist)                        # монотонно
-    assert job.hist[:3] == [0, 25, 50]                         # распознавание: p//2
+    assert job.hist == sorted(job.hist)                        # monotonic
+    assert job.hist[:3] == [0, 25, 50]                         # transcription: p//2
     assert all(p <= 50 for p in job.hist[:3])
-    assert all(50 <= p < 100 for p in job.hist[3:]), job.hist  # саммари — вторая половина
-    assert any(p > 50 for p in job.hist[3:])                   # и по ходу ответа полоса растёт
+    assert all(50 <= p < 100 for p in job.hist[3:]), job.hist  # summary — the second half
+    assert any(p > 50 for p in job.hist[3:])                   # and the bar grows during the answer
 
 
 def test_local_job_without_summary_progress_is_untouched(ws, llm_srv, monkeypatch, tmp_path):
@@ -206,13 +206,13 @@ def test_local_job_without_summary_progress_is_untouched(ws, llm_srv, monkeypatc
     monkeypatch.setattr(models_mod, "manager", FakeManager())
     job = local_job(ws, tmp_path, summary=False)
     ORIG_RUN_LOCAL(job)
-    assert job.hist[:3] == [0, 50, 100]                        # без саммари — как раньше, полная шкала
+    assert job.hist[:3] == [0, 50, 100]                        # without a summary — as before, the full scale
     assert llm_srv.requests == []
 
 
 def test_summary_only_rerun_after_stop_starts_at_50_local(ws, llm_srv, monkeypatch, tmp_path):
-    """Расшифровка уже записана, саммари прервали: «Запустить снова» делает только саммари и
-    начинает полосу с 50, а не с 0."""
+    """The transcript is already written, the summary was interrupted: "Run again" only makes the summary and
+    starts the bar at 50, not 0."""
     fine_progress(ws, monkeypatch)
     llm_srv.reply = ["w"] * 60
     md = tmp_path / "out" / "lec.md"
@@ -226,13 +226,13 @@ def test_summary_only_rerun_after_stop_starts_at_50_local(ws, llm_srv, monkeypat
                                                    "info": {"language": "ru", "languages": {"ru": 1.0},
                                                             "duration": 4.0}})
     ORIG_RUN_LOCAL(job)
-    assert calls == []                                          # распознавание не запускалось
+    assert calls == []                                          # transcription did not run
     assert job.hist[0] == 50 and job.hist == sorted(job.hist)
     assert job["status"] == "done" and job["progress"] == 100
 
 
 def test_url_multi_item_summary_progress_slices_per_item(ws, url_env, monkeypatch):
-    """Плейлист из 2 файлов (пачка): сначала распознаются оба (0..50), затем саммари (50..100)."""
+    """A playlist of 2 files (a batch): both are transcribed first (0..50), then the summaries (50..100)."""
     fine_progress(ws, monkeypatch)
     url_env.llm.reply = ["w"] * 60
     url_env.items = url_items("a.mp4", "b.mp4")
@@ -240,15 +240,15 @@ def test_url_multi_item_summary_progress_slices_per_item(ws, url_env, monkeypatc
     ORIG_RUN_URL(rec)
     assert rec["status"] == "done", rec.get("error")
     h = rec.hist
-    assert h == sorted(h)                                       # монотонно на всём пути
-    assert all(p < 100 for p in h)                              # 100 — только по завершении задачи
-    # распознавание: файл 0 (fake шлёт 50) → 12, файл 1 → 37; саммари: файл 0 — 50..75, файл 1 — 75..100
+    assert h == sorted(h)                                       # monotonic all the way
+    assert all(p < 100 for p in h)                              # 100 — only when the job is finished
+    # transcription: file 0 (fake sends 50) → 12, file 1 → 37; summary: file 0 — 50..75, file 1 — 75..100
     assert h[0] == 12 and 37 in h and 50 in h and 75 in h
-    assert max(h[: h.index(50)]) < 50                           # пока идёт распознавание — меньше половины
+    assert max(h[: h.index(50)]) < 50                           # while transcription runs — less than half
 
 
 def test_url_single_summary_only_rerun_after_stop_starts_at_50(ws, url_env, monkeypatch, wait_for):
-    """Одиночная ссылка: стоп во время саммари → «Запустить снова» делает только саммари, полоса с 50."""
+    """A single link: a stop during the summary → "Run again" only makes the summary, the bar from 50."""
     seen = []
     real_js = store.job_summary
 
@@ -267,20 +267,20 @@ def test_url_single_summary_only_rerun_after_stop_starts_at_50(ws, url_env, monk
     assert asgi_call(ws, "POST", f"/v1/jobs/{job['id']}/rerun")["status"] == 200
     wait_for(lambda: job["status"] in ("done", "error"))
     assert job["status"] == "done", job.get("error")
-    assert seen == [50.0]                                       # саммари одно и начинается с половины
+    assert seen == [50.0]                                       # one summary, starting at half
 
 
-# ============================================================ 3. язык саммари
+# ============================================================ 3. summary language
 
 @pytest.mark.parametrize("job_lang, detected, expected", [
-    ("ru", "de", "de"),         # распознанный язык важнее заданного
-    ("en", "RU", "ru"),         # регистр не важен
+    ("ru", "de", "de"),         # the recognised language beats the requested one
+    ("en", "RU", "ru"),         # case does not matter
     ("en", "fr", "fr"),
-    ("ru", None, "ru"),         # распознанного нет (досчёт после сбоя) — язык задачи
-    ("auto", None, "en"),       # «авто» без распознанного — английский
+    ("ru", None, "ru"),         # no recognised language (finishing after a failure) — the job language
+    ("auto", None, "en"),       # "auto" without a recognised one — English
     ("multi", None, "en"),
     (None, None, "en"),
-    ("fr", "auto", "fr"),       # служебное значение detected пропускаем
+    ("fr", "auto", "fr"),       # the internal value detected is skipped
     ("AUTO", "", "en"),
 ])
 def test_summary_lang_for_priority(ws, job_lang, detected, expected):
@@ -296,7 +296,7 @@ def test_summarize_other_language_asks_model_for_that_language(ws, llm_srv, lang
     ws.summarize_md("text", lang)
     sys_msg = llm_srv.requests[-1][1]["messages"][0]["content"]
     assert f"(ISO code '{lang}')" in sys_msg
-    assert "You write thesis-style summaries" in sys_msg       # набор подсказок — английский
+    assert "You write thesis-style summaries" in sys_msg       # the prompt set — English
 
 
 def test_summarize_russian_has_no_iso_hint(ws, llm_srv):
@@ -312,7 +312,7 @@ def test_job_summary_detected_de_asks_for_de(ws, llm_srv, tmp_path):
 
 
 def test_job_summary_explicit_ru_but_detected_en_writes_english(ws, llm_srv, tmp_path):
-    """Заданный при запуске язык не решает: записан английский — конспект по-английски."""
+    """The language set at launch does not decide: English was recorded — the summary is in English."""
     job = Rec(make_job(ws, out_dir=tmp_path, lang="ru"))
     store.job_summary(job, "Hello world", tmp_path, "lec", "lec.mp3", detected="en")
     sys_msg = llm_srv.requests[-1][1]["messages"][0]["content"]
@@ -326,7 +326,7 @@ def test_job_summary_missing_detection_uses_job_language(ws, llm_srv, tmp_path):
 
 
 def test_local_summary_language_follows_detected_not_page(ws, llm_srv, monkeypatch, tmp_path):
-    """Русская запись с заданным en: саммари по-русски (детект по тексту)."""
+    """A Russian recording with en requested: the summary is in Russian (detected from the text)."""
     calls = []
     monkeypatch.setattr(audio_mod, "load_audio", lambda p: None)
     monkeypatch.setattr(config, "STATE_FILE", str(tmp_path / "st.json"))
@@ -338,7 +338,7 @@ def test_local_summary_language_follows_detected_not_page(ws, llm_srv, monkeypat
 
 
 def test_url_summary_language_follows_detected(ws, url_env):
-    """Ссылка: язык задан «авто», речь по-русски — конспект по-русски."""
+    """Link: language "auto", Russian speech — the summary is in Russian."""
     url_env.items = url_items("lec.mp4")
     job, ev = ws.enqueue_url_job("https://example.com/v/0", "large-v3", ["md"], None, "transcribe", None,
                                  None, True, False, summary=True)
@@ -348,7 +348,7 @@ def test_url_summary_language_follows_detected(ws, url_env):
 
 @pytest.mark.parametrize("lang", ["en", "ru", "fr", "auto", None])
 def test_url_endpoint_summary_lang_field_accepted_and_ignored(ws, monkeypatch, lang):
-    """Поле summary_lang ещё принимается (старые клиенты), но на язык саммари не влияет."""
+    """The summary_lang field is still accepted (old clients) but does not affect the summary language."""
     monkeypatch.setattr(store, "JOB_QUEUE", queue.Queue())
     body = {"url": "https://example.com/v/1", "summary": True}
     if lang is not None:
@@ -381,7 +381,7 @@ def test_local_summary_german_latin_transcript_asks_for_german(ws, llm_srv, monk
     assert "(ISO code 'de')" in llm_srv.requests[-1][1]["messages"][0]["content"]
 
 
-# ============================================================ 4. «Запустить снова» для готовой задачи
+# ============================================================ 4. "Run again" for a finished job
 
 def _state(ws, monkeypatch, tmp_path):
     monkeypatch.setattr(config, "STATE_FILE", str(tmp_path / "st.json"))
@@ -429,7 +429,7 @@ def test_rerun_done_twice_counts_reruns_and_queues_once_each(ws, monkeypatch, tm
     q = _state(ws, monkeypatch, tmp_path)
     job = _done_with_leftovers(ws, tmp_path)
     assert asgi_call(ws, "POST", "/v1/jobs/dn1/rerun")["status"] == 200
-    assert asgi_call(ws, "POST", "/v1/jobs/dn1/rerun")["status"] == 409  # уже в очереди
+    assert asgi_call(ws, "POST", "/v1/jobs/dn1/rerun")["status"] == 409  # already queued
     assert job["reruns"] == 1 and q.qsize() == 1
 
 
@@ -447,14 +447,14 @@ def _finish_url(ws, url_env, wait_for, job):
 
 
 def _settled(job, *gone):
-    """Прогон успешно завершён и прежний результат удалён: replaces снимается в начале удаления, поэтому
-    ждём и отсутствия файлов/папки, которые должны исчезнуть (gone)."""
+    """The run finished successfully and the previous result was deleted: replaces is cleared at the start of the deletion, so
+    also wait for the files/folders that must disappear (gone) to be absent."""
     return (job["status"] == "done" and "replaces" not in job
             and all(not Path(p).exists() for p in gone))
 
 
 def _spy_old(ws, monkeypatch, paths):
-    """Перед каждым распознаванием фиксирует, на месте ли прежние файлы: во время прогона их не трогают."""
+    """Before each transcription records whether the previous files are in place: they are not touched during the run."""
     seen = []
     real = transcribe_mod.transcribe_audio
 
@@ -466,7 +466,7 @@ def _spy_old(ws, monkeypatch, paths):
 
 
 def _done_local(ws, tmp_path, **kw):
-    """Готовая локальная задача «ld1» с одним прежним .md (как после успешного прогона)."""
+    """A finished local job "ld1" with one previous .md (as after a successful run)."""
     md = tmp_path / "out" / "lec.md"
     md.parent.mkdir(parents=True, exist_ok=True)
     md.write_text("old transcript", encoding="utf-8")
@@ -484,15 +484,15 @@ def _done_local(ws, tmp_path, **kw):
 
 def _stopping_transcribe(ws, job):
     def stop(*a, **kw):
-        job["stop_requested"] = True  # как «Остановить» во время распознавания
+        job["stop_requested"] = True  # like "Stop" during transcription
         raise ws.JobStopped()
     return stop
 
 
 def test_rerun_done_local_retranscribes_no_crash_resume_shortcut(ws, real_runners, llm_srv, monkeypatch,
                                                                 tmp_path, wait_for):
-    """Готовая локальная задача: заново распознаёт файл (не берёт путь «сбой между записью и отметкой»,
-    хотя файлы новее started). Пока идёт прогон, прежний .md на месте; после успеха заменён новым."""
+    """A finished local job: transcribes the file again (does not take the "failure between write and mark" path,
+    even though the files are newer than started). During the run the previous .md is in place; after success it is replaced."""
     monkeypatch.setattr(config, "STATE_FILE", str(tmp_path / "st.json"))
     monkeypatch.setattr(models_mod, "manager", FakeManager())
     monkeypatch.setattr(worker_mod, "unload_llm_async", lambda: None)
@@ -503,14 +503,14 @@ def test_rerun_done_local_retranscribes_no_crash_resume_shortcut(ws, real_runner
     seen = _spy_old(ws, monkeypatch, [md])
     assert asgi_call(ws, "POST", "/v1/jobs/ld1/rerun")["status"] == 200
     wait_for(lambda: _settled(job, md) and job["reruns"] == 1)
-    assert len(calls) == 1 and seen == [[True]]                 # распознавание заново, старый файл был на месте
-    assert not md.exists()                                      # после успеха прежний результат удалён
+    assert len(calls) == 1 and seen == [[True]]                 # transcribed again, the old file was in place
+    assert not md.exists()                                      # after success the previous result is deleted
     assert len(job["outputs"]) == 1 and Path(job["outputs"][0]).is_file()
-    assert "lec_" in Path(job["outputs"][0]).name               # новый — с суффиксом, пока старый существовал
+    assert "lec_" in Path(job["outputs"][0]).name               # the new one has a suffix while the old one existed
 
 
 def test_rerun_done_url_single_retranscribes_and_keeps_old_files(ws, url_env, wait_for, monkeypatch):
-    """Готовая одиночная ссылка: второй прогон заново; старый .md остаётся до успеха, потом заменён."""
+    """A finished single link: the second run starts over; the old .md stays until success, then is replaced."""
     url_env.items = url_items("lec.mp4")
     job, ev = ws.enqueue_url_job("https://example.com/v/0", "large-v3", ["md"], None, "transcribe", None,
                                  None, True, False, summary=False)
@@ -527,21 +527,21 @@ def test_rerun_done_url_single_retranscribes_and_keeps_old_files(ws, url_env, wa
 
 
 def test_rerun_done_multi_url_does_not_overwrite_previous_files(ws, url_env, wait_for, monkeypatch):
-    """Плейлист: второй прогон пишет в новую папку и новый zip; прежние папка и zip живут до успеха."""
+    """A playlist: the second run writes into a new folder and a new zip; the previous folder and zip live until success."""
     url_env.items = url_items("a.mp4", "b.mp4")
     job, ev = ws.enqueue_url_job("https://example.com/pl", "large-v3", ["md"], None, "transcribe", None,
                                  None, True, False, summary=False)
     _finish_url(ws, url_env, wait_for, job)
     old_dir, old_zip = Path(job["output_dir"]), Path(job["outputs"][0])
-    old = sorted(old_dir.glob("*.md"))                       # расшифровки элементов папки
+    old = sorted(old_dir.glob("*.md"))                       # transcripts of the folder items
     assert [p.name for p in old] == ["a.md", "b.md"] and old_zip.is_file()
     for p in old:
-        p.write_text("PREVIOUS RUN", encoding="utf-8")        # отличимо от нового результата
+        p.write_text("PREVIOUS RUN", encoding="utf-8")        # distinguishable from the new result
     seen = _spy_old(ws, monkeypatch, old + [old_zip])
     assert asgi_call(ws, "POST", f"/v1/jobs/{job['id']}/rerun")["status"] == 200
     wait_for(lambda: _settled(job, old_dir, old_zip) and job["reruns"] == 1)
-    assert seen == [[True, True, True]] * 2                  # оба элемента распознаны при живом старом результате
-    assert not old_dir.exists() and not old_zip.exists()     # после успеха: старые папка и zip удалены
+    assert seen == [[True, True, True]] * 2                  # both items transcribed while the old result is alive
+    assert not old_dir.exists() and not old_zip.exists()     # after success: the old folder and zip are deleted
     new_dir, new_zip = Path(job["output_dir"]), Path(job["outputs"][0])
     assert new_dir != old_dir and new_dir.is_dir() and new_zip.is_file() and new_zip != old_zip
     assert sorted(p.name for p in new_dir.glob("*.md")) == ["a.md", "b.md"]
@@ -550,8 +550,8 @@ def test_rerun_done_multi_url_does_not_overwrite_previous_files(ws, url_env, wai
 @pytest.mark.parametrize("how, status", [("stop", "stopped"), ("error", "error")])
 def test_rerun_done_stopped_or_failed_keeps_old_file_and_record(ws, local_env, monkeypatch, tmp_path, wait_for,
                                                                how, status):
-    """Остановка или ошибка при перезапуске готовой задачи: прежний файл на месте, запись replaces сохранена,
-    новых файлов не появилось."""
+    """A stop or error when rerunning a finished job: the previous file is in place, the replaces record is kept,
+    no new files appeared."""
     md, job = _done_local(ws, tmp_path)
     if how == "stop":
         monkeypatch.setattr(transcribe_mod, "transcribe_audio", _stopping_transcribe(ws, job))
@@ -567,22 +567,22 @@ def test_rerun_done_stopped_or_failed_keeps_old_file_and_record(ws, local_env, m
 
 
 def test_rerun_after_stop_then_success_removes_original(ws, local_env, monkeypatch, tmp_path, wait_for):
-    """Остановили перезапуск, потом «Запустить снова» довело до конца: удаляется ИСХОДНЫЙ результат,
-    а не промежуточный (запись replaces не перезаписывается при остановке)."""
+    """A rerun was stopped, then "Run again" finished it: the ORIGINAL result is deleted,
+    not the intermediate one (the replaces record is not overwritten on a stop)."""
     md, job = _done_local(ws, tmp_path)
     monkeypatch.setattr(transcribe_mod, "transcribe_audio", _stopping_transcribe(ws, job))
     assert asgi_call(ws, "POST", "/v1/jobs/ld1/rerun")["status"] == 200
     wait_for(lambda: job["status"] == "stopped" and job["reruns"] == 1)
     assert md.is_file()
     monkeypatch.setattr(transcribe_mod, "transcribe_audio", fake_transcribe())
-    assert asgi_call(ws, "POST", "/v1/jobs/ld1/rerun")["status"] == 200   # из «остановлено» — можно
+    assert asgi_call(ws, "POST", "/v1/jobs/ld1/rerun")["status"] == 200   # from "stopped" — allowed
     wait_for(lambda: _settled(job, md) and job["reruns"] == 2)
     assert not md.exists()
     assert [Path(p).is_file() for p in job["outputs"]] == [True]
 
 
 def test_second_successful_rerun_removes_previous_result(ws, local_env, monkeypatch, tmp_path, wait_for):
-    """Два успешных перезапуска подряд: после каждого удаляется предыдущий результат, остаётся один."""
+    """Two successful reruns in a row: after each the previous result is deleted, one remains."""
     md, job = _done_local(ws, tmp_path)
     assert asgi_call(ws, "POST", "/v1/jobs/ld1/rerun")["status"] == 200
     wait_for(lambda: _settled(job, md) and job["reruns"] == 1)
@@ -595,7 +595,7 @@ def test_second_successful_rerun_removes_previous_result(ws, local_env, monkeypa
 
 
 def test_rerun_overwrite_local_rewrites_same_file_and_keeps_it(ws, local_env, monkeypatch, tmp_path, wait_for):
-    """overwrite=True: новый результат пишется поверх того же имени; файл не удаляется как «прежний»."""
+    """overwrite=True: the new result is written over the same name; the file is not deleted as "previous"."""
     md, job = _done_local(ws, tmp_path, overwrite=True)
     assert asgi_call(ws, "POST", "/v1/jobs/ld1/rerun")["status"] == 200
     wait_for(lambda: _settled(job) and job["reruns"] == 1)
@@ -612,13 +612,13 @@ def test_replaces_record_hidden_from_api_but_kept_internally(ws, monkeypatch, tm
     assert "replaces" not in body and body["status"] == "queued"
     rows = asgi_call(ws, "GET", "/v1/jobs")["json"]
     assert rows and all("replaces" not in r for r in rows)
-    assert job["replaces"]["files"] == [str(md)]               # внутри сохранено для воркера
+    assert job["replaces"]["files"] == [str(md)]               # kept inside for the worker
     assert "replaces" not in ws.public(job)
 
 
 def test_replaces_survives_restart_and_is_removed_after_success(ws, local_env, monkeypatch, tmp_path, wait_for):
-    """Служба перезапущена после остановки перезапуска: запись replaces читается с диска и после успеха
-    удаляет исходный результат."""
+    """The service restarted after a rerun was stopped: the replaces record is read from disk and after success
+    deletes the original result."""
     md, job = _done_local(ws, tmp_path)
     monkeypatch.setattr(transcribe_mod, "transcribe_audio", _stopping_transcribe(ws, job))
     assert asgi_call(ws, "POST", "/v1/jobs/ld1/rerun")["status"] == 200
@@ -636,9 +636,9 @@ def test_replaces_survives_restart_and_is_removed_after_success(ws, local_env, m
 
 
 def test_rerun_done_local_restart_mid_rerun_is_not_faked_done(ws, real_runners, llm_srv, monkeypatch, tmp_path):
-    """Служба упала во время «Запустить снова» готовой локальной задачи. После перезапуска задача
-    восстанавливается как прерванная, но прежний файл (записан после старого started) не должен
-    сойти за готовый прогон: распознавание запускается заново."""
+    """The service crashed during "Run again" of a finished local job. After a restart the job
+    is restored as interrupted, but the previous file (written after the old started) must not
+    pass for a finished run: transcription starts over."""
     q = queue.Queue()
     monkeypatch.setattr(config, "STATE_FILE", str(tmp_path / "st.json"))
     monkeypatch.setattr(store, "JOB_QUEUE", q)
@@ -649,7 +649,7 @@ def test_rerun_done_local_restart_mid_rerun_is_not_faked_done(ws, real_runners, 
     scripted_transcribe(ws, monkeypatch, calls)
     md, job = _done_local(ws, tmp_path, resumed=0)
     assert asgi_call(ws, "POST", "/v1/jobs/ld1/rerun")["status"] == 200
-    # состояние, которое воркер записал при старте прогона
+    # the state the worker wrote when the run started
     saved = dict(job, status="running")
     Path(config.STATE_FILE).write_text(json.dumps({"version": 1, "jobs": [saved]}, ensure_ascii=False),
                                    encoding="utf-8")
@@ -663,7 +663,7 @@ def test_rerun_done_local_restart_mid_rerun_is_not_faked_done(ws, real_runners, 
     assert restored["status"] == "done"
 
 
-# ============================================================ 4b. drop_replaced: ошибки и границы
+# ============================================================ 4b. drop_replaced: errors and edges
 
 
 def test_drop_replaced_tolerates_missing_files_and_keeps_current_dir(ws, tmp_path):
@@ -673,7 +673,7 @@ def test_drop_replaced_tolerates_missing_files_and_keeps_current_dir(ws, tmp_pat
     keep.write_text("new", encoding="utf-8")
     job = {"id": "u1", "outputs": [str(keep)], "output_dir": str(cur),
            "replaces": {"files": [str(tmp_path / "gone.md"), str(keep)], "dir": str(cur)}}
-    ws.drop_replaced(job)                                       # ни ошибки, ни удаления нового
+    ws.drop_replaced(job)                                       # neither an error nor deletion of the new one
     assert keep.read_text(encoding="utf-8") == "new" and cur.is_dir() and "replaces" not in job
 
 
@@ -722,7 +722,7 @@ def test_local_ukrainian_summary_asks_for_uk_and_records_it(ws, llm_srv, monkeyp
     ("english", None, "en"),
     ("", "", "en"),
     ("auto", "abcdefghi", "en"),
-    ("ru", "x'); DROP", "ru"),                                   # испорченный код пропущен — язык задачи
+    ("ru", "x'); DROP", "ru"),                                   # a broken code is skipped — the job language
 ])
 def test_summary_lang_invalid_codes_never_reach_prompt(ws, job_lang, detected, expected):
     assert ws.summary_lang_for({"language": job_lang}, detected) == expected
@@ -798,7 +798,7 @@ def test_rerun_done_url_resets_progress_to_zero(ws, url_env, monkeypatch):
     assert ws.JOBS["ur1"]["progress"] == 0
 
 
-# ============================================================ 5. кнопка ↻ на странице
+# ============================================================ 5. the ↻ button on the page
 
 @needs_node
 @pytest.mark.parametrize("status, again, sym", [
@@ -811,13 +811,13 @@ def test_rerun_done_url_resets_progress_to_zero(ws, url_env, monkeypatch):
 def test_page_again_button_only_for_wanted_statuses(ws, status, again, sym):
     row = dict(json.loads(json.dumps(JOB_OK)), id="x1", status=status)
     html = json.loads(run_page(ws, jobs=[row], expr="JSON.stringify({j: __api.byId.jobs.innerHTML})")["result"])["j"]
-    if sym:  # кнопка «запустить снова» с нужным значком (▶ у остановленной/ошибки, ↻ у готовой)
+    if sym:  # the "run again" button with the right icon (▶ for stopped/error, ↻ for done)
         assert html.count(f"onclick=\"jobAct('x1','rerun')\">{sym}</button>") == 1
         assert html.count("jobAct('x1','rerun')") == 1
         assert ("↻" in html) == (sym == "↻")
     else:
         assert "jobAct('x1','rerun')" not in html and "↻" not in html
-    assert "delJob('x1'," in html    # ✕ остаётся для всех статусов (флаг running — отдельным аргументом)
+    assert "delJob('x1'," in html    # ✕ stays for all statuses (the running flag is a separate argument)
 
 
 @needs_node
@@ -838,8 +838,8 @@ def test_page_done_url_playlist_also_gets_again_button(ws):
 
 
 def test_rerun_done_multi_url_stopped_midway_keeps_old_folder_until_success(ws, url_env, wait_for, monkeypatch):
-    """Плейлист: перезапуск остановлен на втором файле — прежние папка и zip целы; следующий успешный
-    перезапуск (тот же новый каталог) удаляет именно прежние папку и zip."""
+    """A playlist: a rerun stopped at the second file — the previous folder and zip are intact; the next successful
+    rerun (the same new directory) deletes exactly the previous folder and zip."""
     url_env.items = url_items("a.mp4", "b.mp4")
     job, ev = ws.enqueue_url_job("https://example.com/pl", "large-v3", ["md"], None, "transcribe", None,
                                  None, True, False, summary=False)
@@ -857,7 +857,7 @@ def test_rerun_done_multi_url_stopped_midway_keeps_old_folder_until_success(ws, 
     monkeypatch.setattr(transcribe_mod, "transcribe_audio", stop_on_second)
     assert asgi_call(ws, "POST", f"/v1/jobs/{job['id']}/rerun")["status"] == 200
     wait_for(lambda: job["status"] == "stopped" and job["reruns"] == 1)
-    assert old_dir.is_dir() and old_zip.is_file()               # стоп не тронул прежний результат
+    assert old_dir.is_dir() and old_zip.is_file()               # the stop did not touch the previous result
     assert job["replaces"]["files"] == [str(old_zip)] and job["replaces"]["dir"] == str(old_dir)
     monkeypatch.setattr(transcribe_mod, "transcribe_audio", real)
     assert asgi_call(ws, "POST", f"/v1/jobs/{job['id']}/rerun")["status"] == 200
