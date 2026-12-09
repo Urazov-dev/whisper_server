@@ -2501,6 +2501,7 @@ WEB_PAGE = """<!DOCTYPE html>
  .row{display:flex;gap:10px;flex-wrap:wrap} .row>div{flex:1;min-width:140px}
  button{margin-top:12px;padding:10px 18px;border:0;border-radius:8px;background:#2563eb;color:#fff;font-size:15px}
  button:disabled{background:#94a3b8} button.sum{background:#15803d;margin-left:8px} button.stopall{background:#b91c1c;margin-left:8px} #uilang{width:auto;padding:2px 4px;font-size:13px} button.stopall:disabled{background:#94a3b8} .muted{color:#777;font-size:13px}
+ #pages button{margin:8px 4px 0 0;padding:2px 9px;font-size:14px;background:#e5e7eb;color:#333} #pages button.cur{background:#2563eb;color:#fff}
  table{width:100%;border-collapse:collapse;font-size:14px;table-layout:fixed} td{padding:6px 4px;border-top:1px solid #eee;vertical-align:top;overflow-wrap:anywhere}
  td.st{width:34%} td.x{width:28px;white-space:nowrap;text-align:right} button.x{margin:0;padding:0 4px;background:none;color:#999;font-size:16px;line-height:1} button.x:hover{color:#b91c1c} dialog{border:1px solid #ccc;border-radius:8px;padding:16px} dialog button{margin:4px} button.danger{background:#b91c1c;color:#fff}
  .bar{height:6px;background:#e5e7eb;border-radius:3px;overflow:hidden;margin-top:4px} .bar>i{display:block;height:100%;background:#2563eb}
@@ -2532,7 +2533,7 @@ WEB_PAGE = """<!DOCTYPE html>
  <div id="up" class="muted"></div><div id="ul" class="muted"></div>
 </div>
 <div class="card"><b data-i18n="jobs">Задачи</b> <span class="muted" data-i18n="jobsNote">(обновляется сама; можно закрыть страницу и вернуться)</span>
- <table id="jobs"></table></div>
+ <table id="jobs"></table><div id="pages"></div></div>
 <dialog id=deldlg><p id=delq></p>
 <button onclick="delDo(true)" data-i18n=delFiles class=danger></button>
 <button onclick="delDo(false)" data-i18n=delList></button>
@@ -2705,6 +2706,14 @@ function liveOff(txt,tip){  // сервер недоступен или отка
  $("livetxt").textContent=txt; $("live").title=tip; document.title=TITLE;
 }
 let pollSeq=0;
+const PER_PAGE=20, MAX_PAGES=10; let PAGE=1;
+function goPage(n){PAGE=n;poll()}
+function pageJobs(all){  // идущие задачи — первыми (начало большой пачки иначе уходит на дальние страницы)
+ const run=j=>j.status=="running", list=all.filter(run).concat(all.filter(j=>!run(j))).slice(0,PER_PAGE*MAX_PAGES);
+ const n=Math.max(1,Math.ceil(list.length/PER_PAGE)); PAGE=Math.min(Math.max(1,PAGE),n);
+ let h=""; for(let i=1;n>1&&i<=n;i++)h+="<button type=button"+(i==PAGE?" class=cur":"")+" onclick='goPage("+i+")'>"+i+"</button>";
+ $("pages").innerHTML=h;
+ return list.slice((PAGE-1)*PER_PAGE,PAGE*PER_PAGE)}
 async function poll(){
  const seq=++pollSeq, ac=new AbortController(), tm=setTimeout(()=>ac.abort(),8000);  // обрыв Wi-Fi/VPN: не ждать минуты TCP-таймаута
  let r,all;
@@ -2715,7 +2724,7 @@ async function poll(){
  if(seq!=pollSeq)return;  // пришёл ответ на устаревший запрос — свежий уже отрисован или в пути
  try{
   if(!r.ok){liveOff(r.status==401?t("noAccess"):t("errLow")+" "+r.status,t("srvReplied")+" "+r.status+(r.status==401?t("needKey"):""));$("jobs").innerHTML="<tr><td class=err>"+r.status+t("needKeyQ")+"</td></tr>";return}
-  live(all); const js=all.slice(0,30); const k=$("key").value.trim(); const q=k?"&key="+encodeURIComponent(k):"";
+  live(all); const js=pageJobs(all); const k=$("key").value.trim(); const q=k?"&key="+encodeURIComponent(k):"";
   $("jobs").innerHTML=js.map(j=>{
    const name=j.kind=="url"?(j.title?esc(j.title)+(j.items_total>1?" <span class=muted>("+j.items_total+" "+t("files_n")+")</span>":""):"")+"<br><span class=muted>"+esc(dec(j.path))+"</span>"
      :esc(j.path.split(/[\\\\/]/).pop());
