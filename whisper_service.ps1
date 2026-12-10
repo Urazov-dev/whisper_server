@@ -111,7 +111,8 @@ function Show-Status {
     } else {
         Write-Host "Task:    not installed (.\whisper_service.ps1 install)"
     }
-    $procs = Get-ServerProcesses
+    # @(...): one process comes back unwrapped, and a CimInstance has no .Count in PowerShell 5.1
+    $procs = @(Get-ServerProcesses)
     if ($procs.Count) { Write-Host ("Process: running, PID " + (($procs | ForEach-Object { $_.ProcessId }) -join ", ")) }
     else { Write-Host "Process: not running" }
     $port = Get-Port
