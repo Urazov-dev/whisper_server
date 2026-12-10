@@ -6,7 +6,7 @@ whisper.env is loaded in whisper_server.py, otherwise settings from whisper.env 
 Main: TextLLM (ensure / chat / using / unload_if_idle / free_vram_for_whisper), LLMTruncated, the single instance llm.
 Depends on: app.errors (JobStopped), the "whisper" logger (same handlers and log file).
 Easy to break: access LLM_* and llm only through the module (llm_mod.LLM_URL), otherwise patches
-in tests and in whisper_server.py do not apply; answer progress depends on SUMMARY_EXPECTED_TOKENS.
+in tests do not apply; answer progress depends on SUMMARY_EXPECTED_TOKENS.
 """
 import contextlib
 import json

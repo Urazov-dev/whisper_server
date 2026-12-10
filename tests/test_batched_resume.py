@@ -28,7 +28,7 @@ from app.jobs import retries, runners, url_job
 from app.jobs import state_file, store
 
 # Originals are taken at module import (before the conftest autouse fixture that replaces the worker with a stub).
-_WS = importlib.import_module("whisper_server")
+_WS = importlib.import_module("server_facade")
 ORIG_RUN_LOCAL = runners.run_local_job
 ORIG_RUN_URL = url_job.run_url_job
 

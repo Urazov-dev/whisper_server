@@ -8,7 +8,7 @@ enqueue_url_job, stop/stop_all/rerun/delete (endpoint logic; api.py only checks 
 JobNotFound / JobStateConflict (api.py turns them into 404 / 409; no web framework here).
 Depends on: app.jobs.store, app.jobs.runners, app.jobs.url_job, app.jobs.md_summary, app.transcription.models, app.summary.llm, app.config, app.errors,
 app.clock.timestamps.
-Easy to break: threads start ONCE through start() (whisper_server calls it at import); call run_*_job
+Easy to break: threads start ONCE through start() (whisper_server.main() and the test facade call it); call run_*_job
 as runners.run_local_job / url_job.run_url_job, the queue as store.JOB_QUEUE (tests patch them); unload_llm_async and time —
 in this module; JOBS_LOCK is taken when a job is picked and in stop/delete: never call save_jobs under it.
 """
@@ -338,7 +338,7 @@ _started = False
 
 
 def start():
-    """Background threads: the queue worker and retry_loop. Called once when whisper_server is imported."""
+    """Background threads: the queue worker and retry_loop. Called by whisper_server.main() (and the test facade); a second call does nothing."""
     global _started
     if _started:
         return

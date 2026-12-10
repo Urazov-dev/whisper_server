@@ -14,7 +14,7 @@ import pytest
 import app.summary.llm as llm_mod
 import app.summary.summarize as summ
 
-ws = importlib.import_module("whisper_server")
+ws = importlib.import_module("server_facade")
 
 ROW = re.compile(r"^\| \[(?P<h>.+?)\]\(#(?P<a>[^)]+)\) \| (?P<s>\d+)–(?P<e>\d+) \| (?P<about>.*) \| "
                  r"\[\[#(?P<o>.+)\]\] \|$")

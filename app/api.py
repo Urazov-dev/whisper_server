@@ -9,7 +9,7 @@ New endpoint groups go to app.routes.* (APIRouter); only include_router here.
 Depends on: app.auth, app.files.uploads, app.files.web_page, app.routes, app.jobs.{store,local_submit,worker}, app.files.local_files, app.transcription.models, app.transcription.audio, app.transcription.transcribe, app.results.render, app.results.result_files, app.config.
 Easy to break: tests patch check_allowed_path here, but load_audio/transcribe_audio in app.transcription.audio/app.transcription.transcribe
 (called as audio_mod.*/transcribe_mod.*); status codes, error texts and the order of checks (key -> path -> model).
-This module must not import whisper_server; the worker is not started here (whisper_server starts it).
+This module must not import whisper_server; the worker is not started here (whisper_server.main() starts it).
 """
 import json
 import logging

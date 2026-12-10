@@ -39,7 +39,7 @@ from app.jobs import summary_step
 from app.transcription import transcribe as transcribe_mod
 from app.jobs import worker as worker_mod
 
-_WS = importlib.import_module("whisper_server")
+_WS = importlib.import_module("server_facade")
 ORIG_RUN_LOCAL = runners.run_local_job
 ORIG_RUN_URL = url_job.run_url_job
 ORIG_RUN_MD = importlib.import_module("app.jobs.md_summary").run_md_job

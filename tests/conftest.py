@@ -1,6 +1,6 @@
 """Shared test settings. Nothing listens on ports and the Whisper model is never loaded.
 
-Environment variables are set BEFORE whisper_server is imported: storage and log go to a temp folder,
+Environment variables are set BEFORE the app package (and tests/server_facade.py) is imported: storage and log go to a temp folder,
 whisper.env is not read, API_KEY is empty (authentication off by default)."""
 import importlib
 import os
@@ -38,8 +38,9 @@ from app.jobs import runners, url_job
 
 @pytest.fixture(scope="session")
 def ws():
-    """The whisper_server module (importing it starts the background queue worker; the model is not loaded)."""
-    return importlib.import_module("whisper_server")
+    """The test facade tests/server_facade.py (importing it configures logging and starts the background
+    queue worker, as importing whisper_server did before; the model is not loaded)."""
+    return importlib.import_module("server_facade")
 
 
 def _noop_job(job):
@@ -62,7 +63,7 @@ def clean_jobs(ws, monkeypatch):
     monkeypatch.setattr(url_job, "run_url_job", _noop_job)
     monkeypatch.setattr(importlib.import_module("app.jobs.md_summary"), "run_md_job", _noop_job)
     monkeypatch.setattr(config, "API_KEY", "")
-    # llm_mod — the module that really holds the llm instance (whisper_server does not have it); imported after the env above
+    # llm_mod — the module that really holds the llm instance (the facade does not have it); imported after the env above
     llm_mod = importlib.import_module("app.summary.llm")
     monkeypatch.setattr(llm_mod.llm, "_script", _no_powershell)  # safety net: never run ps1 without a fake
     with ws.JOBS_LOCK:

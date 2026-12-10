@@ -17,7 +17,7 @@ REPO = Path(__file__).resolve().parent.parent
 
 _PROBE = (
     "import sys; sys.path.insert(0, sys.argv[1])\n"
-    "import whisper_server\n"
+    "import whisper_server; whisper_server.prepare()\n"
     "import app.summary.llm as l, app.summary.summarize as s\n"
     "print(l.LLM_MAX_TOKENS, s.SUMMARY_CHUNK_CHARS, l.LLM_MODEL)\n"
 )

@@ -27,7 +27,7 @@ from app.transcription import audio as audio_mod
 from app.jobs import retries, runners, url_job
 from app.jobs import store
 
-_WS = importlib.import_module("whisper_server")
+_WS = importlib.import_module("server_facade")
 ORIG_RUN_LOCAL = runners.run_local_job
 ORIG_RUN_URL = url_job.run_url_job
 
