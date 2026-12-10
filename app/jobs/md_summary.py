@@ -1,7 +1,8 @@
 """Job "summary from a ready .md": no transcription, Whisper is not needed.
 Layer: service (summary-only job); read_md reads the file through app.result_files.
 
-Main: read_md(path) — the .md text or MdError (no file, larger than MAX_MD_BYTES, not UTF-8, empty);
+Main: read_md(path) — the .md text or MdError (no file, not a file, unreadable, larger than MAX_MD_BYTES,
+not UTF-8, empty);
 enqueue_md_summary(md_path, out_dir, deferred) — a kind="md" job in the shared queue; run_md_job(job) — its
 execution by the worker: the summary via the same store.job_summary, progress 0–100, a summary error = a job error.
 Several .md at once form a batch (deferred=True): before the summaries enter_summary_phase unloads Whisper and puts
@@ -30,6 +31,8 @@ class MdError(ValueError):
 def read_md(path):
     p = Path(path)
     try:
+        if result_files.exists(p) and not result_files.is_file(p):
+            raise MdError(f"{p.name}: это не файл")
         if result_files.size(p) > MAX_MD_BYTES:
             raise MdError(f"{p.name}: больше {MAX_MD_BYTES // (1024 * 1024)} МБ")
         text = result_files.read_bytes(p).decode("utf-8-sig")
@@ -37,6 +40,8 @@ def read_md(path):
         raise MdError(f"{p.name}: файл не найден") from None
     except UnicodeDecodeError:
         raise MdError(f"{p.name}: не текст в UTF-8") from None
+    except OSError as e:
+        raise MdError(f"{p.name}: не удалось прочитать ({e.strerror or e})") from None
     if not text.strip():
         raise MdError(f"{p.name}: пустой файл")
     return text

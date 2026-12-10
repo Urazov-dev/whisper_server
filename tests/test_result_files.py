@@ -253,8 +253,6 @@ def test_unique_path_suffix_format_is_hhmmss(tmp_path):
     datetime.strptime(m.group(1), "%H%M%S")  # real time of day
 
 
-@pytest.mark.xfail(strict=True, reason="BUG: unique_path returns a taken name when the _HHMMSS name is taken too "
-                                       "(two results with one title in the same second overwrite each other)")
 def test_unique_path_second_collision_in_same_second(tmp_path, fixed_clock):
     p = tmp_path / "a.md"
     p.write_text("x", encoding="utf-8")
@@ -544,10 +542,142 @@ def test_read_md_empty_or_blank_is_md_error(tmp_path, data):
         md_summary.read_md(p)
 
 
-@pytest.mark.xfail(strict=True, reason="BUG: read_md on a folder raises PermissionError (OSError), not MdError; "
-                                       "the upload route re-raises it instead of a 400")
 def test_read_md_directory_is_md_error(tmp_path):
     d = tmp_path / "папка.md"
     d.mkdir()
     with pytest.raises(md_summary.MdError):
         md_summary.read_md(d)
+
+
+# ------------------------------------------------------------ unique_path: several collisions in one second
+
+def test_unique_path_many_collisions_same_second_returns_next_counter(tmp_path, fixed_clock):
+    p = tmp_path / "a.md"
+    for name in ("a.md", "a_030405.md", "a_030405_2.md", "a_030405_3.md"):
+        (tmp_path / name).write_text("x", encoding="utf-8")
+    assert result_files.unique_path(p) == tmp_path / "a_030405_4.md"
+
+
+def test_unique_path_takes_first_free_counter_not_last(tmp_path, fixed_clock):
+    # a gap in the counters: _2 is free, so it is used even though _3 exists
+    p = tmp_path / "a.md"
+    for name in ("a.md", "a_030405.md", "a_030405_3.md"):
+        (tmp_path / name).write_text("x", encoding="utf-8")
+    assert result_files.unique_path(p) == tmp_path / "a_030405_2.md"
+
+
+def test_unique_path_counter_reaches_two_digits(tmp_path, fixed_clock):
+    p = tmp_path / "a.md"
+    names = ["a.md", "a_030405.md"] + [f"a_030405_{n}.md" for n in range(2, 11)]
+    for name in names:
+        (tmp_path / name).write_text("x", encoding="utf-8")
+    assert result_files.unique_path(p) == tmp_path / "a_030405_11.md"
+
+
+def test_unique_path_repeated_saves_never_overwrite(tmp_path, fixed_clock):
+    # the real use: one title saved six times in the same second, each save writes to unique_path
+    target = tmp_path / "лекция.md"
+    written = []
+    for i in range(6):
+        dst = result_files.unique_path(target)
+        result_files.write_text(dst, f"версия {i}")
+        written.append(dst)
+    assert len(set(written)) == 6
+    assert [result_files.read_text(p) for p in written] == [f"версия {i}" for i in range(6)]
+
+
+def test_unique_path_counter_keeps_zip_suffix_and_cyrillic_folder(tmp_path, fixed_clock):
+    z = tmp_path / "Пакет 2026.zip"
+    z.write_text("x", encoding="utf-8")
+    (tmp_path / "Пакет 2026_030405.zip").mkdir()  # a folder of the same name also counts as taken
+    assert result_files.unique_path(z) == tmp_path / "Пакет 2026_030405_2.zip"
+
+
+def test_unique_path_counter_for_folder_without_suffix(tmp_path, fixed_clock):
+    d = tmp_path / "Курс"
+    d.mkdir()
+    (tmp_path / "Курс_030405").mkdir()
+    assert result_files.unique_path(d) == tmp_path / "Курс_030405_2"
+
+
+def test_unique_path_counter_applies_to_dotted_stem_only_last_suffix(tmp_path, fixed_clock):
+    p = tmp_path / "lecture.v2.md"
+    p.write_text("x", encoding="utf-8")
+    (tmp_path / "lecture.v2_030405.md").write_text("x", encoding="utf-8")
+    assert result_files.unique_path(p) == tmp_path / "lecture.v2_030405_2.md"
+
+
+def test_unique_path_result_is_free_and_in_same_folder(tmp_path, fixed_clock):
+    p = tmp_path / "a.md"
+    p.write_text("x", encoding="utf-8")
+    (tmp_path / "a_030405.md").write_text("x", encoding="utf-8")
+    got = result_files.unique_path(p)
+    assert not got.exists()
+    assert got.parent == tmp_path
+
+
+# ------------------------------------------------------------ read_md: folder, unreadable file, OSError
+
+def test_read_md_directory_message_names_the_folder(tmp_path):
+    d = tmp_path / "папка с записями.md"
+    d.mkdir()
+    with pytest.raises(md_summary.MdError, match="это не файл") as exc:
+        md_summary.read_md(d)
+    assert "папка с записями.md" in str(exc.value)
+
+
+def test_read_md_permission_error_becomes_md_error(monkeypatch, tmp_path):
+    p = tmp_path / "a.md"
+    p.write_text("# текст", encoding="utf-8")
+
+    def denied(path):
+        raise PermissionError(13, "Access is denied", str(path))
+
+    monkeypatch.setattr(result_files, "read_bytes", denied)
+    with pytest.raises(md_summary.MdError, match="не удалось прочитать") as exc:
+        md_summary.read_md(p)
+    assert isinstance(exc.value, ValueError)
+    assert "Access is denied" in str(exc.value)
+
+
+def test_read_md_generic_oserror_without_strerror_still_md_error(monkeypatch, tmp_path):
+    p = tmp_path / "a.md"
+    p.write_text("text", encoding="utf-8")
+
+    def broken(path):
+        raise OSError("disk on fire")
+
+    monkeypatch.setattr(result_files, "read_bytes", broken)
+    with pytest.raises(md_summary.MdError, match="disk on fire"):
+        md_summary.read_md(p)
+
+
+def test_read_md_size_oserror_becomes_md_error(monkeypatch, tmp_path):
+    p = tmp_path / "a.md"
+    p.write_text("text", encoding="utf-8")
+
+    def broken(path):
+        raise OSError(5, "Input/output error")
+
+    monkeypatch.setattr(result_files, "size", broken)
+    with pytest.raises(md_summary.MdError, match="не удалось прочитать"):
+        md_summary.read_md(p)
+
+
+def test_read_md_file_removed_before_read_is_not_found(tmp_path):
+    p = tmp_path / "исчезнувший.md"
+    with pytest.raises(md_summary.MdError, match="не найден"):
+        md_summary.read_md(p)
+
+
+def test_read_md_bom_only_file_is_empty(tmp_path):
+    p = tmp_path / "bom.md"
+    p.write_bytes(b"\xef\xbb\xbf")
+    with pytest.raises(md_summary.MdError, match="пустой"):
+        md_summary.read_md(p)
+
+
+def test_read_md_utf8_bom_text_is_read_without_bom(tmp_path):
+    p = tmp_path / "bom_text.md"
+    p.write_bytes(b"\xef\xbb\xbf# \xd0\x9b\xd0\xb5\xd0\xba\xd1\x86\xd0\xb8\xd1\x8f")
+    assert md_summary.read_md(p) == "# Лекция"
