@@ -9,7 +9,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-import app.errors
+import app.errors.job_errors
 import app.summary.llm as llm_mod
 import app.summary.summarize as summ
 
@@ -38,8 +38,8 @@ def test_whisper_env_settings_reach_app_modules(tmp_path):
 
 
 def test_job_stopped_is_one_class(ws):
-    assert ws.JobStopped is app.errors.JobStopped
-    assert llm_mod.JobStopped is app.errors.JobStopped
+    assert ws.JobStopped is app.errors.job_errors.JobStopped
+    assert llm_mod.JobStopped is app.errors.job_errors.JobStopped
     assert ws.LLMTruncated is llm_mod.LLMTruncated
 
 

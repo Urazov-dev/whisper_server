@@ -58,7 +58,7 @@ Files in `C:\Projects\whisper-server\`:
 | File | Purpose |
 |---|---|
 | `whisper_server.py` | server entry point (reads `whisper.env`, starts the queue and the web server) |
-| `app\` | server code: `api.py` endpoints, `routes\` new endpoint groups (`md_summary.py` — summary from .md), `auth.py` API key, `uploads.py` saving uploads; `jobs\` queue, execution and saving of jobs (`md_summary.py` — the summary-only job); `sources\` YouTube, Google Drive, Yandex Disk; `summary\` summaries; `config.py` settings; `models.py`, `transcribe.py` Whisper; `render.py`, `audio.py` formats and ffmpeg. Start it with `whisper_server.py` as before |
+| `app\` | server code: `api.py` endpoints, `auth.py` API key, `config.py` settings; feature folders: `jobs\` queue, execution and saving of jobs (`md_summary.py` — the summary-only job, `md_summary_route.py` — its endpoint); `sources\` YouTube, Google Drive, Yandex Disk; `transcription\` Whisper and ffmpeg; `results\` formats and result files; `summary\` summaries; `files\` local files, uploads, the web page; `names\` safe file names; `errors\` shared exceptions; `clock\` time stamps; `startup\` start-up helpers. Start it with `whisper_server.py` as before |
 | `web\` | the web page (`index.html`, `app.js`, `style.css`) |
 | `whisper.env` | server settings (`KEY=value`) |
 | `whisper_service.ps1` | manages the server as a Task Scheduler task: install / start / stop / restart / status / log / firewall |

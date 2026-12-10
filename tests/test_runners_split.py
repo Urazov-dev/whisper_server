@@ -10,7 +10,7 @@ from pathlib import Path
 import pytest
 
 from app import config
-from app.errors import JobStopped
+from app.errors.job_errors import JobStopped
 from app.jobs import md_summary, retries, runners, store, url_job, worker
 from app.jobs.url_job import _UrlRun, _item_key
 from app.sources import download

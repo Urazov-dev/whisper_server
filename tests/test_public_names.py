@@ -16,6 +16,7 @@ import pytest
 from app import config
 from app.files import uploads
 from app.jobs import md_summary, runners, store, summary_step, url_job, worker
+from app.names import safe_names
 from app.sources import cloud, download, link_items, youtube
 from app.summary import summarize
 from app.transcription import audio
@@ -26,8 +27,8 @@ THIS_FILE = Path(__file__).resolve()
 
 # (module, old underscore name) -> new public name; the same objects are used by the callers
 RENAMES = {
-    ("app.sources.link_items", "_safe_name"): "safe_name",
-    ("app.sources.link_items", "_part"): "name_part",
+    ("app.names.safe_names", "_safe_name"): "safe_name",
+    ("app.names.safe_names", "_part"): "name_part",
     ("app.sources.link_items", "_is_media"): "is_media",
     ("app.sources.link_items", "_split_rel"): "split_rel",
     ("app.sources.link_items", "_too_many"): "check_item_limit",
@@ -53,6 +54,7 @@ MODULES = {
     "app.sources.cloud": cloud,
     "app.sources.download": download,
     "app.sources.link_items": link_items,
+    "app.names.safe_names": safe_names,
     "app.sources.youtube": youtube,
     "app.summary.summarize": summarize,
     "app.transcription.audio": audio,
@@ -198,7 +200,7 @@ def test_no_leftover_old_name_in_code_or_docs(path):
 
 
 @pytest.mark.parametrize("consumer, attr, owner, name", [
-    ("app.jobs.url_job", "name_part", "app.sources.link_items", "name_part"),
+    ("app.jobs.url_job", "name_part", "app.names.safe_names", "name_part"),
     ("app.jobs.url_job", "split_rel", "app.sources.link_items", "split_rel"),
     ("app.jobs.url_job", "stop_check", "app.jobs.store", "stop_check"),
     ("app.jobs.runners", "stop_check", "app.jobs.store", "stop_check"),
@@ -207,11 +209,11 @@ def test_no_leftover_old_name_in_code_or_docs(path):
     ("app.jobs.md_summary", "summary_prompt_lang", "app.summary.summarize", "summary_prompt_lang"),
     ("app.jobs.worker", "summary_prompt_lang", "app.summary.summarize", "summary_prompt_lang"),
     ("app.jobs.worker", "store.remove_job", "app.jobs.store", "remove_job"),
-    ("app.files.uploads", "safe_name", "app.sources.link_items", "safe_name"),
-    ("app.sources.cloud", "name_part", "app.sources.link_items", "name_part"),
+    ("app.files.uploads", "safe_name", "app.names.safe_names", "safe_name"),
+    ("app.sources.cloud", "name_part", "app.names.safe_names", "name_part"),
     ("app.sources.cloud", "is_media", "app.sources.link_items", "is_media"),
     ("app.sources.cloud", "check_item_limit", "app.sources.link_items", "check_item_limit"),
-    ("app.sources.youtube", "name_part", "app.sources.link_items", "name_part"),
+    ("app.sources.youtube", "name_part", "app.names.safe_names", "name_part"),
     ("app.sources.youtube", "check_item_limit", "app.sources.link_items", "check_item_limit"),
     ("app.sources.youtube", "killable", "app.sources.download", "killable"),
     ("app.sources.youtube", "ffmpeg_cmd", "app.transcription.audio", "ffmpeg_cmd"),
@@ -353,20 +355,20 @@ def test_positive_control_synthetic_violation_is_found():
     ("C:\\Users\\x\\talk.m4a", "talk.m4a"),
 ])
 def test_safe_name_edge_cases(raw, expected):
-    assert link_items.safe_name(raw) == expected
+    assert safe_names.safe_name(raw) == expected
 
 
 def test_name_part_cuts_long_cyrillic_name_to_120_characters():
-    out = link_items.name_part("я" * 300)
+    out = safe_names.name_part("я" * 300)
     assert len(out) == 120 and set(out) == {"я"}
 
 
 def test_name_part_of_blank_name_is_audio():
-    assert link_items.name_part("   ") == "audio"
+    assert safe_names.name_part("   ") == "audio"
 
 
 def test_name_part_strips_dots_left_after_cut():
-    out = link_items.name_part("a" * 119 + "." + "b")
+    out = safe_names.name_part("a" * 119 + "." + "b")
     assert not out.endswith(".") and len(out) <= 120
 
 

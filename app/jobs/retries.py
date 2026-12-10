@@ -4,7 +4,7 @@ Layer: service (retry rules; the only side effect is time.sleep in retry_pause).
 Main: with_retries(fn, job, what) — up to URL_RETRIES retries, pause URL_RETRY_DELAY * attempt, job["stage"] shows
 the retry; is_network_error (requests / OS errors or NETWORK_ERROR_RE on the text); retry_pause (1 s steps, "Stop"
 does not wait). YtBlocked and permanent errors are raised at once.
-Depends on: app.config (URL_RETRIES, URL_RETRY_DELAY as config.X), app.errors, requests (exception types only).
+Depends on: app.config (URL_RETRIES, URL_RETRY_DELAY as config.X), app.errors.job_errors, requests (exception types only).
 Easy to break: tests patch time and retry_pause in THIS module; with_retries calls retry_pause through the
 module globals, so a patch here applies.
 """
@@ -15,7 +15,7 @@ import time
 import requests
 
 from app import config
-from app.errors import JobStopped, YtBlocked
+from app.errors.job_errors import JobStopped, YtBlocked
 
 log = logging.getLogger("whisper")
 

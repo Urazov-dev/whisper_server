@@ -5,8 +5,8 @@ files); queueing local files is app.jobs.local_submit.
 
 Main: app, check_auth/resolve_model/parse_formats/check_allowed_path, /v1/local/transcribe, /v1/url/transcribe,
 /v1/upload, /v1/jobs* (thin wrappers over app.jobs.worker; _job_errors: its errors -> 404 / 409), /v1/cookies, /v1/audio/transcriptions, /, /health, /unload.
-New endpoint groups go to app.routes.* (APIRouter); only include_router here.
-Depends on: app.auth, app.files.uploads, app.files.web_page, app.routes, app.jobs.{store,local_submit,worker}, app.files.local_files, app.transcription.models, app.transcription.audio, app.transcription.transcribe, app.results.render, app.results.result_files, app.config.
+New endpoint groups go next to their feature as <feature>/<name>_route.py (APIRouter); only include_router here.
+Depends on: app.auth, app.files.uploads, app.files.web_page, app.jobs.{store,local_submit,worker,md_summary_route}, app.files.local_files, app.transcription.models, app.transcription.audio, app.transcription.transcribe, app.results.render, app.results.result_files, app.config.
 Easy to break: tests patch check_allowed_path here, but load_audio/transcribe_audio in app.transcription.audio/app.transcription.transcribe
 (called as audio_mod.*/transcribe_mod.*); status codes, error texts and the order of checks (key -> path -> model).
 This module must not import whisper_server; the worker is not started here (whisper_server.main() starts it).
@@ -30,14 +30,14 @@ from app.auth import check_auth
 from app.results.formats import OUTPUT_FORMATS
 from app.jobs import local_submit, store, worker
 from app.jobs.store import JOBS
-from app.routes import md_summary as md_routes
+from app.jobs import md_summary_route
 from app.results.render import render
 from app.results import result_files
 from app.sources.youtube import NotSignedIn, has_cookies, write_cookies_file
 
 log = logging.getLogger("whisper")
 app = FastAPI(title="Whisper server")
-app.include_router(md_routes.router)  # POST /v1/summary/md — summary from ready .md files
+app.include_router(md_summary_route.router)  # POST /v1/summary/md — summary from ready .md files
 
 
 def resolve_model(name):

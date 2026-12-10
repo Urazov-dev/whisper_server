@@ -5,7 +5,7 @@ Main: ytdlp_list (video/playlist -> items), decode_ytdlp (yt_call + pipe, direct
 decode_ytdlp_pipe (yt-dlp -o - | ffmpeg), decode_ytdlp_direct, yt_call (first without cookies, when
 blocked — with a copy of the cookies; _yt_blocked_until remembers a block for 30 minutes), has_cookies,
 clean_cookie_copies, write_cookies_file (writes the file for a /v1/cookies request; the endpoint itself is in app/api.py).
-Depends on: app.config, app.errors, app.transcription.audio, app.sources.download, app.sources.link_items, yt_dlp (run and imported).
+Depends on: app.config, app.errors.job_errors, app.transcription.audio, app.sources.download, app.sources.link_items, app.names.safe_names, yt_dlp (run and imported).
 Easy to break: _yt_blocked_until is reassigned (global) — read/patch it only as
 youtube._yt_blocked_until; tests patch decode_ytdlp_pipe/direct, subprocess, time and ffmpeg_cmd in this module.
 """
@@ -24,10 +24,11 @@ from pathlib import Path
 
 from app import config
 from app.transcription.audio import ffmpeg_cmd, pcm_audio
-from app.errors import JobStopped, YtBlocked, err_text
+from app.errors.job_errors import JobStopped, YtBlocked, err_text
 from app.sources import download
 from app.sources.download import killable
-from app.sources.link_items import name_part, check_item_limit
+from app.names.safe_names import name_part
+from app.sources.link_items import check_item_limit
 
 log = logging.getLogger("whisper")
 

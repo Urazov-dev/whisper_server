@@ -17,7 +17,7 @@ from pathlib import Path
 import app.summary.llm as llm_mod
 from app.transcription import audio as audio_mod, models, transcribe as transcribe_mod
 from app.results import result_files
-from app.errors import JobStopped
+from app.errors.job_errors import JobStopped
 from app.results.formats import OUTPUT_FORMATS
 from app.jobs import store, summary_step
 from app.jobs.store import JOBS_LOCK, stop_check

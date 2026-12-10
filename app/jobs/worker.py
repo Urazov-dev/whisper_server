@@ -6,7 +6,7 @@ Main: job_worker (takes a job from store.JOB_QUEUE, calls runners.run_local_job,
 YtBlocked/errors), retry_loop + release_blocked (jobs deferred by a YouTube block), enqueue_job/
 enqueue_url_job, stop/stop_all/rerun/delete (endpoint logic; api.py only checks the key), start();
 JobNotFound / JobStateConflict (api.py turns them into 404 / 409; no web framework here).
-Depends on: app.jobs.store, app.jobs.runners, app.jobs.url_job, app.jobs.md_summary, app.transcription.models, app.summary.llm, app.config, app.errors,
+Depends on: app.jobs.store, app.jobs.runners, app.jobs.url_job, app.jobs.md_summary, app.transcription.models, app.summary.llm, app.config, app.errors.job_errors,
 app.clock.timestamps.
 Easy to break: threads start ONCE through start() (whisper_server.main() and the test facade call it); call run_*_job
 as runners.run_local_job / url_job.run_url_job, the queue as store.JOB_QUEUE (tests patch them); unload_llm_async and time —
@@ -23,7 +23,7 @@ import app.summary.llm as llm_mod
 from app import config
 from app.transcription import models
 from app.results import result_files
-from app.errors import JobStopped, YtBlocked, err_text
+from app.errors.job_errors import JobStopped, YtBlocked, err_text
 from app.jobs import md_summary, runners, store, url_job
 from app.jobs.store import JOB_EVENTS, JOBS, JOBS_LOCK
 from app.clock.timestamps import now_iso

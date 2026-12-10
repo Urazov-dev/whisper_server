@@ -5,7 +5,7 @@ Main: transcribe_audio (takes a model slot from models.manager, picks the langua
 prompt, hotwords, temperature, multilingual), _decode_segments (segments + progress + a stop
 check after each segment), pick_language, _is_oom (out of VRAM -> fall back from batched
 to sequential with the original kwargs).
-Depends on: app.transcription.models (manager), app.config, app.errors (JobStopped), app.summary.llm
+Depends on: app.transcription.models (manager), app.config, app.errors.job_errors (JobStopped), app.summary.llm
 (free VRAM from the text model in batch mode), faster_whisper.
 Easy to break: take manager as models.manager, BatchedInferencePipeline/pick_language/gc/time —
 through this module (tests patch them here); JobStopped must not be confused with the OOM fallback.
@@ -19,7 +19,7 @@ from faster_whisper import BatchedInferencePipeline
 import app.summary.llm as llm_mod
 from app import config
 from app.transcription import models
-from app.errors import JobStopped
+from app.errors.job_errors import JobStopped
 
 log = logging.getLogger("whisper")
 

@@ -6,6 +6,7 @@ checking every file (read_md), then the jobs; several files form a batch (Whispe
 Response: {"jobs": [...]} as in /v1/upload; 400 — not .md, empty, not UTF-8 or over the limit (files saved
 by this request are deleted, no jobs are queued).
 Depends on: app.auth, app.files.uploads, app.jobs.md_summary, app.jobs.store. Included in app.api.
+Lives next to its feature (app.jobs.md_summary): the only transport module in app/jobs.
 """
 from typing import List
 

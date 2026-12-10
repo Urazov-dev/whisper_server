@@ -4,7 +4,7 @@ Layer: adapter (Google Drive and Yandex Disk HTTP APIs; list_url_items picks the
 Main: list_url_items (link -> title and items: Drive, Yandex Disk or yt-dlp), gdrive_direct
 (direct URL, bypassing the "could not scan for viruses" page), gdrive_folder/_gdrive_listing, gdrive_audio,
 yadisk_list/_ya_split/_ya_get, yadisk_audio. Public APIs without keys.
-Depends on: app.sources.download, app.sources.link_items, app.sources.youtube, app.errors, requests.
+Depends on: app.sources.download, app.sources.link_items, app.sources.youtube, app.names.safe_names, app.errors.job_errors, requests.
 Easy to break: decode_url and decode_ytdlp_pipe are called as download.decode_url / youtube.decode_ytdlp_pipe
 (tests patch them in those modules); gdrive_direct and ytdlp_list — here/in youtube, patch in the owner module.
 """
@@ -15,10 +15,11 @@ import urllib.parse
 
 import requests
 
-from app.errors import JobStopped
+from app.errors.job_errors import JobStopped
 from app.sources import download, youtube
 from app.sources.download import BROWSER_UA, HTTP_TIMEOUT
-from app.sources.link_items import is_media, name_part, check_item_limit
+from app.names.safe_names import name_part
+from app.sources.link_items import is_media, check_item_limit
 
 log = logging.getLogger("whisper")
 

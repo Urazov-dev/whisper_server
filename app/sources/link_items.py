@@ -1,27 +1,14 @@
-"""Pure rules for items found by a link: safe Windows file names, the media check, the item count limit.
-Layer: service (pure shared helper, no I/O: the adapters cloud / youtube / uploads may use it; settings as config.X).
+"""Pure rules for items found by a link: the media check, the item count limit, splitting an item path.
+Layer: service (pure shared helper, no I/O: the adapters cloud / youtube may use it; settings as config.X).
 
-Main: safe_name (a name without path parts or characters Windows forbids), name_part (the same, at most 120
-characters), split_rel ('Folder/Sub/Talk.mp4' -> ('Folder/Sub', 'Talk')), is_media (by extension or MIME),
-check_item_limit (RuntimeError over URL_MAX_ITEMS).
-Used by: app.sources.cloud, app.sources.youtube, app.jobs.url_job, app.files.uploads (tests read them through tests/server_facade.py).
+Main: split_rel ('Folder/Sub/Talk.mp4' -> ('Folder/Sub', 'Talk')), is_media (by extension or MIME),
+check_item_limit (RuntimeError over URL_MAX_ITEMS). Safe file names live in app.names.safe_names.
+Used by: app.sources.cloud, app.sources.youtube, app.jobs.url_job (tests read them through tests/server_facade.py).
 Depends on: app.config (AUDIO_EXTS, URL_MAX_ITEMS).
-Easy to break: uploaded and downloaded names come from outside: every file name goes through safe_name / name_part
-(no path traversal, no forbidden characters); known gaps: "/" in a title and CON/NUL names (xfail tests).
 """
 from pathlib import Path
 
 from app import config
-
-
-def safe_name(name):
-    name = Path(name or "audio").name
-    return "".join("_" if c in '<>:"/\\|?*' or ord(c) < 32 else c for c in name).strip(" .") or "audio"
-
-
-def name_part(name):
-    """A safe Windows file/folder name, at most 120 characters."""
-    return safe_name(name)[:120].strip(" .") or "audio"
 
 
 def is_media(name, mime=""):

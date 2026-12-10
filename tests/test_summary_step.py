@@ -6,7 +6,7 @@ from pathlib import Path
 
 import pytest
 
-from app.errors import JobStopped
+from app.errors.job_errors import JobStopped
 from app.jobs import summary_step
 
 

@@ -6,7 +6,7 @@ job["resume"], saved after each file), item_audio (picks the source adapter), _i
 Batch with summaries (variant A): all files are transcribed first, then summarize_todo (resume["sum_todo"]) after
 runners.enter_summary_phase unloads Whisper.
 Depends on: app.jobs.store, app.jobs.summary_step, app.clock.timestamps, app.jobs.runners (enter_summary_phase, outputs_exist), app.jobs.retries, app.results.render,
-app.transcription.transcribe, app.sources.* (download, cloud, youtube, link_items), app.results.result_files, app.config, app.errors.
+app.transcription.transcribe, app.sources.* (download, cloud, youtube, link_items), app.names.safe_names, app.results.result_files, app.config, app.errors.job_errors.
 Easy to break: tests patch item_audio, list_url_items, render, _UrlRun and run_url_job in THIS module, and
 enter_summary_phase / outputs_exist in runners (called as runners.*); transcribe_audio as transcribe_mod.*;
 the order of steps and save_resume after each file define resuming.
@@ -18,7 +18,7 @@ from pathlib import Path
 from app import config
 from app.results import result_files
 from app.transcription import transcribe as transcribe_mod
-from app.errors import JobStopped, YtBlocked, err_text
+from app.errors.job_errors import JobStopped, YtBlocked, err_text
 from app.results.formats import OUTPUT_FORMATS
 from app.jobs import runners, store, summary_step
 from app.jobs.retries import with_retries
@@ -27,7 +27,8 @@ from app.clock.timestamps import now_iso
 from app.results.render import language_shares, main_language, render
 from app.sources import download as src_download
 from app.sources.cloud import gdrive_audio, list_url_items, yadisk_audio
-from app.sources.link_items import name_part, split_rel
+from app.names.safe_names import name_part
+from app.sources.link_items import split_rel
 from app.sources.youtube import decode_ytdlp
 
 log = logging.getLogger("whisper")
