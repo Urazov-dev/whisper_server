@@ -296,11 +296,22 @@ def test_endpoint_file_returns_jobs_and_skipped(tmp_path, fake):
     assert len(r["skipped"]) == 1 and r["skipped"][0].endswith("b.mp3")
 
 
-@pytest.mark.xfail(strict=True, reason="BUG: an empty path resolves to the current folder (Path('') is '.'), "
-                                      "so path_kind says 'dir' and the server scans the working folder")
-def test_endpoint_empty_path_is_not_scanned_as_cwd(tmp_path, fake, monkeypatch):
+@pytest.mark.parametrize("blank", ["", "   "])
+def test_endpoint_empty_path_is_not_scanned_as_cwd(tmp_path, fake, monkeypatch, blank):
+    # Path("") is "." — an empty path used to scan the server's working folder
     monkeypatch.chdir(tmp_path)                # empty folder as cwd: expected 404 "Path not found"
     with pytest.raises(HTTPException) as exc:
-        call_endpoint("")
+        call_endpoint(blank)
     assert exc.value.status_code == 404
     assert exc.value.detail.startswith("Path not found on server")
+
+
+@pytest.mark.parametrize("blank", ["", "   "])
+def test_endpoint_blank_output_dir_means_next_to_the_audio(tmp_path, fake, monkeypatch, blank):
+    # "   " used to pass `if req.output_dir` and write results into a folder named "   " in the server's cwd
+    monkeypatch.chdir(tmp_path)
+    audio = tmp_path / "rec" / "a.mp3"
+    touch(audio)
+    r = call_endpoint(str(audio), output_dir=blank)
+    assert len(r["jobs"]) == 1
+    assert fake.calls[0]["output_dir"] == str(audio.parent.resolve())
