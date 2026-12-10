@@ -7,7 +7,7 @@ an UploadFile in 1 MB chunks, the name through safe_name (+ suffix if missing), 
 is deleted, UploadTooLarge. Used by: /v1/upload (audio and video) and /v1/summary/md (ready .md files).
 discard(paths) — deletes files saved by a failed request; temp_upload(uf) — a temp copy in TMP_DIR for
 /v1/audio/transcriptions, deleted when the block ends (extension only if plain, _temp_suffix).
-Depends on: app.config (INBOX_DIR, TMP_DIR — on every call), app.sources.link_items.safe_name.
+Depends on: app.config (INBOX_DIR, TMP_DIR — on every call), app.names.safe_names.safe_name.
 Easy to break: the file name comes from the client — only through safe_name (no paths or forbidden characters).
 """
 import os
@@ -18,7 +18,7 @@ from datetime import datetime
 from pathlib import Path
 
 from app import config
-from app.sources.link_items import safe_name
+from app.names.safe_names import safe_name
 
 CHUNK = 1024 * 1024
 

@@ -5,13 +5,13 @@ Main: job_summary(job, md_text, out_dir, stem, where, base, span, detected) — 
 job["summary_error"] when the model fails (the transcript stays); summary_lang_for(job, detected).
 Used by: app.jobs.runners, app.jobs.url_job, app.jobs.md_summary (call it as summary_step.job_summary: tests patch it here,
 also summarize_md / write_summary).
-Depends on: app.jobs.store (stop_check), app.summary.summarize, app.errors.
+Depends on: app.jobs.store (stop_check), app.summary.summarize, app.errors.job_errors.
 Easy to break: a stop (JobStopped, or any error after "Stop") is re-raised, never stored as summary_error.
 """
 import logging
 import re
 
-from app.errors import JobStopped
+from app.errors.job_errors import JobStopped
 from app.jobs import store
 from app.summary.summarize import md_language, summarize_md, write_summary
 

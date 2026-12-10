@@ -4,7 +4,7 @@ Layer: adapter (llama-server process and its HTTP API).
 LLM_* settings are read from the environment at import: the app package must be imported AFTER
 whisper.env is loaded in whisper_server.py, otherwise settings from whisper.env silently do not apply.
 Main: TextLLM (ensure / chat / using / unload_if_idle / free_vram_for_whisper), LLMTruncated, the single instance llm.
-Depends on: app.errors (JobStopped), the "whisper" logger (same handlers and log file).
+Depends on: app.errors.job_errors (JobStopped), the "whisper" logger (same handlers and log file).
 Easy to break: access LLM_* and llm only through the module (llm_mod.LLM_URL), otherwise patches
 in tests do not apply; answer progress depends on SUMMARY_EXPECTED_TOKENS.
 """
@@ -18,7 +18,7 @@ import threading
 import time
 import urllib.request
 
-from app.errors import JobStopped
+from app.errors.job_errors import JobStopped
 
 log = logging.getLogger("whisper")
 

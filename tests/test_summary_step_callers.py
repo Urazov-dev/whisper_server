@@ -4,7 +4,7 @@ and store no longer offers a summary entry point. Offline: Whisper, the download
 test_summary.py; the llama-server is the fake there too. Fixtures are reused, not copied."""
 import pytest
 
-from app.errors import JobStopped
+from app.errors.job_errors import JobStopped
 from app.jobs import store, summary_step
 from test_md_summary import enqueue_md  # noqa: F401
 from test_summary import (  # fixtures and helpers of the summary tests  # noqa: F401

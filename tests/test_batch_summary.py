@@ -16,7 +16,7 @@ import app.summary.llm as llm_mod
 from app import api, config
 from app.transcription import models as models_mod
 from app.transcription import transcribe as transcribe_mod
-from app.errors import JobStopped
+from app.errors.job_errors import JobStopped
 from app.jobs import runners, store, url_job
 from app.jobs import summary_step
 from app.jobs import worker as worker_mod

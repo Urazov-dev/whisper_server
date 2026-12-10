@@ -5,7 +5,7 @@ Layer: adapter (ffmpeg / yt-dlp processes). Known mix: killable writes job["stag
 Main: for_job (marks the thread's current download job), decode_url (ffmpeg reads the URL directly, the process is held by killable), killable (while a
 download runs, "Stop"/✕ kill the process tree at once, and the job stage shows a growing time), _kill_tree,
 _DL (thread-local: the job this thread downloads audio for), HTTP_TIMEOUT, BROWSER_UA (shared by the source adapters).
-Depends on: app.transcription.audio (ffmpeg_cmd, pcm_audio), app.errors (JobStopped). The jobs lock is passed in
+Depends on: app.transcription.audio (ffmpeg_cmd, pcm_audio), app.errors.job_errors (JobStopped). The jobs lock is passed in
 through for_job, so this folder does not import app.jobs (no cycle between the jobs and sources folders).
 Easy to break: tests patch _DL, subprocess, time and ffmpeg_cmd in THIS module; callers use download.decode_url
 (patched here); url_job passes app.jobs.store.JOBS_LOCK itself (never a new lock), so the stage writes stay
@@ -18,7 +18,7 @@ import threading
 import time
 
 from app.transcription.audio import ffmpeg_cmd, pcm_audio
-from app.errors import JobStopped
+from app.errors.job_errors import JobStopped
 
 HTTP_TIMEOUT = 60
 BROWSER_UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "

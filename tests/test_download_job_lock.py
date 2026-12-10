@@ -11,7 +11,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from app.errors import JobStopped
+from app.errors.job_errors import JobStopped
 from app.jobs import store, url_job
 from app.sources import download as src_download
 

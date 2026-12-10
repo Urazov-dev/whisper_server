@@ -11,6 +11,7 @@ import requests
 import yt_dlp
 
 from app.jobs import runners, url_job
+from app.names import safe_names
 from app.sources import cloud, download, link_items, youtube
 
 REPO = Path(__file__).resolve().parent.parent
@@ -218,20 +219,20 @@ def test_download_imports_nothing_from_jobs_the_lock_is_passed_in():
 # ---------------------------------------------------------------- re-exports and identity
 
 def test_whisper_server_reexports_are_the_same_objects(ws):
-    assert ws.name_part is link_items.name_part
-    assert ws.safe_name is link_items.safe_name
+    assert ws.name_part is safe_names.name_part
+    assert ws.safe_name is safe_names.safe_name
     assert ws.split_rel is link_items.split_rel
 
 
 def test_callers_use_the_same_link_items_functions():
     from app.files import uploads
-    assert uploads.safe_name is link_items.safe_name
-    assert cloud.name_part is link_items.name_part
+    assert uploads.safe_name is safe_names.safe_name
+    assert cloud.name_part is safe_names.name_part
     assert cloud.is_media is link_items.is_media
     assert cloud.check_item_limit is link_items.check_item_limit
-    assert youtube.name_part is link_items.name_part
+    assert youtube.name_part is safe_names.name_part
     assert youtube.check_item_limit is link_items.check_item_limit
-    assert url_job.name_part is link_items.name_part
+    assert url_job.name_part is safe_names.name_part
     assert url_job.split_rel is link_items.split_rel
 
 

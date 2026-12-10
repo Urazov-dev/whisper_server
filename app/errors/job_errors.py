@@ -5,7 +5,7 @@ JobStopped: the user stopped a job (not an error); raised by app/jobs code and b
 (app.summary.llm), caught in app/jobs/worker.py. YtBlocked: YouTube asks to confirm this is not a bot.
 err_text: error text without yt-dlp ANSI codes. No dependencies (only re).
 Easy to break: JobStopped and YtBlocked must stay the SAME objects: app/jobs and the test facade import them
-from here instead of defining them again, otherwise except JobStopped stops catching a stop from the LLM.
+from app.errors.job_errors instead of defining them again, otherwise except JobStopped stops catching a stop from the LLM.
 """
 import re
 
