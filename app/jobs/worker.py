@@ -4,7 +4,8 @@ only by the entry point. Files are deleted through app.results.result_files.
 
 Main: job_worker (takes a job from store.JOB_QUEUE, calls runners.run_local_job, url_job.run_url_job or md_summary.run_md_job, handles JobStopped/
 YtBlocked/errors), retry_loop + release_blocked (jobs deferred by a YouTube block), enqueue_job/
-enqueue_url_job, stop/stop_all/rerun/delete (endpoint logic; api.py only checks the key), start().
+enqueue_url_job, stop/stop_all/rerun/delete (endpoint logic; api.py only checks the key), start();
+JobNotFound / JobStateConflict (api.py turns them into 404 / 409; no web framework here).
 Depends on: app.jobs.store, app.jobs.runners, app.jobs.url_job, app.jobs.md_summary, app.transcription.models, app.summary.llm, app.config, app.errors.
 Easy to break: threads start ONCE through start() (whisper_server calls it at import); call run_*_job
 as runners.run_local_job / url_job.run_url_job, the queue as store.JOB_QUEUE (tests patch them); unload_llm_async and time —
@@ -17,8 +18,6 @@ import uuid
 from datetime import datetime
 from pathlib import Path
 
-from fastapi import HTTPException
-
 import app.summary.llm as llm_mod
 from app import config
 from app.transcription import models
@@ -30,6 +29,14 @@ from app.results.render import now_iso
 from app.summary.summarize import _summary_lang
 
 log = logging.getLogger("whisper")
+
+
+class JobNotFound(LookupError):
+    """No job with this id in the list (api.py answers 404)."""
+
+
+class JobStateConflict(RuntimeError):
+    """The action does not fit the job's status (api.py answers 409); the text is for the user."""
 
 
 def unload_llm_async():
@@ -211,7 +218,7 @@ def delete(job_id, files=False):
     with JOBS_LOCK:
         job = JOBS.get(job_id)
         if not job:
-            raise HTTPException(404, "Job not found")
+            raise JobNotFound(job_id)
         was = job["status"]
         if was == "running":
             job["stop_requested"] = True
@@ -241,7 +248,7 @@ def stop(job_id):
     with JOBS_LOCK:
         job = JOBS.get(job_id)
         if not job:
-            raise HTTPException(404, "Job not found")
+            raise JobNotFound(job_id)
         was = job["status"]
         if was == "queued":
             job.update(status="stopped", finished=now_iso(), stage="")
@@ -249,7 +256,7 @@ def stop(job_id):
             job["stop_requested"] = True
             job["stage"] = "останавливаю…"
         else:
-            raise HTTPException(409, f"Задача не идёт и не в очереди (статус {was})")
+            raise JobStateConflict(f"Задача не идёт и не в очереди (статус {was})")
     store.save_jobs()
     if was == "queued":
         ev = JOB_EVENTS.pop(job_id, None)
@@ -294,11 +301,11 @@ def rerun(job_id):
     with JOBS_LOCK:
         job = JOBS.get(job_id)
         if not job:
-            raise HTTPException(404, "Job not found")
+            raise JobNotFound(job_id)
         waiting = job["status"] == "queued" and job.get("retry_at")  # waiting for YouTube: "run now"
         if job["status"] not in ("stopped", "error", "done") and not waiting:
-            raise HTTPException(409, f"Запустить снова можно только завершённую, остановленную задачу "
-                                     f"или с ошибкой (статус {job['status']})")
+            raise JobStateConflict(f"Запустить снова можно только завершённую, остановленную задачу "
+                                   f"или с ошибкой (статус {job['status']})")
         if job["status"] == "done":  # a finished job — redo it whole; the previous result is deleted after success
             if not job.get("replaces"):  # the previous run did not finish — the very first result is still the one to replace
                 job["replaces"] = {"files": list(job.get("outputs") or []),
