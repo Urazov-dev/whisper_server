@@ -1,11 +1,11 @@
 """HTTP API: the FastAPI application (app) and all endpoints, request models, the web page.
-Layer: transport (FastAPI endpoints). Known mix: /v1/local/transcribe scans the folder itself (glob, exists,
-skip rules); the temp upload file lives in app.uploads.temp_upload, the page in app.web_page.
+Layer: transport (FastAPI endpoints). File access goes through adapters: app.local_files (local paths),
+app.uploads (uploads, the temp file), app.web_page (the page); queueing local files is app.jobs.local_submit.
 
 Main: app, check_auth/resolve_model/parse_formats/check_allowed_path, /v1/local/transcribe, /v1/url/transcribe,
 /v1/upload, /v1/jobs* (thin wrappers over app.jobs.worker), /v1/cookies, /v1/audio/transcriptions, /, /health, /unload.
 New endpoint groups go to app.routes.* (APIRouter); only include_router here.
-Depends on: app.auth, app.uploads, app.web_page, app.routes, app.jobs.{store,runners,worker}, app.models, app.audio, app.transcribe, app.render, app.config.
+Depends on: app.auth, app.uploads, app.web_page, app.routes, app.jobs.{store,local_submit,worker}, app.local_files, app.models, app.audio, app.transcribe, app.render, app.config.
 Easy to break: tests patch check_allowed_path here, but load_audio/transcribe_audio in app.audio/app.transcribe
 (called as audio_mod.*/transcribe_mod.*); status codes, error texts and the order of checks (key -> path -> model).
 This module must not import whisper_server; the worker is not started here (whisper_server starts it).
@@ -22,10 +22,10 @@ from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, PlainTex
 from pydantic import BaseModel
 
 from app import audio as audio_mod, config, models, transcribe as transcribe_mod
-from app import uploads, web_page as web_page_mod
+from app import local_files, uploads, web_page as web_page_mod
 from app.auth import check_auth
 from app.formats import OUTPUT_FORMATS
-from app.jobs import runners, store, worker
+from app.jobs import local_submit, store, worker
 from app.jobs.store import JOBS
 from app.routes import md_summary as md_routes
 from app.render import render
@@ -85,46 +85,21 @@ def local_transcribe(req: LocalRequest, authorization: str = Header(None)):
     """File -> one job. Folder -> a job per audio/video file. Response: {jobs, skipped}."""
     check_auth(authorization)
     src = Path(req.path)
-    if not src.exists():
+    if local_files.path_kind(src) is None:
         raise HTTPException(404, f"Path not found on server: {req.path}")
     check_allowed_path(src)
     if req.output_dir:
         check_allowed_path(Path(req.output_dir))
     model = resolve_model(req.model)
     formats = parse_formats(req.formats)
-
-    if src.is_dir():
-        pattern = "**/*" if req.recursive else "*"
-        files = sorted(p for p in src.glob(pattern) if p.is_file() and p.suffix.lower() in config.AUDIO_EXTS)
-        if not files:
-            raise HTTPException(404, f"No audio/video files in folder: {req.path}")
-        base = src.resolve()
-    else:
-        files, base = [src], None
-    skip_existing = (base is not None) if req.skip_existing is None else req.skip_existing
-    if req.overwrite:
-        skip_existing = False
-
-    jobs, skipped, events = [], [], []
-    for f in files:
-        f = f.resolve()
-        if req.output_dir:
-            out_dir = Path(req.output_dir) / (f.parent.relative_to(base) if base else "")
-        else:
-            out_dir = f.parent
-        if skip_existing and runners.outputs_exist(out_dir, f.stem, formats):
-            skipped.append(str(f))
-            continue
-        prompt, prompt_src = (req.prompt, "request") if req.prompt else worker.find_hint(f.parent, base, config.PROMPT_FILE)
-        hotwords, hot_src = (req.hotwords, "request") if req.hotwords else worker.find_hint(f.parent, base, config.HOTWORDS_FILE)
-        job, ev = worker.enqueue_job(f, out_dir, model, formats, req.language, req.task, prompt, prompt_src,
-                              hotwords, hot_src, req.vad_filter, req.overwrite, batched=req.batched,
-                              summary=req.summary, summary_lang=req.summary_lang)
-        jobs.append(job)
-        events.append(ev)
-    store.prune_jobs()
-    if skipped:
-        log.info("Skipped %d file(s) with existing results", len(skipped))
+    try:
+        jobs, events, skipped = local_submit.submit_local(
+            src, output_dir=req.output_dir, recursive=req.recursive, skip_existing=req.skip_existing,
+            overwrite=req.overwrite, formats=formats, model=model, language=req.language, task=req.task,
+            prompt=req.prompt, hotwords=req.hotwords, vad_filter=req.vad_filter, batched=req.batched,
+            summary=req.summary, summary_lang=req.summary_lang)
+    except local_submit.NoAudioFiles:
+        raise HTTPException(404, f"No audio/video files in folder: {req.path}")
     if req.wait:
         for ev in events:
             ev.wait()
