@@ -1,13 +1,11 @@
 """Local audio files on the server disk: what a path is, the audio files of a folder, hint files next to the audio.
 Layer: adapter (file system reads).
-
-Main: path_kind(path) — "dir", "file" or None (missing or blank — pass the raw string, not Path("")); audio_files(folder, recursive, exts) — sorted files of the
-folder (with subfolders if recursive) whose lowercased suffix is in exts; find_hint(start_dir, stop_dir, filename) —
-a hint file (whisper_prompt.txt / whisper_hotwords.txt) in the audio folder or above, not above stop_dir.
-Used by: app.api (path_kind), app.jobs.local_submit.
-Depends on: nothing from app.* (extensions and file names are passed in).
-Easy to break: find_hint must not climb above stop_dir (the request folder); hint files are read as utf-8-sig (a BOM
-from Notepad) and their whitespace is collapsed into single spaces.
+Main: path_kind(path) — "dir", "file" or None (pass the raw string, not Path("")); audio_files(folder, recursive,
+exts) — sorted files whose lowercased suffix is in exts; find_hint(start_dir, stop_dir, filename) — a hint file
+(whisper_prompt.txt / whisper_hotwords.txt) in the audio folder or above, not above stop_dir.
+Used by: app.api (path_kind), app.jobs.local_submit. Depends on: nothing from app.* (names are passed in).
+Easy to break: find_hint must not climb above stop_dir; hint files are read as utf-8-sig (BOM from Notepad),
+whitespace collapsed into single spaces.
 """
 from pathlib import Path
 

@@ -1,15 +1,11 @@
 """Downloading audio from a URL: ffmpeg reads the URL, and the process can be killed at once on "Stop".
-Layer: adapter (ffmpeg / yt-dlp processes). Known mix: killable writes job["stage"] under the jobs lock
-(the job and the lock come from _DL, set through for_job by app.jobs.url_job for the time of one download).
-
-Main: for_job (marks the thread's current download job), decode_url (ffmpeg reads the URL directly, the process is held by killable), killable (while a
-download runs, "Stop"/✕ kill the process tree at once, and the job stage shows a growing time), _kill_tree,
-_DL (thread-local: the job this thread downloads audio for), HTTP_TIMEOUT, BROWSER_UA (shared by the source adapters).
-Depends on: app.transcription.audio (ffmpeg_cmd, pcm_audio), app.errors.job_errors (JobStopped). The jobs lock is passed in
-through for_job, so this folder does not import app.jobs (no cycle between the jobs and sources folders).
-Easy to break: tests patch _DL, subprocess, time and ffmpeg_cmd in THIS module; callers use download.decode_url
-(patched here); url_job passes app.jobs.store.JOBS_LOCK itself (never a new lock), so the stage writes stay
-under the one jobs lock; app.jobs.store must not import app.sources.
+Layer: adapter (ffmpeg / yt-dlp processes). Known mix: killable writes job["stage"] under the jobs lock from _DL.
+Main: for_job (the thread's current download job and lock), decode_url, killable (Stop/✕ kill the process tree,
+the stage shows a growing time), _kill_tree, _DL, HTTP_TIMEOUT, BROWSER_UA (shared by the source adapters).
+Depends on: app.transcription.audio (ffmpeg_cmd, pcm_audio), app.errors.job_errors; the jobs lock is passed in
+through for_job, so this folder never imports app.jobs and app.jobs.store never imports app.sources (no cycle).
+Easy to break: tests patch _DL, subprocess, time, ffmpeg_cmd HERE and call download.decode_url; url_job passes
+store.JOBS_LOCK itself (never a new lock).
 """
 import contextlib
 import os

@@ -1,15 +1,11 @@
-"""HTTP API: the FastAPI application (app) and all endpoints, request models, the web page.
-Layer: transport (FastAPI endpoints). File access goes through adapters: app.files.local_files (local paths),
-app.files.uploads (uploads, the temp file), app.files.web_page (the page), app.results.result_files (result
-files); queueing local files is app.jobs.local_submit.
-
-Main: app, check_auth/resolve_model/parse_formats/check_allowed_path, /v1/local/transcribe, /v1/url/transcribe,
-/v1/upload, /v1/jobs* (thin wrappers over app.jobs.worker; _job_errors: its errors -> 404 / 409), /v1/cookies, /v1/audio/transcriptions, /, /health, /unload.
-New endpoint groups go next to their feature as <feature>/<name>_route.py (APIRouter); only include_router here.
-Depends on: app.auth, app.files.uploads, app.files.web_page, app.jobs.{store,local_submit,worker,md_summary_route}, app.files.local_files, app.transcription.models, app.transcription.audio, app.transcription.transcribe, app.results.render, app.results.result_files, app.config.
-Easy to break: tests patch check_allowed_path here, but load_audio/transcribe_audio in app.transcription.audio/app.transcription.transcribe
-(called as audio_mod.*/transcribe_mod.*); status codes, error texts and the order of checks (key -> path -> model).
-This module must not import whisper_server; the worker is not started here (whisper_server.main() starts it).
+"""HTTP API: the FastAPI app, all endpoints, request models; routers of features are included here.
+Layer: transport (FastAPI). Files through adapters (app.files.*, app.results.result_files); jobs through app.jobs.*.
+Main: app, check_auth/resolve_model/parse_formats/check_allowed_path, /v1/local|url/transcribe, /v1/upload, /v1/jobs*
+(app.jobs.worker; _job_errors -> 404 / 409), /v1/cookies, /v1/audio/transcriptions, /, /health, /unload.
+New endpoint groups: <feature>/<name>_route.py (APIRouter), only include_router here.
+Depends on: app.auth, app.config, app.files.*, app.jobs.*, app.transcription.*, app.results.*.
+Easy to break: tests patch check_allowed_path here, load_audio/transcribe_audio in their modules (audio_mod.*/
+transcribe_mod.*); status codes, error texts, check order (key -> path -> model); never import whisper_server.
 """
 import json
 import logging

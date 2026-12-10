@@ -1,15 +1,11 @@
 """Link job execution: a video, playlist or cloud folder -> download, transcription, files, zip; resume after a failure.
-Layer: service (job steps); result files and the zip are read and written through app.results.result_files.
-
-Main: run_url_job (file list with retries, then _UrlRun), _UrlRun (state of one run, short methods; resume state in
-job["resume"], saved after each file), item_audio (picks the source adapter), _item_key.
-Batch with summaries (variant A): all files are transcribed first, then summarize_todo (resume["sum_todo"]) after
-runners.enter_summary_phase unloads Whisper.
-Depends on: app.jobs.store, app.jobs.summary_step, app.clock.timestamps, app.jobs.runners (enter_summary_phase, outputs_exist), app.jobs.retries, app.results.render,
-app.transcription.transcribe, app.sources.* (download, cloud, youtube, link_items), app.names.safe_names, app.results.result_files, app.config, app.errors.job_errors.
-Easy to break: tests patch item_audio, list_url_items, render, _UrlRun and run_url_job in THIS module, and
-enter_summary_phase / outputs_exist in runners (called as runners.*); transcribe_audio as transcribe_mod.*;
-the order of steps and save_resume after each file define resuming.
+Layer: service (job steps); result files and the zip go through app.results.result_files.
+Main: run_url_job (file list with retries, then _UrlRun), _UrlRun (one run; resume state in job["resume"], saved
+after each file), item_audio (picks the source adapter). Batch summaries after all files (variant A, sum_todo).
+Depends on: app.jobs.{store,summary_step,runners,retries}, app.sources.*, app.names.safe_names, app.transcription.transcribe,
+app.results.*, app.clock.timestamps, app.config, app.errors.job_errors.
+Easy to break: tests patch item_audio, list_url_items, render, _UrlRun, run_url_job HERE and enter_summary_phase /
+outputs_exist in runners; the order of steps and save_resume after each file define resuming.
 """
 import logging
 from datetime import datetime

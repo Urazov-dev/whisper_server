@@ -1,14 +1,11 @@
 """Speech recognition: sequential and batched (BatchedInferencePipeline) modes, language choice, segment collection.
-Layer: service (recognition rules: language, kwargs, OOM fallback); the model comes from the models adapter.
-
-Main: transcribe_audio (takes a model slot from models.manager, picks the language, builds kwargs:
-prompt, hotwords, temperature, multilingual), _decode_segments (segments + progress + a stop
-check after each segment), pick_language, _is_oom (out of VRAM -> fall back from batched
-to sequential with the original kwargs).
-Depends on: app.transcription.models (manager), app.config, app.errors.job_errors (JobStopped), app.summary.llm
-(free VRAM from the text model in batch mode), faster_whisper.
-Easy to break: take manager as models.manager, BatchedInferencePipeline/pick_language/gc/time —
-through this module (tests patch them here); JobStopped must not be confused with the OOM fallback.
+Layer: service (language, kwargs, OOM fallback); the model comes from the models adapter.
+Main: transcribe_audio (model slot from models.manager, language, kwargs: prompt, hotwords, temperature,
+multilingual), _decode_segments (progress + stop check after each segment), pick_language, _is_oom (out of VRAM ->
+fall back from batched to sequential with the original kwargs).
+Depends on: app.transcription.models, app.config, app.errors.job_errors, app.summary.llm (frees VRAM), faster_whisper.
+Easy to break: manager as models.manager, BatchedInferencePipeline/pick_language/gc/time through this module (tests
+patch them here); JobStopped must not be confused with the OOM fallback.
 """
 import gc
 import logging
