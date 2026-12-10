@@ -7,6 +7,7 @@ import re
 import pytest
 import app.summary.llm as llm_mod
 import app.summary.summarize as summ
+from test_summary import settle_llm
 
 
 class FakeLLM:
@@ -89,6 +90,7 @@ def test_halves_keep_text(ws):
 
 @pytest.mark.parametrize("finish", ["length", "stop"])
 def test_chat_checks_finish_reason(ws, monkeypatch, finish):
+    settle_llm()  # a job thread of an earlier test may still be inside chat()
     lines = [{"choices": [{"delta": {"content": "текст"}, "finish_reason": None}]},
              {"choices": [{"delta": {}, "finish_reason": finish}]},
              {"choices": [], "usage": {}}]

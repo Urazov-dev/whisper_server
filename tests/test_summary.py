@@ -14,6 +14,7 @@ import shutil
 import socket
 import subprocess
 import threading
+import warnings
 import time
 import urllib.error
 import urllib.request
@@ -139,6 +140,19 @@ class _Handler(BaseHTTPRequestHandler):
             self._line(s)
 
 
+def settle_llm(timeout=10):
+    """Wait until no request of an earlier test is still inside llm.using()/chat() (a worker thread may finish
+    a moment after the test ends), then start from 0. Plain assignment on purpose: monkeypatching the counter
+    would restore a value taken while such a thread was inside, and leave active=1 for every later test."""
+    deadline = time.time() + timeout
+    while llm_mod.llm.active > 0 and time.time() < deadline:
+        time.sleep(0.02)
+    if llm_mod.llm.active > 0:
+        warnings.warn(f"llm.active={llm_mod.llm.active} after {timeout} s: a thread of an earlier test is stuck in the LLM")
+    llm_mod.llm.active = 0
+    llm_mod.llm.full_gpu = False  # also set by ensure() in job threads: plain reset, not monkeypatch
+
+
 @pytest.fixture
 def llm_srv(ws, monkeypatch):
     """Fake llama-server on a random port; _script (PowerShell) is replaced and records calls in scripts."""
@@ -167,13 +181,13 @@ def llm_srv(ws, monkeypatch):
         raise AssertionError(f"неизвестный скрипт: {path}")
 
     monkeypatch.setattr(llm_mod.llm, "_script", fake_script)
-    monkeypatch.setattr(llm_mod.llm, "active", 0)
-    monkeypatch.setattr(llm_mod.llm, "full_gpu", False)
+    settle_llm()
     st.scripts = scripts
     st.start_args = []
     st.START = llm_mod.LLM_START_SCRIPT
     st.STOP = llm_mod.LLM_STOP_SCRIPT
     yield st
+    settle_llm()  # the job thread of this test leaves chat() before the fake server stops
     srv.shutdown()
     srv.server_close()
 
@@ -509,7 +523,7 @@ def test_chat_http_error_propagates_and_releases(ws, llm_srv):
 def test_chat_connection_refused_propagates_and_releases(ws, monkeypatch):
     monkeypatch.setattr(urllib.request, "_opener", urllib.request.build_opener(urllib.request.ProxyHandler({})))
     monkeypatch.setattr(llm_mod, "LLM_URL", f"http://127.0.0.1:{closed_port()}")
-    monkeypatch.setattr(llm_mod.llm, "active", 0)
+    settle_llm()
     with pytest.raises(OSError):
         llm_mod.llm.chat([{"role": "user", "content": "x"}])
     assert llm_mod.llm.active == 0
