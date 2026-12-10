@@ -28,7 +28,7 @@ from app.transcription import transcribe as transcribe_mod
 from app.jobs import worker as worker_mod
 from app.sources import cloud, download as src_download, youtube as src_youtube
 
-WS = importlib.import_module("whisper_server")
+WS = importlib.import_module("server_facade")
 REAL_RUN_URL = url_job.run_url_job  # before the conftest fixtures: conftest replaces run_url_job with a stub
 JobStopped = WS.JobStopped
 AUDIO = np.zeros(16000, dtype=np.float32)

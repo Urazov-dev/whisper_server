@@ -31,7 +31,7 @@ from app.sources import youtube as src_youtube
 
 REPO = Path(__file__).resolve().parent.parent
 
-_WS = importlib.import_module("whisper_server")
+_WS = importlib.import_module("server_facade")
 ORIG_RUN_URL = url_job.run_url_job  # before the conftest fixtures: the real URL job handler
 YtBlocked = _WS.YtBlocked
 

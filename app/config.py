@@ -3,7 +3,8 @@ Layer: config (the main settings module; app.summary.llm and app.summary.summari
 LLM_* / SUMMARY_* settings at import). Known mix: _storage_dir() creates the storage folder at import.
 
 Main: constants (HOST, PORT, DEFAULT_MODEL, STATE_FILE, INBOX_DIR, FFMPEG, MD_*, ...), choice of DEVICE
-and COMPUTE_TYPE, the "whisper" logger (console + whisper.log), a uvicorn.access noise filter.
+and COMPUTE_TYPE, the "whisper" logger; setup_logging() (console + whisper.log, a uvicorn.access noise filter),
+called by the entry point.
 Depends on: ctranslate2 (GPU count for DEVICE=auto); nothing from app.* or whisper_server.
 Easy to break: the app package is imported AFTER whisper.env is loaded in whisper_server.py (settings
 are read at import); read settings only as config.X (not from app.config import X),
@@ -83,13 +84,6 @@ if not COMPUTE_TYPE:
     COMPUTE_TYPE = "float16" if DEVICE == "cuda" else "int8"
 
 LOG_FILE = os.getenv("LOG_FILE", str(BASE_DIR / "whisper.log"))  # empty = console only
-_handlers = [logging.StreamHandler()]
-if LOG_FILE:
-    from logging.handlers import RotatingFileHandler
-    _handlers.append(RotatingFileHandler(LOG_FILE, maxBytes=10 * 1024 * 1024, backupCount=5,
-                                         encoding="utf-8"))
-logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s",
-                    handlers=_handlers)
 log = logging.getLogger("whisper")
 
 
@@ -100,6 +94,18 @@ class _QuietPolling(logging.Filter):
         return not ('"GET /v1/jobs' in msg or '"GET /health' in msg)
 
 
-logging.getLogger("uvicorn.access").addFilter(_QuietPolling())
+def setup_logging():
+    """Console + LOG_FILE (rotated, 10 MB x 5), INFO, and the polling filter on uvicorn.access. Called once by
+    the entry point (and the test facade), never at import: the log file is opened here."""
+    handlers = [logging.StreamHandler()]
+    if LOG_FILE:
+        from logging.handlers import RotatingFileHandler
+        handlers.append(RotatingFileHandler(LOG_FILE, maxBytes=10 * 1024 * 1024, backupCount=5, encoding="utf-8"))
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s", handlers=handlers)
+    access = logging.getLogger("uvicorn.access")
+    if not any(isinstance(f, _QuietPolling) for f in access.filters):
+        access.addFilter(_QuietPolling())
+
+
 PROMPT_FILE = os.getenv("PROMPT_FILE", "whisper_prompt.txt")
 HOTWORDS_FILE = os.getenv("HOTWORDS_FILE", "whisper_hotwords.txt")

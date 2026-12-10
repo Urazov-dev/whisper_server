@@ -21,7 +21,7 @@ MOVED = {
     "files": ("local_files", "uploads", "web_page"),
 }
 OLD_FLAT_NAMES = tuple(name for names in MOVED.values() for name in names)
-FEATURE_FOLDERS = ("jobs", "results", "routes", "sources", "summary", "transcription", "files", "clock")
+FEATURE_FOLDERS = ("jobs", "results", "routes", "sources", "summary", "transcription", "files", "clock", "startup")
 
 
 # ---------------------------------------------------------------- helpers (pure, tested below)

@@ -4,7 +4,7 @@ Layer: service (pure exception types and text cleanup, no I/O).
 JobStopped: the user stopped a job (not an error); raised by app/jobs code and by the LLM client
 (app.summary.llm), caught in app/jobs/worker.py. YtBlocked: YouTube asks to confirm this is not a bot.
 err_text: error text without yt-dlp ANSI codes. No dependencies (only re).
-Easy to break: JobStopped and YtBlocked must stay the SAME objects: app/jobs and whisper_server.py import them
+Easy to break: JobStopped and YtBlocked must stay the SAME objects: app/jobs and the test facade import them
 from here instead of defining them again, otherwise except JobStopped stops catching a stop from the LLM.
 """
 import re

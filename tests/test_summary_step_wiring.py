@@ -16,7 +16,7 @@ from app.results import render
 
 REPO = Path(__file__).resolve().parent.parent
 APP = REPO / "app"
-ROOT_ENTRY = REPO / "whisper_server.py"
+ROOT_ENTRY = REPO / "tests" / "server_facade.py"  # the re-exports moved here from whisper_server.py
 
 STORE_FORBIDDEN_PREFIXES = ("app.summary", "app.errors", "app.results.render")
 STORE_ALLOWED_JOBS = ("app.jobs.state_file",)
@@ -264,21 +264,21 @@ def test_timestamps_depends_on_nothing_in_app():
     assert [n for n in resolved_imports(parse_file(APP / "clock" / "timestamps.py")) if n.startswith("app")] == []
 
 
-# ---------------------------------------------------------------- whisper_server: re-exports are the same objects
+# ---------------------------------------------------------------- test facade (tests/server_facade.py): re-exports are the same objects
 
-def test_whisper_server_imports_moved_names_from_new_places():
+def test_facade_imports_moved_names_from_new_places():
     tree = parse_file(ROOT_ENTRY)
     assert from_import_origins(tree, "summary_lang_for") == {"app.jobs.summary_step"}
     assert from_import_origins(tree, "now_iso") == {"app.clock.timestamps"}
     assert not defines(tree, "summary_lang_for") and not defines(tree, "now_iso")
 
 
-def test_whisper_server_reexports_are_the_same_objects(ws):
+def test_facade_reexports_are_the_same_objects(ws):
     assert ws.summary_lang_for is summary_step.summary_lang_for
     assert ws.now_iso is timestamps.now_iso
 
 
-def test_whisper_server_keeps_render_names_and_summary_model_names(ws):
+def test_facade_keeps_render_names_and_summary_model_names(ws):
     assert ws.render_md is render.render_md
     assert ws.main_language is render.main_language
     from app.summary import summarize

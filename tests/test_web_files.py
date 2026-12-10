@@ -20,7 +20,7 @@ def test_placeholders_replaced_and_single_blocks(ws):
 
 def test_page_independent_of_cwd(tmp_path):
     code = (
-        "import sys; sys.path.insert(0, sys.argv[1]); import whisper_server as w; "
+        "import sys; sys.path.insert(0, sys.argv[1]); import whisper_server; whisper_server.prepare(); import app.api as w; "
         "assert w.WEB_PAGE.startswith('<!DOCTYPE html>') and '{{INLINE' not in w.WEB_PAGE; print('ok')"
     )
     env = dict(os.environ, INBOX_DIR=str(tmp_path / "inbox"), LOG_FILE=str(tmp_path / "t.log"),
