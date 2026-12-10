@@ -90,6 +90,21 @@ def test_temp_upload_keeps_suffix(tmp_dir, filename, suffix):
         assert Path(p).parent == tmp_dir                   # the client name never sets the folder
 
 
+@pytest.mark.parametrize("filename", [
+    "x.mp3:stream",                                        # NTFS alternate stream: the base file would stay behind
+    "x.mp3::$DATA",
+    "a.<>",                                                # characters Windows forbids
+    "a.mp3 ",                                              # trailing space
+    "a.\u043c\u043f3",                                   # non-Latin extension
+    "a.abcdefghijk",                                       # longer than 10
+])
+def test_temp_upload_unsafe_suffix_falls_back_to_bin_and_leaves_nothing(tmp_dir, filename):
+    with uploads.temp_upload(_upload(filename)) as p:
+        assert Path(p).suffix == ".bin" and Path(p).parent == tmp_dir
+        assert Path(p).is_file()
+    assert _listing(tmp_dir) == []
+
+
 def test_temp_upload_traversal_name_stays_in_tmp_dir(tmp_dir):
     with uploads.temp_upload(_upload("../../outside/evil.wav")) as p:
         assert Path(p).parent == tmp_dir
