@@ -35,6 +35,7 @@ from app import api
 from app.transcription import audio as audio_mod
 from app.jobs import runners, url_job
 from app.jobs import store
+from app.jobs import summary_step
 from app.transcription import transcribe as transcribe_mod
 from app.jobs import worker as worker_mod
 
@@ -855,7 +856,7 @@ def test_write_one_megabyte_summary(ws, tmp_path):
 
 def test_job_summary_success_returns_files_and_sets_stage(ws, llm_srv, tmp_path):
     job = make_job(ws, tmp_path, formats=("md", "srt"), lang="ru")
-    paths = store.job_summary(job, runners.render("md", _segs(), SimpleNamespace(duration=4.0, language="ru"), META), tmp_path, "lec",
+    paths = summary_step.job_summary(job, runners.render("md", _segs(), SimpleNamespace(duration=4.0, language="ru"), META), tmp_path, "lec",
                            "lec.mp3")
     assert [Path(p).name for p in paths] == ["summary_lec.md"]
     assert "summary_error" not in job
@@ -865,7 +866,7 @@ def test_job_summary_success_returns_files_and_sets_stage(ws, llm_srv, tmp_path)
 def test_job_summary_empty_answer_is_error_not_exception(ws, llm_srv, tmp_path):
     llm_srv.reply = ["   "]
     job = make_job(ws, tmp_path)
-    paths = store.job_summary(job, runners.render("md", _segs(), SimpleNamespace(duration=4.0, language="ru"), META), tmp_path, "lec", "x")
+    paths = summary_step.job_summary(job, runners.render("md", _segs(), SimpleNamespace(duration=4.0, language="ru"), META), tmp_path, "lec", "x")
     assert paths == []
     assert job["summary_error"] == "модель вернула пустой ответ"
     assert not list(tmp_path.glob("summary_*"))
@@ -874,7 +875,7 @@ def test_job_summary_empty_answer_is_error_not_exception(ws, llm_srv, tmp_path):
 def test_job_summary_llm_error_keeps_job_running(ws, llm_srv, tmp_path):
     llm_srv.chat_code = 500
     job = make_job(ws, tmp_path)
-    paths = store.job_summary(job, runners.render("md", _segs(), SimpleNamespace(duration=4.0, language="ru"), META), tmp_path, "lec", "x")
+    paths = summary_step.job_summary(job, runners.render("md", _segs(), SimpleNamespace(duration=4.0, language="ru"), META), tmp_path, "lec", "x")
     assert paths == [] and job["summary_error"]
 
 
@@ -882,7 +883,7 @@ def test_job_summary_start_failure_message_reaches_job(ws, llm_srv, tmp_path):
     llm_srv.models = None
     llm_srv.start_code = 5
     job = make_job(ws, tmp_path)
-    store.job_summary(job, runners.render("md", _segs(), SimpleNamespace(duration=4.0, language="ru"), META), tmp_path, "lec", "x")
+    summary_step.job_summary(job, runners.render("md", _segs(), SimpleNamespace(duration=4.0, language="ru"), META), tmp_path, "lec", "x")
     assert "код 5" in job["summary_error"]
 
 
@@ -890,7 +891,7 @@ def test_job_summary_stop_during_llm_error_becomes_jobstopped(ws, llm_srv, tmp_p
     llm_srv.chat_code = 500
     job = make_job(ws, tmp_path, stop_requested=True)
     with pytest.raises(ws.JobStopped):
-        store.job_summary(job, runners.render("md", _segs(), SimpleNamespace(duration=4.0, language="ru"), META), tmp_path, "lec", "x")
+        summary_step.job_summary(job, runners.render("md", _segs(), SimpleNamespace(duration=4.0, language="ru"), META), tmp_path, "lec", "x")
     assert "summary_error" not in job
 
 
@@ -898,7 +899,7 @@ def test_job_summary_stop_in_stream_propagates(ws, llm_srv, tmp_path):
     job = make_job(ws, tmp_path)
     llm_srv.before_stream = lambda: job.__setitem__("stop_requested", True)
     with pytest.raises(ws.JobStopped):
-        store.job_summary(job, runners.render("md", _segs(), SimpleNamespace(duration=4.0, language="ru"), META), tmp_path, "lec", "x")
+        summary_step.job_summary(job, runners.render("md", _segs(), SimpleNamespace(duration=4.0, language="ru"), META), tmp_path, "lec", "x")
     assert "summary_error" not in job
 
 
@@ -1172,7 +1173,7 @@ def test_unload_between_ensure_and_chat_must_not_kill_summary(ws, llm_srv, monke
 
     monkeypatch.setattr(llm_mod.llm, "n_ctx", n_ctx_with_neighbour_unload)
     job = make_job(ws, tmp_path)
-    paths = store.job_summary(job, runners.render("md", _segs(), SimpleNamespace(duration=4.0, language="ru"), META), tmp_path, "lec", "x")
+    paths = summary_step.job_summary(job, runners.render("md", _segs(), SimpleNamespace(duration=4.0, language="ru"), META), tmp_path, "lec", "x")
     assert "summary_error" not in job
     assert [Path(p).name for p in paths] == ["summary_lec.md"]
 
@@ -1746,12 +1747,12 @@ def _order_spy(monkeypatch, env):
         order.append(("tr", label))
         return fake(audio, *a, label=label, **kw)
     monkeypatch.setattr(transcribe_mod, "transcribe_audio", tr)
-    real_js = store.job_summary
+    real_js = summary_step.job_summary
 
     def js(job, md_text, out_dir, stem, where, **kw):
         order.append(("sum", where))
         return real_js(job, md_text, out_dir, stem, where, **kw)
-    monkeypatch.setattr(store, "job_summary", js)
+    monkeypatch.setattr(summary_step, "job_summary", js)
     real_unload = env.mgr.unload
 
     def unload(*a, **kw):

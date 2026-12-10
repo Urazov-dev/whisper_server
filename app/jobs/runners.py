@@ -5,9 +5,9 @@ Main: run_local_job (a file; resume after a failure, summary from a ready .md), 
 unload Whisper, put the text model fully on the GPU; also used by url_job and md_summary), outputs_exist
 (also used by app.api and url_job), _paths_after / _outputs_after (files written by an interrupted run).
 Link jobs live in app.jobs.url_job, network retries in app.jobs.retries.
-Depends on: app.jobs.store, app.results.result_files, app.config, app.results.render, app.transcription.audio, app.transcription.transcribe, app.transcription.models, app.summary.llm.
+Depends on: app.jobs.store, app.jobs.summary_step, app.clock.timestamps, app.results.result_files, app.config, app.results.render, app.transcription.audio, app.transcription.transcribe, app.transcription.models, app.summary.llm.
 Easy to break: take load_audio and transcribe_audio as audio_mod.* / transcribe_mod.* (tests patch them
-in those modules); save_jobs and job_summary as store.*; tests patch run_local_job and enter_summary_phase HERE.
+in those modules); save_jobs as store.*, job_summary as summary_step.*; tests patch run_local_job and enter_summary_phase HERE.
 For local files in a batch the summary is deferred to the end of the queue (summary_deferred).
 """
 import logging
@@ -19,9 +19,10 @@ from app.transcription import audio as audio_mod, models, transcribe as transcri
 from app.results import result_files
 from app.errors import JobStopped
 from app.results.formats import OUTPUT_FORMATS
-from app.jobs import store
+from app.jobs import store, summary_step
 from app.jobs.store import JOBS_LOCK, _stop_check
-from app.results.render import language_shares, main_language, now_iso, render
+from app.clock.timestamps import now_iso
+from app.results.render import language_shares, main_language, render
 
 log = logging.getLogger("whisper")
 
@@ -75,9 +76,9 @@ def run_local_job(job):
         if md:  # summary from the ready .md, without transcribing again and without a duplicate transcript
             if deferred:
                 enter_summary_phase(job)
-            job["summary_outputs"] = store.job_summary(job, result_files.read_text(md),
-                                                 Path(md).parent, td["stem"], src.name,
-                                                 detected=td.get("summary_lang") or (td.get("info") or {}).get("language"))
+            job["summary_outputs"] = summary_step.job_summary(job, result_files.read_text(md),
+                                                              Path(md).parent, td["stem"], src.name,
+                                                              detected=td.get("summary_lang") or (td.get("info") or {}).get("language"))
             job.update(status="done", progress=100, outputs=td["outputs"] + job["summary_outputs"],
                        stage="", **td.get("info", {}))
             return
@@ -89,8 +90,8 @@ def run_local_job(job):
         if done:  # the failure happened between writing the files and marking "done"
             md = next((x for x in done if x.endswith(".md")), None)
             if job.get("summary") and not job.get("summary_outputs") and md:  # the summary did not get done
-                job["summary_outputs"] = store.job_summary(job, result_files.read_text(md), Path(md).parent,
-                                                     Path(md).stem, src.name)
+                job["summary_outputs"] = summary_step.job_summary(job, result_files.read_text(md), Path(md).parent,
+                                                                  Path(md).stem, src.name)
             job.update(status="done", progress=100, outputs=done + (job.get("summary_outputs") or []), stage="")
             return
         for x in planned or []:  # partial files of the interrupted run — otherwise a duplicate with a suffix appears
@@ -141,7 +142,7 @@ def run_local_job(job):
             store.save_jobs()
             return
         store.save_jobs()
-        job["summary_outputs"] = store.job_summary(job, render("md", segs, info, meta), out_dir, stem, src.name,
-                                             detected=main_language(segs, info))
+        job["summary_outputs"] = summary_step.job_summary(job, render("md", segs, info, meta), out_dir, stem, src.name,
+                                                          detected=main_language(segs, info))
         outputs += job["summary_outputs"]
     job.update(status="done", progress=100, outputs=outputs, **res)

@@ -5,7 +5,7 @@ Main: run_url_job (file list with retries, then _UrlRun), _UrlRun (state of one 
 job["resume"], saved after each file), item_audio (picks the source adapter), _item_key.
 Batch with summaries (variant A): all files are transcribed first, then summarize_todo (resume["sum_todo"]) after
 runners.enter_summary_phase unloads Whisper.
-Depends on: app.jobs.store, app.jobs.runners (enter_summary_phase, outputs_exist), app.jobs.retries, app.results.render,
+Depends on: app.jobs.store, app.jobs.summary_step, app.clock.timestamps, app.jobs.runners (enter_summary_phase, outputs_exist), app.jobs.retries, app.results.render,
 app.transcription.transcribe, app.sources.* (download, cloud, youtube, link_items), app.results.result_files, app.config, app.errors.
 Easy to break: tests patch item_audio, list_url_items, render, _UrlRun and run_url_job in THIS module, and
 enter_summary_phase / outputs_exist in runners (called as runners.*); transcribe_audio as transcribe_mod.*;
@@ -20,10 +20,11 @@ from app.results import result_files
 from app.transcription import transcribe as transcribe_mod
 from app.errors import JobStopped, YtBlocked, err_text
 from app.results.formats import OUTPUT_FORMATS
-from app.jobs import runners, store
+from app.jobs import runners, store, summary_step
 from app.jobs.retries import with_retries
 from app.jobs.store import JOBS_LOCK, _stop_check
-from app.results.render import language_shares, main_language, now_iso, render
+from app.clock.timestamps import now_iso
+from app.results.render import language_shares, main_language, render
 from app.sources import download as src_download
 from app.sources.cloud import gdrive_audio, list_url_items, yadisk_audio
 from app.sources.link_items import _part, _split_rel
@@ -116,7 +117,7 @@ class _UrlRun:
         job, n = self.job, self.n
         # share of file i of n: the second half is the summary (in a batch — the second half of the whole job)
         base, span = (50 + i * 50 / n, 50 / n) if self.two_phase else ((i * 100 + 50) / n, 50 / n)
-        sm = store.job_summary(job, md_text, out_dir, stem, rel, base=base, span=span, detected=detected)
+        sm = summary_step.job_summary(job, md_text, out_dir, stem, rel, base=base, span=span, detected=detected)
         if self.multi and job.get("summary_error"):  # a summary error of one file goes to _errors.txt in the zip
             self.errors.append(f"{rel}: summary: {job.pop('summary_error')}")
             job["errors"] = list(self.errors)

@@ -2,17 +2,18 @@
 Layer: service (pure formatting, no I/O).
 
 Main: render(fmt, segs, info, meta), render_md, ts (srt/vtt), hms, main_language, language_shares,
-script_lang, now_iso.
-Depends on: app.config (MD_BLOCK_MINUTES, MD_PARAGRAPH_GAP, MD_PARAGRAPH_MAX); segs — objects with
+script_lang.
+Depends on: app.clock.timestamps (now_iso for the .md header), app.config (MD_BLOCK_MINUTES,
+MD_PARAGRAPH_GAP, MD_PARAGRAPH_MAX); segs — objects with
 start / end / text, info — with language / duration (as in faster-whisper).
 Easy to break: the .md format (index rows are computed from the header and body line counts — parsed by
 the summary and LLMs); the set of formats must match app.results.formats.OUTPUT_FORMATS.
 """
 import json
-from datetime import datetime
 from pathlib import Path
 
 from app import config
+from app.clock.timestamps import now_iso
 
 def ts(sec, sep):
     ms = int(round(sec * 1000))
@@ -161,10 +162,6 @@ def render(fmt, segs, info, meta):
                          for i, s in enumerate(segs)],
         }, ensure_ascii=False, indent=2)
     raise ValueError(fmt)
-
-
-def now_iso():
-    return datetime.now().isoformat(timespec="seconds")
 
 
 # ---- queue on disk (STATE_FILE): survives a service restart and a power loss
