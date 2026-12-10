@@ -3,7 +3,7 @@ Layer: adapter (the file system only; the job rules decide which files and names
 
 Main: read_text / read_bytes / size, write_text, ensure_dir, exists / is_file / all_files,
 written_since (all files exist and were modified since a time), remove_file, unique_path (time suffix
-if taken), write_zip, prune_empty_dirs (only empty folders, never the storage or a day folder).
+if taken, then a counter), write_zip, prune_empty_dirs (only empty folders, never the storage or a day folder).
 Depends on: nothing in app (callers pass INBOX_DIR).
 Easy to break: text is UTF-8 without a BOM (read_bytes is for callers that decode themselves);
 remove_file and the readers raise OSError, each caller decides whether to log or ignore it.
@@ -62,10 +62,17 @@ def remove_file(path):
 
 
 def unique_path(p: Path):
-    """p if free, otherwise p with a _HHMMSS suffix before the extension."""
+    """p if free, otherwise p with a _HHMMSS suffix before the extension; if that is taken too (two results
+    with one title in one second), _HHMMSS_2, _HHMMSS_3 and so on."""
     if not p.exists():
         return p
-    return p.with_name(f"{p.stem}_{datetime.now():%H%M%S}{p.suffix}")
+    base = f"{p.stem}_{datetime.now():%H%M%S}"
+    candidate = p.with_name(f"{base}{p.suffix}")
+    n = 2
+    while candidate.exists():
+        candidate = p.with_name(f"{base}_{n}{p.suffix}")
+        n += 1
+    return candidate
 
 
 def write_zip(zpath, root, files, extra=None):

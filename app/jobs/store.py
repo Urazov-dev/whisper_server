@@ -2,7 +2,8 @@
 Layer: shared state (owns JOBS, the queue and the locks). The state file goes through
 app.jobs.state_file, result files through app.result_files.
 
-Main: JOBS/JOB_EVENTS/JOB_QUEUE/JOBS_LOCK/STATE_LOCK, save_jobs (snapshot + state_file.write_jobs under STATE_LOCK),
+Main: JOBS/JOB_EVENTS/JOB_QUEUE/JOBS_LOCK/STATE_LOCK, save_jobs (snapshot + state_file.write_jobs under STATE_LOCK;
+an unread state file is first set aside as .locked-<time>, the save is skipped while that fails),
 add_job (new job: list, event, queue), summary_jobs_queued, restore_jobs, prune_jobs, public (API response
 without internal keys), job_summary (summary for a job),
 delete_job_files/_job_result_paths (which result files a job owns; restore_jobs needs them).
@@ -30,6 +31,10 @@ JOB_EVENTS = {}
 JOB_QUEUE = queue.Queue()
 JOBS_LOCK = threading.Lock()
 STATE_LOCK = threading.Lock()
+# True after restore_jobs could not read STATE_FILE: the file may hold valid jobs, so save_jobs first sets it
+# aside (.locked-<time>) and skips the save while that fails. Changed only under STATE_LOCK.
+_state_unread = False
+_state_held_logged = False  # the "still unreadable" error is logged once, not on every save
 PERSIST_STATUSES = ("queued", "running", "done", "error", "stopped")
 
 
@@ -50,6 +55,8 @@ def save_jobs():
     if not config.STATE_FILE:
         return
     with STATE_LOCK:  # snapshot and write under one lock: an older snapshot never overwrites a newer one
+        if not _set_aside_unread_state():
+            return
         with JOBS_LOCK:
             snap = [dict(j) for j in JOBS.values() if j.get("status") in PERSIST_STATUSES]
         try:
@@ -58,16 +65,41 @@ def save_jobs():
             log.exception("Cannot save job state to %s", config.STATE_FILE)
 
 
+def _set_aside_unread_state():
+    """Under STATE_LOCK. True when saving may go on: the state file was read at start, or it is now renamed
+    to .locked-<time> (kept for the user). False while it is still held: the save is skipped."""
+    global _state_unread, _state_held_logged
+    if not _state_unread:
+        return True
+    try:
+        dst = state_file.set_aside(config.STATE_FILE)
+    except OSError:
+        if not _state_held_logged:
+            log.exception("Job state %s is still unreadable, not saving over it", config.STATE_FILE)
+            _state_held_logged = True
+        return False
+    if dst:
+        log.warning("Unread job state kept as %s", dst)
+    _state_unread = _state_held_logged = False
+    return True
+
+
 def restore_jobs():
     """At start: finished and failed jobs go back to the list (result links keep working),
     unfinished ones (queued / interrupted while running) go back to the queue. Returns the number resumed."""
+    global _state_unread
     if not config.STATE_FILE:
         return 0
     try:
         saved = state_file.read_jobs(config.STATE_FILE)
-    except Exception:
-        log.exception("Cannot read job state %s, renaming it to .bad", config.STATE_FILE)
+    except ValueError:  # broken content: set it aside so the next start begins clean
+        log.exception("Broken job state %s, renaming it to .bad", config.STATE_FILE)
         state_file.quarantine(config.STATE_FILE)
+        return 0
+    except OSError:  # held or unreadable: the content may be valid, the first save sets it aside
+        log.exception("Cannot read job state %s, keeping the file", config.STATE_FILE)
+        with STATE_LOCK:
+            _state_unread = True
         return 0
     if saved is None:
         return 0

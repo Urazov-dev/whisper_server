@@ -14,23 +14,23 @@ Rebuild the index after edits: `python "<scripts>/update_manual_index.py" MANUAL
 | 36–71 | 1. Overview and files | What it is, the three modes (disk, HTTP, link), storage, the files in C:\Projects\whisper-server. |
 | 72–94 | 2. Installation | Python packages, CUDA libraries for NVIDIA, checking the GPU is visible. |
 | 95–133 | 3. Settings | The whisper.env file: model, port, timeout, languages, key, allowed folders, log. |
-| 134–184 | 4. Start and autostart | The server as a Task Scheduler task: install, start/stop/status/log, manual start for debugging, PC sleep. |
-| 185–248 | 5. Network access and remote work | Firewall, server address, working from a laptop or phone, the /docs page, access from outside home via Tailscale. |
-| 249–302 | 6. Mode A — a file or folder on disk, result next to it | transcribe.bat (drag-and-drop), transcribe.ps1: file, folder, subfolders, formats, naming and skipping finished files. |
-| 303–324 | 7. Mode B — HTTP upload | curl examples, saving the response to a file, use as an OpenAI API. |
-| 325–398 | 8. API | All endpoints and their parameters. |
-| 399–431 | 9. Models and languages | Which model to choose for ru/en/he, language auto-detection, hints. |
-| 432–442 | 10. Memory and model unloading | How lazy loading works, the idle timeout, manual unload, saving VRAM. |
-| 443–479 | 11. Long recordings | Advice for recordings of several hours: mode A, processing time, progress. |
-| 480–500 | 12. Troubleshooting | Typical errors and what to do. |
-| 501–509 | 13. Security | What is open on the network and how to restrict it. |
-| 510–546 | 14. The .md format for analysis | Structure of a markdown transcript: frontmatter, block index by lines, paragraphs with timecodes. |
-| 547–562 | 15. Alternatives: whisper.cpp | A lighter server than the Python one, and what it would lack. |
-| 563–581 | 16. Burn-in — first start step by step | A checklist to verify the server from scratch: dependencies, GPU, a short file, a folder, a long recording, network, autostart. |
-| 582–613 | 17. Hints: prompt, hotwords, glossaries | How to tell Whisper about terms and names: parameters, glossary files in folders, limits. |
-| 614–684 | 18. Mode C — transcription by link | YouTube and other sites, playlists, Google Drive and Yandex Disk (files and folders with subfolders); video is not saved; a zip with the folder structure. |
-| 685–752 | 19. Summaries and page language | The "Summary" button: transcribe and write a bullet summary with the local model (llama-server, qwen-text); the EN/RU switch. |
-| 753–761 | 20. Developer tools | Index rebuild, stale doc references, review quote checks, tests. |
+| 134–189 | 4. Start and autostart | The server as a Task Scheduler task: install, start/stop/status/log, manual start for debugging, PC sleep. |
+| 190–253 | 5. Network access and remote work | Firewall, server address, working from a laptop or phone, the /docs page, access from outside home via Tailscale. |
+| 254–307 | 6. Mode A — a file or folder on disk, result next to it | transcribe.bat (drag-and-drop), transcribe.ps1: file, folder, subfolders, formats, naming and skipping finished files. |
+| 308–329 | 7. Mode B — HTTP upload | curl examples, saving the response to a file, use as an OpenAI API. |
+| 330–403 | 8. API | All endpoints and their parameters. |
+| 404–436 | 9. Models and languages | Which model to choose for ru/en/he, language auto-detection, hints. |
+| 437–447 | 10. Memory and model unloading | How lazy loading works, the idle timeout, manual unload, saving VRAM. |
+| 448–484 | 11. Long recordings | Advice for recordings of several hours: mode A, processing time, progress. |
+| 485–505 | 12. Troubleshooting | Typical errors and what to do. |
+| 506–514 | 13. Security | What is open on the network and how to restrict it. |
+| 515–551 | 14. The .md format for analysis | Structure of a markdown transcript: frontmatter, block index by lines, paragraphs with timecodes. |
+| 552–567 | 15. Alternatives: whisper.cpp | A lighter server than the Python one, and what it would lack. |
+| 568–586 | 16. Burn-in — first start step by step | A checklist to verify the server from scratch: dependencies, GPU, a short file, a folder, a long recording, network, autostart. |
+| 587–618 | 17. Hints: prompt, hotwords, glossaries | How to tell Whisper about terms and names: parameters, glossary files in folders, limits. |
+| 619–689 | 18. Mode C — transcription by link | YouTube and other sites, playlists, Google Drive and Yandex Disk (files and folders with subfolders); video is not saved; a zip with the folder structure. |
+| 690–757 | 19. Summaries and page language | The "Summary" button: transcribe and write a bullet summary with the local model (llama-server, qwen-text); the EN/RU switch. |
+| 758–766 | 20. Developer tools | Index rebuild, stale doc references, review quote checks, tests. |
 <!-- INDEX:END -->
 
 ## 1. Overview and files
@@ -168,6 +168,11 @@ retries) and:
   failed files are tried again, the final zip gets everything. In the list such a job is marked
   "resumed after restart";
 - if a job was interrupted more than `MAX_RESUMES` times in a row without finishing a single file, it is marked as an error and the queue moves on.
+
+A broken `jobs_state.json` (not JSON) is renamed to `jobs_state.json.bad` and the server starts with an empty list.
+If the file cannot be read at start (an antivirus holds it longer than ~2 s), the server starts with an empty list,
+and before the first save renames the old file to `jobs_state.json.locked-<date-time>`: the jobs in it are not
+resumed, but they are not lost either. While the file is still held, the state is not saved.
 
 A lost internet connection during a link job: the file list and each file download are retried up to `URL_RETRIES` times
 with pauses of 30, 60, 90 s (the job stage shows "no connection? retry 1/3 …"). If that does not help, the file goes to the errors and the job
