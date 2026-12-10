@@ -18,7 +18,7 @@ import requests
 from app.errors import JobStopped
 from app.sources import download, youtube
 from app.sources.download import BROWSER_UA, HTTP_TIMEOUT
-from app.sources.link_items import _is_media, _part, _too_many
+from app.sources.link_items import is_media, name_part, check_item_limit
 
 log = logging.getLogger("whisper")
 
@@ -100,15 +100,15 @@ def gdrive_folder(fid, url):
 
     def walk(entries, prefix, depth):
         for iid, name, mime, is_dir in entries:
-            name = _part(name or iid)
+            name = name_part(name or iid)
             if is_dir:
                 if iid not in seen and depth < 30:
                     seen.add(iid)
                     walk(_gdrive_listing(iid)[1], f"{prefix}{name}/", depth + 1)
-            elif _is_media(name, mime):
+            elif is_media(name, mime):
                 items.append({"rel": prefix + name, "kind": "gdrive", "id": iid, "mime": mime,
                               "url": f"https://drive.google.com/file/d/{iid}"})
-                _too_many(items)
+                check_item_limit(items)
 
     walk(entries, "", 0)
     return title, items
@@ -157,7 +157,7 @@ def yadisk_list(url):
     url, start = _ya_split(url)
     root = _ya_get("", url, start, limit=200)
     if root.get("type") == "file":
-        return None, [{"rel": _part(root["name"]), "kind": "yadisk", "public_key": url, "path": start,
+        return None, [{"rel": name_part(root["name"]), "kind": "yadisk", "public_key": url, "path": start,
                        "url": url + (start or "")}]
     items = []
 
@@ -167,14 +167,14 @@ def yadisk_list(url):
             emb = data.get("_embedded") or {}
             batch = emb.get("items") or []
             for it in batch:
-                name = _part(it["name"])
+                name = name_part(it["name"])
                 if it["type"] == "dir":
                     if depth < 30:
                         walk(it["path"], f"{prefix}{name}/", _ya_get("", url, it["path"], limit=200), depth + 1)
-                elif it.get("media_type") in ("video", "audio") or _is_media(name, it.get("mime_type")):
+                elif it.get("media_type") in ("video", "audio") or is_media(name, it.get("mime_type")):
                     items.append({"rel": prefix + name, "kind": "yadisk", "public_key": url,
                                   "path": it["path"], "url": f"{url} :: {it['path']}"})
-                    _too_many(items)
+                    check_item_limit(items)
             offset += len(batch)
             if not batch or offset >= emb.get("total", 0):
                 return
@@ -199,7 +199,7 @@ def list_url_items(url):
     if m:
         fid = m.group(1) or m.group(2)
         _u, name, _h = gdrive_direct(fid)
-        return None, [{"rel": _part(name), "kind": "gdrive", "id": fid, "mime": "",
+        return None, [{"rel": name_part(name), "kind": "gdrive", "id": fid, "mime": "",
                        "url": f"https://drive.google.com/file/d/{fid}"}]
     if YADISK_RE.match(url):
         return yadisk_list(url)

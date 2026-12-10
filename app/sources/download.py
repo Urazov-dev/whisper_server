@@ -1,13 +1,13 @@
 """Downloading audio from a URL: ffmpeg reads the URL, and the process can be killed at once on "Stop".
-Layer: adapter (ffmpeg / yt-dlp processes). Known mix: _killable writes job["stage"] under the jobs lock
+Layer: adapter (ffmpeg / yt-dlp processes). Known mix: killable writes job["stage"] under the jobs lock
 (the job and the lock come from _DL, set through for_job by app.jobs.url_job for the time of one download).
 
-Main: for_job (marks the thread's current download job), decode_url (ffmpeg reads the URL directly, the process is held by _killable), _killable (while a
+Main: for_job (marks the thread's current download job), decode_url (ffmpeg reads the URL directly, the process is held by killable), killable (while a
 download runs, "Stop"/✕ kill the process tree at once, and the job stage shows a growing time), _kill_tree,
 _DL (thread-local: the job this thread downloads audio for), HTTP_TIMEOUT, BROWSER_UA (shared by the source adapters).
-Depends on: app.transcription.audio (_ffmpeg_cmd, _pcm), app.errors (JobStopped). The jobs lock is passed in
+Depends on: app.transcription.audio (ffmpeg_cmd, pcm_audio), app.errors (JobStopped). The jobs lock is passed in
 through for_job, so this folder does not import app.jobs (no cycle between the jobs and sources folders).
-Easy to break: tests patch _DL, subprocess, time and _ffmpeg_cmd in THIS module; callers use download.decode_url
+Easy to break: tests patch _DL, subprocess, time and ffmpeg_cmd in THIS module; callers use download.decode_url
 (patched here); url_job passes app.jobs.store.JOBS_LOCK itself (never a new lock), so the stage writes stay
 under the one jobs lock; app.jobs.store must not import app.sources.
 """
@@ -17,7 +17,7 @@ import subprocess
 import threading
 import time
 
-from app.transcription.audio import _ffmpeg_cmd, _pcm
+from app.transcription.audio import ffmpeg_cmd, pcm_audio
 from app.errors import JobStopped
 
 HTTP_TIMEOUT = 60
@@ -40,7 +40,7 @@ def _kill_tree(p):
 
 
 @contextlib.contextmanager
-def _killable(*procs):
+def killable(*procs):
     """While a download runs: "Stop" and ✕ kill the processes at once (otherwise they would wait for the download),
     and the job stage shows a growing time — so it is visibly not stuck."""
     job = getattr(_DL, "job", None)
@@ -78,7 +78,7 @@ def _killable(*procs):
 
 @contextlib.contextmanager
 def for_job(job, lock=None):
-    """Mark this thread as downloading audio for job: _killable then kills the download on "Stop" and writes the
+    """Mark this thread as downloading audio for job: killable then kills the download on "Stop" and writes the
     job stage under lock (the caller passes JOBS_LOCK). On exit the previous marker and lock come back (None outside
     a download), so nested use keeps the outer job."""
     prev, prev_lock = getattr(_DL, "job", None), getattr(_DL, "lock", None)
@@ -90,9 +90,9 @@ def for_job(job, lock=None):
 
 
 def decode_url(url, headers=None):
-    p = subprocess.Popen(_ffmpeg_cmd(url, headers), stdout=subprocess.PIPE, stderr=subprocess.PIPE)
-    with _killable(p):
+    p = subprocess.Popen(ffmpeg_cmd(url, headers), stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    with killable(p):
         out, err = p.communicate()
     if p.returncode != 0:
         raise RuntimeError("ffmpeg: " + err.decode("utf-8", "replace").strip()[-500:])
-    return _pcm(out, url)
+    return pcm_audio(out, url)

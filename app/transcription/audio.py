@@ -1,8 +1,8 @@
 """ffmpeg calls: decode a file or a stream into mono 16 kHz float32 (the format Whisper needs).
 Layer: adapter (ffmpeg / PyAV).
 
-Main: load_audio (a file on disk; without ffmpeg — PyAV), _ffmpeg_cmd (command line for URL and pipe),
-_pcm (checks the audio is not empty).
+Main: load_audio (a file on disk; without ffmpeg — PyAV), ffmpeg_cmd (command line for URL and pipe),
+pcm_audio (checks the audio is not empty).
 Depends on: app.config (FFMPEG), numpy, faster_whisper.decode_audio.
 Easy to break: output parameters (-ac 1 -ar 16000 -f f32le) must match what the transcriber
 expects; read FFMPEG as config.FFMPEG, otherwise test patches do not apply.
@@ -27,7 +27,7 @@ def load_audio(path):
 
 
 # --- ffmpeg: input from a URL or a pipe -> mono 16 kHz float32 in memory
-def _ffmpeg_cmd(inp, headers=None):
+def ffmpeg_cmd(inp, headers=None):
     if not config.FFMPEG:
         raise RuntimeError("Для ссылок нужен ffmpeg (FFMPEG_PATH или PATH)")
     cmd = [config.FFMPEG, "-nostdin", "-hide_banner", "-loglevel", "error"]
@@ -39,7 +39,7 @@ def _ffmpeg_cmd(inp, headers=None):
     return cmd + ["-i", inp, "-vn", "-ac", "1", "-ar", "16000", "-f", "f32le", "-"]
 
 
-def _pcm(raw, what):
+def pcm_audio(raw, what):
     audio = np.frombuffer(raw, dtype=np.float32).copy()
     if audio.size < 1600:  # < 0.1 s
         raise RuntimeError(f"Нет звука: {what}")

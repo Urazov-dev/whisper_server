@@ -76,7 +76,7 @@ def store_violations(tree):
             bad.append(f"imports {full}")
         if full.startswith("app.jobs.") and full not in STORE_ALLOWED_JOBS:
             bad.append(f"imports {full}")
-    for name in ("job_summary", "summary_lang_for", "summarize_md", "write_summary", "_md_lang"):
+    for name in ("job_summary", "summary_lang_for", "summarize_md", "write_summary", "md_language"):
         if defines(tree, name) or loads(tree, name):
             bad.append(f"names {name}")
         for n in ast.walk(tree):
@@ -153,7 +153,7 @@ def test_store_violations_flags_summary_names_in_any_form():
 def test_summarize_violations_flags_from_import_and_attribute():
     assert summarize_violations(parse_text("from app.summary.summarize import summarize_md\n"))
     assert summarize_violations(parse_text("from app.summary import summarize as s\ns.write_summary(1)\n"))
-    assert summarize_violations(parse_text("from app.summary.summarize import _md_lang\n")) == []
+    assert summarize_violations(parse_text("from app.summary.summarize import md_language\n")) == []
 
 
 def test_from_import_origins_collects_every_source():

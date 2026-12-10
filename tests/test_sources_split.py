@@ -18,8 +18,8 @@ SOURCES = REPO / "app" / "sources"
 
 
 def _killable_globals():
-    """Globals of the real _killable body: it is wrapped by contextlib.contextmanager, so __globals__ is unwrapped."""
-    return inspect.unwrap(youtube._killable).__globals__
+    """Globals of the real killable body: it is wrapped by contextlib.contextmanager, so __globals__ is unwrapped."""
+    return inspect.unwrap(youtube.killable).__globals__
 
 
 def _imports(path):
@@ -149,8 +149,8 @@ def test_youtube_direct_without_url_raises_before_download(monkeypatch):
 # ---------------------------------------------------------------- runners and the _DL object
 
 def test_youtube_killable_reads_the_same_DL_object_as_runners_sets():
-    """youtube imports _killable from download; _killable reads download._DL. runners must set that object."""
-    assert youtube._killable is download._killable
+    """youtube imports killable from download; killable reads download._DL. runners must set that object."""
+    assert youtube.killable is download.killable
     assert _killable_globals()["_DL"] is download._DL
 
 
@@ -218,21 +218,21 @@ def test_download_imports_nothing_from_jobs_the_lock_is_passed_in():
 # ---------------------------------------------------------------- re-exports and identity
 
 def test_whisper_server_reexports_are_the_same_objects(ws):
-    assert ws._part is link_items._part
-    assert ws._safe_name is link_items._safe_name
-    assert ws._split_rel is link_items._split_rel
+    assert ws.name_part is link_items.name_part
+    assert ws.safe_name is link_items.safe_name
+    assert ws.split_rel is link_items.split_rel
 
 
 def test_callers_use_the_same_link_items_functions():
     from app.files import uploads
-    assert uploads._safe_name is link_items._safe_name
-    assert cloud._part is link_items._part
-    assert cloud._is_media is link_items._is_media
-    assert cloud._too_many is link_items._too_many
-    assert youtube._part is link_items._part
-    assert youtube._too_many is link_items._too_many
-    assert url_job._part is link_items._part
-    assert url_job._split_rel is link_items._split_rel
+    assert uploads.safe_name is link_items.safe_name
+    assert cloud.name_part is link_items.name_part
+    assert cloud.is_media is link_items.is_media
+    assert cloud.check_item_limit is link_items.check_item_limit
+    assert youtube.name_part is link_items.name_part
+    assert youtube.check_item_limit is link_items.check_item_limit
+    assert url_job.name_part is link_items.name_part
+    assert url_job.split_rel is link_items.split_rel
 
 
 def test_cloud_and_youtube_share_download_constants():

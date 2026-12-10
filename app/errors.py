@@ -1,5 +1,5 @@
 """Exceptions shared by the server and the app package.
-Layer: service (pure exception types and text cleanup, no I/O).
+Layer: service (pure exception types and text cleanup, no I/O; adapters raise them too).
 
 JobStopped: the user stopped a job (not an error); raised by app/jobs code and by the LLM client
 (app.summary.llm), caught in app/jobs/worker.py. YtBlocked: YouTube asks to confirm this is not a bot.

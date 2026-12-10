@@ -394,7 +394,7 @@ def test_concurrent_stop_of_running_job_all_accepted(state, _ws_module):
 
 def test_stop_flag_helper_reads_live_value(_ws_module):
     job = job_dict("h1")
-    check = _ws_module._stop_check(job)
+    check = _ws_module.stop_check(job)
     assert check() is False
     job["stop_requested"] = True
     assert check() is True

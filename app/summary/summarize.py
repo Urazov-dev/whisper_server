@@ -2,7 +2,7 @@
 Layer: service (prompts, splitting, assembling); write_summary writes through app.results.result_files.
 
 Main: summarize_md (text -> summary), add_index (title and section index), write_summary
-(summary_<name>.<format>), _md_lang. SUMMARY_* settings are read from the environment at import
+(summary_<name>.<format>), md_language. SUMMARY_* settings are read from the environment at import
 (app is imported after whisper.env is loaded). Depends on: app.summary.llm (model client),
 app.results.formats (extensions), app.results.result_files, the "whisper" logger. Jobs (JOBS) do not belong here: they are in app/jobs/store.py.
 Easy to break: take the LLM and its settings only through the llm_mod module (patched in tests),
@@ -98,13 +98,13 @@ SUMMARY_PROMPTS = {
 }
 
 
-def _summary_lang(v):
+def summary_prompt_lang(v):
     """Prompt set: ru — Russian, other languages — English with the answer language stated."""
     return v if v in SUMMARY_LANGS else "en"
 
 
 def _summary_system(lang):
-    P = SUMMARY_PROMPTS[_summary_lang(lang)]
+    P = SUMMARY_PROMPTS[summary_prompt_lang(lang)]
     if lang in SUMMARY_LANGS:
         return P["system"]
     return P["system"].replace("always write the summary in English.",
@@ -138,7 +138,7 @@ def summarize_md(md_text, lang="en", should_stop=None, progress=None):
 
 
 def _summarize(md_text, lang, should_stop, progress=None):
-    P = SUMMARY_PROMPTS[_summary_lang(lang)]
+    P = SUMMARY_PROMPTS[summary_prompt_lang(lang)]
     llm_mod.llm.ensure()
     limit = SUMMARY_CHUNK_CHARS
     ctx = llm_mod.llm.n_ctx()
@@ -243,7 +243,7 @@ def _slug(h):
 def add_index(title, text, lang):
     """Summary md: title, index of ## sections (link, lines, about — from the "> " line under
     the heading), text. Line numbers and links are computed by code. Fewer than two sections — no index."""
-    name, col_s, col_l, col_a, col_o, note = SUMMARY_PROMPTS[_summary_lang(lang)]["index"]
+    name, col_s, col_l, col_a, col_o, note = SUMMARY_PROMPTS[summary_prompt_lang(lang)]["index"]
     title = " ".join(title.split())
     text = "\n".join(text.splitlines()).strip()  # \r\n, U+2028 etc. — into a plain newline
     lines, secs = text.split("\n"), []
@@ -284,7 +284,7 @@ def add_index(title, text, lang):
 def write_summary(text, out_dir, stem, formats, lang, source):
     """summary_<name>.<format>: md and txt — text, json — {source, language, summary}; srt/vtt
     have no summary. No suitable format — md. Returns the paths."""
-    P = SUMMARY_PROMPTS[_summary_lang(lang)]
+    P = SUMMARY_PROMPTS[summary_prompt_lang(lang)]
     paths = []
     for f in [f for f in formats if f in ("md", "txt", "json")] or ["md"]:
         p = Path(out_dir) / f"summary_{stem}{OUTPUT_FORMATS[f]}"
@@ -303,7 +303,7 @@ def write_summary(text, out_dir, stem, formats, lang, source):
     return paths
 
 
-def _md_lang(md_text):
+def md_language(md_text):
     """language: from the frontmatter of a ready .md — for finishing a summary when Whisper is not run again."""
     m = re.search(r"^language:\s*([A-Za-z-]+)\s*$", md_text[:2000], re.M)
     return m.group(1) if m else None

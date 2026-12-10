@@ -2,13 +2,13 @@
 Layer: adapter (files in INBOX_DIR).
 
 Main: day_dir() — today's folder (created); save_upload(uf, folder, max_bytes, suffix) — copies
-an UploadFile in 1 MB chunks, the name through _safe_name (+ suffix if missing), on a clash — a time suffix
+an UploadFile in 1 MB chunks, the name through safe_name (+ suffix if missing), on a clash — a time suffix
 (and a number); over max_bytes — the file
 is deleted, UploadTooLarge. Used by: /v1/upload (audio and video) and /v1/summary/md (ready .md files).
 discard(paths) — deletes files saved by a failed request; temp_upload(uf) — a temp copy in TMP_DIR for
 /v1/audio/transcriptions, deleted when the block ends (extension only if plain, _temp_suffix).
-Depends on: app.config (INBOX_DIR, TMP_DIR — on every call), app.sources.link_items._safe_name.
-Easy to break: the file name comes from the client — only through _safe_name (no paths or forbidden characters).
+Depends on: app.config (INBOX_DIR, TMP_DIR — on every call), app.sources.link_items.safe_name.
+Easy to break: the file name comes from the client — only through safe_name (no paths or forbidden characters).
 """
 import os
 import re
@@ -18,7 +18,7 @@ from datetime import datetime
 from pathlib import Path
 
 from app import config
-from app.sources.link_items import _safe_name
+from app.sources.link_items import safe_name
 
 CHUNK = 1024 * 1024
 
@@ -36,7 +36,7 @@ def day_dir():
 def _free_path(folder, name, suffix=None):
     """Path for a new file: safe name, the required extension (a name ".md" keeps it), not taken —
     otherwise a time suffix and a number (several same-named files in one request do not overwrite each other)."""
-    name = _safe_name(name)
+    name = safe_name(name)
     if suffix and not name.lower().endswith(suffix):
         name += suffix
     dst = Path(folder) / name

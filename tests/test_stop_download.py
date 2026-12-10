@@ -1,4 +1,4 @@
-"""Stop and delete while link audio is downloading: _killable (killing the process tree,
+"""Stop and delete while link audio is downloading: killable (killing the process tree,
 JobStopped, the time label in the stage), decode_url / decode_ytdlp_pipe (yt-dlp temp folder),
 the fallback chain (JobStopped does not go into fallbacks and is not retried), download() in run_url_job,
 the stop / stop-all / delete / rerun endpoints and the real job_worker.
@@ -153,8 +153,8 @@ def proc_tools(monkeypatch, scripts):
 
 
 def set_ff(monkeypatch, argv):
-    monkeypatch.setattr(src_youtube, "_ffmpeg_cmd", lambda inp, headers=None: list(argv))
-    monkeypatch.setattr(src_download, "_ffmpeg_cmd", lambda inp, headers=None: list(argv))
+    monkeypatch.setattr(src_youtube, "ffmpeg_cmd", lambda inp, headers=None: list(argv))
+    monkeypatch.setattr(src_download, "ffmpeg_cmd", lambda inp, headers=None: list(argv))
 
 
 def ff_sleep(scripts):
@@ -221,13 +221,13 @@ def fake_transcribe(ws_calls=None):
 
 
 def sleep_download(monkeypatch, scripts):
-    """item_audio stub: the real _killable over a real child process (waits until stopped)."""
+    """item_audio stub: the real killable over a real child process (waits until stopped)."""
     seen = {}
 
     def item_audio(item):
         p = spawn_sleep(60)
         seen["proc"] = p
-        with src_download._killable(p):
+        with src_download.killable(p):
             p.wait()
         return AUDIO
     monkeypatch.setattr(url_job, "item_audio", item_audio)
@@ -236,7 +236,7 @@ def sleep_download(monkeypatch, scripts):
     return seen
 
 
-# ================================================================ 1. _killable with real processes
+# ================================================================ 1. killable with real processes
 
 def test_stop_kills_sleeping_child_quickly():
     job = dl_job()
@@ -245,7 +245,7 @@ def test_stop_kills_sleeping_child_quickly():
     stop_later(job, 0.3)
     t0 = time.monotonic()
     with pytest.raises(JobStopped):
-        with src_download._killable(p):
+        with src_download.killable(p):
             p.wait()
     assert time.monotonic() - t0 < 5
     assert p.poll() is not None and p.returncode != 0
@@ -261,7 +261,7 @@ def test_stop_kills_grandchild_too(scripts, tmp_path):
         wait_until(lambda: hb.exists() and hb.stat().st_size > 3, msg="grandchild heartbeat")
         stop_later(job, 0.2)
         with pytest.raises(JobStopped):
-            with src_download._killable(parent):
+            with src_download.killable(parent):
                 parent.wait()
         size1 = hb.stat().st_size
         time.sleep(0.6)
@@ -278,7 +278,7 @@ def test_stop_kills_every_given_process():
     a, b = spawn_sleep(60), spawn_sleep(60)
     stop_later(job, 0.3)
     with pytest.raises(JobStopped):
-        with src_download._killable(a, b):
+        with src_download.killable(a, b):
             a.wait()
             b.wait()
     assert a.poll() is not None and b.poll() is not None
@@ -291,7 +291,7 @@ def test_stop_during_process_end_is_JobStopped_not_returncode_error():
     p = spawn_sleep(60)
     stop_later(job, 0.2)
     with pytest.raises(JobStopped):
-        with src_download._killable(p):
+        with src_download.killable(p):
             p.wait()
     assert p.returncode != 0  # killed, not finished by itself
 
@@ -301,7 +301,7 @@ def test_stop_after_process_ended_normally_still_JobStopped():
     src_download._DL.job = job
     p = subprocess.Popen([sys.executable, "-c", "pass"])
     with pytest.raises(JobStopped):
-        with src_download._killable(p):
+        with src_download.killable(p):
             p.wait()
             assert p.returncode == 0
             job["stop_requested"] = True  # the stop arrived right after the process ended
@@ -313,7 +313,7 @@ def test_stop_flag_set_before_entry_kills_within_seconds():
     p = spawn_sleep(60)
     t0 = time.monotonic()
     with pytest.raises(JobStopped):
-        with src_download._killable(p):
+        with src_download.killable(p):
             p.wait()
     assert time.monotonic() - t0 < 5
     assert p.poll() is not None
@@ -324,7 +324,7 @@ def test_normal_success_restores_stage_and_leaves_no_watcher():
     src_download._DL.job = job
     base = job["stage"]
     p = subprocess.Popen([sys.executable, "-c", "pass"])
-    with src_download._killable(p):
+    with src_download.killable(p):
         p.wait()
     assert p.returncode == 0
     assert job["stage"] == base
@@ -334,7 +334,7 @@ def test_normal_success_restores_stage_and_leaves_no_watcher():
 def test_without_job_context_is_plain_passthrough():
     src_download._DL.job = None
     p = subprocess.Popen([sys.executable, "-c", "import sys; sys.exit(3)"])
-    with src_download._killable(p):  # not a link download: the context does nothing
+    with src_download.killable(p):  # not a link download: the context does nothing
         p.wait()
     assert p.returncode == 3
 
@@ -343,7 +343,7 @@ def test_body_exception_propagates_unchanged_without_stop():
     job = dl_job()
     src_download._DL.job = job
     with pytest.raises(RuntimeError, match="boom"):
-        with src_download._killable(spawn_sleep(0)):
+        with src_download.killable(spawn_sleep(0)):
             raise RuntimeError("boom")
 
 
@@ -361,7 +361,7 @@ def test_no_elapsed_suffix_before_ten_seconds(scripts):
     src_download._DL.job = job
     base = job["stage"]
     p = subprocess.Popen([sys.executable, scripts["sleeper"], "1.5"])
-    with src_download._killable(p):
+    with src_download.killable(p):
         time.sleep(1.2)
         assert job["stage"] == base
         p.wait()
@@ -373,7 +373,7 @@ def test_elapsed_suffix_appears_after_ten_seconds(fake_clock, scripts):
     base = job["stage"]
     p = subprocess.Popen([sys.executable, scripts["sleeper"], "30"])
     try:
-        with src_download._killable(p):
+        with src_download.killable(p):
             fake_clock.offset = 11.0
             wait_until(lambda: job["stage"] != base, msg="elapsed suffix")
             assert job["stage"] == f"{base} · 0:11"
@@ -389,7 +389,7 @@ def test_elapsed_suffix_minutes_format(fake_clock):
     src_download._DL.job = job
     base = job["stage"]
     p = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(2)"])
-    with src_download._killable(p):
+    with src_download.killable(p):
         fake_clock.offset = 75.0
         wait_until(lambda: job["stage"] != base, msg="elapsed suffix")
         m = re.search(r" · (\d+):(\d\d)$", job["stage"])
@@ -404,7 +404,7 @@ def test_stopping_stage_is_not_overwritten_by_elapsed(fake_clock):
     src_download._DL.job = job
     p = spawn_sleep(60)
     with pytest.raises(JobStopped):
-        with src_download._killable(p):
+        with src_download.killable(p):
             fake_clock.offset = 30.0
             p.wait()
     assert job["stage"] == "останавливаю…"
@@ -415,7 +415,7 @@ def test_elapsed_suffix_restored_to_base_after_success(fake_clock):
     src_download._DL.job = job
     base = job["stage"]
     p = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(1.5)"])
-    with src_download._killable(p):
+    with src_download.killable(p):
         fake_clock.offset = 11.0
         wait_until(lambda: " · " in job["stage"], msg="elapsed suffix")
         p.wait()
@@ -423,12 +423,12 @@ def test_elapsed_suffix_restored_to_base_after_success(fake_clock):
 
 
 def test_stage_restored_after_body_error(fake_clock):
-    """Regression: on an exception in the body _killable does not restore the stage: "· 0:11" stays in the error status."""
+    """Regression: on an exception in the body killable does not restore the stage: "· 0:11" stays in the error status."""
     job = dl_job()
     src_download._DL.job = job
     base = job["stage"]
     with pytest.raises(RuntimeError):
-        with src_download._killable(subprocess.Popen([sys.executable, "-c", "pass"])):
+        with src_download.killable(subprocess.Popen([sys.executable, "-c", "pass"])):
             fake_clock.offset = 11.0
             wait_until(lambda: " · " in job["stage"], msg="elapsed suffix")
             raise RuntimeError("ffmpeg: сбой")
@@ -807,7 +807,7 @@ def test_cookie_copy_removed_after_stop(yt_cookies, tmp_path):
     def fn2(cookies):
         seen["cookie"] = cookies
         p = spawn_sleep(60)
-        with src_download._killable(p):
+        with src_download.killable(p):
             p.wait()
     t0 = time.monotonic()
     with pytest.raises(JobStopped):

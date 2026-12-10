@@ -37,7 +37,7 @@ _state_held_logged = False  # the "still unreadable" error is logged once, not o
 PERSIST_STATUSES = ("queued", "running", "done", "error", "stopped")
 
 
-def _stop_check(job):
+def stop_check(job):
     """Callback for transcribe_audio: the user pressed "Stop"."""
     return lambda: bool(job.get("stop_requested"))
 
@@ -222,7 +222,7 @@ def delete_job_files(job):
     return n
 
 
-def _remove_job(job_id, job):
+def remove_job(job_id, job):
     """Remove a job from the list (under the caller's JOBS_LOCK) — files are deleted afterwards, outside the lock."""
     job["status"] = "removed"  # a wait=true response will show the job was removed
     JOBS.pop(job_id, None)
