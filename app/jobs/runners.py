@@ -1,11 +1,11 @@
 """Local job execution: transcribing a file on the server disk, and the shared batch-summary switch.
-Layer: service (job steps); result files are read, written and deleted through app.result_files.
+Layer: service (job steps); result files are read, written and deleted through app.results.result_files.
 
 Main: run_local_job (a file; resume after a failure, summary from a ready .md), enter_summary_phase (variant A:
 unload Whisper, put the text model fully on the GPU; also used by url_job and md_summary), outputs_exist
 (also used by app.api and url_job), _paths_after / _outputs_after (files written by an interrupted run).
 Link jobs live in app.jobs.url_job, network retries in app.jobs.retries.
-Depends on: app.jobs.store, app.result_files, app.config, app.render, app.audio, app.transcribe, app.models, app.summary.llm.
+Depends on: app.jobs.store, app.results.result_files, app.config, app.results.render, app.transcription.audio, app.transcription.transcribe, app.transcription.models, app.summary.llm.
 Easy to break: take load_audio and transcribe_audio as audio_mod.* / transcribe_mod.* (tests patch them
 in those modules); save_jobs and job_summary as store.*; tests patch run_local_job and enter_summary_phase HERE.
 For local files in a batch the summary is deferred to the end of the queue (summary_deferred).
@@ -15,12 +15,13 @@ from datetime import datetime
 from pathlib import Path
 
 import app.summary.llm as llm_mod
-from app import audio as audio_mod, models, result_files, transcribe as transcribe_mod
+from app.transcription import audio as audio_mod, models, transcribe as transcribe_mod
+from app.results import result_files
 from app.errors import JobStopped
-from app.formats import OUTPUT_FORMATS
+from app.results.formats import OUTPUT_FORMATS
 from app.jobs import store
 from app.jobs.store import JOBS_LOCK, _stop_check
-from app.render import language_shares, main_language, now_iso, render
+from app.results.render import language_shares, main_language, now_iso, render
 
 log = logging.getLogger("whisper")
 

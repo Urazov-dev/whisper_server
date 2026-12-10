@@ -75,17 +75,17 @@ from app.jobs.store import (  # noqa: E402,F401
     restore_jobs, summary_lang_for)
 from app.jobs.worker import (  # noqa: E402,F401
     _more_summary_jobs, drop_replaced, enqueue_job, enqueue_url_job, job_worker, release_blocked)
-from app.render import main_language, now_iso, render_md  # noqa: E402,F401
+from app.results.render import main_language, now_iso, render_md  # noqa: E402,F401
 from app.sources.cloud import gdrive_audio  # noqa: E402,F401
 from app.sources.link_items import _part, _safe_name, _split_rel  # noqa: E402,F401
 from app.sources.youtube import clean_cookie_copies, decode_ytdlp, has_cookies, is_bot_check, yt_call  # noqa: E402,F401
 from app.summary.llm import LLMTruncated  # noqa: E402,F401
 from app.summary.summarize import summarize_md, write_summary  # noqa: E402,F401
-from app.transcribe import _decode_segments  # noqa: E402,F401
+from app.transcription.transcribe import _decode_segments  # noqa: E402,F401
 
 # Read-only (tests, scripts). Names tests patch (transcribe_audio, load_audio, JOB_QUEUE,
 # save_jobs, run_*_job, item_audio, retry_pause, ...) are NOT exported here: patch them in the modules
-# where they are called (app.jobs.runners / url_job / retries / store / worker, app.api, app.audio, app.transcribe).
+# where they are called (app.jobs.runners / url_job / retries / store / worker, app.api, app.transcription.audio, app.transcription.transcribe).
 
 log = logging.getLogger("whisper")
 

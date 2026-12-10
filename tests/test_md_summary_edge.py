@@ -13,7 +13,9 @@ from types import SimpleNamespace
 import pytest
 
 import app.summary.llm as llm_mod
-from app import config, models as models_mod, transcribe as transcribe_mod, uploads
+from app import config
+from app.transcription import models as models_mod, transcribe as transcribe_mod
+from app.files import uploads
 from app.jobs import md_summary, store, worker as worker_mod
 from test_md_summary import MD, enqueue_md, post_md  # helpers of the same tests
 from test_summary import (  # fixtures and helpers of the summary tests

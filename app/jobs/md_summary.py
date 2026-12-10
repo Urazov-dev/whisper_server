@@ -1,5 +1,5 @@
 """Job "summary from a ready .md": no transcription, Whisper is not needed.
-Layer: service (summary-only job); read_md reads the file through app.result_files.
+Layer: service (summary-only job); read_md reads the file through app.results.result_files.
 
 Main: read_md(path) — the .md text or MdError (no file, not a file, unreadable, larger than MAX_MD_BYTES,
 not UTF-8, empty);
@@ -7,16 +7,16 @@ enqueue_md_summary(md_path, out_dir, deferred) — a kind="md" job in the shared
 execution by the worker: the summary via the same store.job_summary, progress 0–100, a summary error = a job error.
 Several .md at once form a batch (deferred=True): before the summaries enter_summary_phase unloads Whisper and puts
 the text model fully on the GPU, as for an audio batch (variant A).
-Depends on: app.jobs.store, app.result_files, app.jobs.runners (enter_summary_phase), app.render, app.summary.summarize.
+Depends on: app.jobs.store, app.results.result_files, app.jobs.runners (enter_summary_phase), app.results.render, app.summary.summarize.
 Easy to break: the result is summary_<name>.<format> next to the .md (write_summary overwrites a same-named one).
 """
 import logging
 import uuid
 from pathlib import Path
 
-from app import result_files
+from app.results import result_files
 from app.jobs import runners, store
-from app.render import now_iso
+from app.results.render import now_iso
 from app.summary.summarize import _md_lang, _summary_lang
 
 log = logging.getLogger("whisper")

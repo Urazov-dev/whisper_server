@@ -1,12 +1,12 @@
 """Link job execution: a video, playlist or cloud folder -> download, transcription, files, zip; resume after a failure.
-Layer: service (job steps); result files and the zip are read and written through app.result_files.
+Layer: service (job steps); result files and the zip are read and written through app.results.result_files.
 
 Main: run_url_job (file list with retries, then _UrlRun), _UrlRun (state of one run, short methods; resume state in
 job["resume"], saved after each file), item_audio (picks the source adapter), _item_key.
 Batch with summaries (variant A): all files are transcribed first, then summarize_todo (resume["sum_todo"]) after
 runners.enter_summary_phase unloads Whisper.
-Depends on: app.jobs.store, app.jobs.runners (enter_summary_phase, outputs_exist), app.jobs.retries, app.render,
-app.transcribe, app.sources.* (download, cloud, youtube, link_items), app.result_files, app.config, app.errors.
+Depends on: app.jobs.store, app.jobs.runners (enter_summary_phase, outputs_exist), app.jobs.retries, app.results.render,
+app.transcription.transcribe, app.sources.* (download, cloud, youtube, link_items), app.results.result_files, app.config, app.errors.
 Easy to break: tests patch item_audio, list_url_items, render, _UrlRun and run_url_job in THIS module, and
 enter_summary_phase / outputs_exist in runners (called as runners.*); transcribe_audio as transcribe_mod.*;
 the order of steps and save_resume after each file define resuming.
@@ -15,13 +15,15 @@ import logging
 from datetime import datetime
 from pathlib import Path
 
-from app import config, result_files, transcribe as transcribe_mod
+from app import config
+from app.results import result_files
+from app.transcription import transcribe as transcribe_mod
 from app.errors import JobStopped, YtBlocked, err_text
-from app.formats import OUTPUT_FORMATS
+from app.results.formats import OUTPUT_FORMATS
 from app.jobs import runners, store
 from app.jobs.retries import with_retries
 from app.jobs.store import JOBS_LOCK, _stop_check
-from app.render import language_shares, main_language, now_iso, render
+from app.results.render import language_shares, main_language, now_iso, render
 from app.sources import download as src_download
 from app.sources.cloud import gdrive_audio, list_url_items, yadisk_audio
 from app.sources.link_items import _part, _split_rel
@@ -158,7 +160,7 @@ class _UrlRun:
             if job.get("stop_requested"):
                 raise JobStopped()
             job["stage"] = dl_stage
-        with src_download.for_job(job):  # "Stop" kills this download at once (download._killable)
+        with src_download.for_job(job, JOBS_LOCK):  # "Stop" kills this download at once (download._killable)
             return item_audio(it)
 
     def recognize(self, i, it, where, dl_stage):

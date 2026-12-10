@@ -1,5 +1,5 @@
 """Transport file I/O (refactor step 4a): uploads.temp_upload and uploads.discard, the temp file of
-/v1/audio/transcriptions (400 on decode error, no leftovers), and the web page built by app.web_page.
+/v1/audio/transcriptions (400 on decode error, no leftovers), and the web page built by app.files.web_page.
 Offline: audio decoding and transcription are stubs; temp files go to tmp_path. The md-summary cleanup
 on a bad file is already covered in test_md_summary_edge.py (test_second_file_too_large_keeps_nothing,
 test_non_utf8_second_file_removes_first), so it is not repeated here."""
@@ -10,7 +10,8 @@ from types import SimpleNamespace
 
 import pytest
 
-from app import config, uploads, web_page
+from app import config
+from app.files import uploads, web_page
 from test_summary import asgi_call, multipart
 
 
@@ -159,8 +160,8 @@ def test_discard_twice_is_safe(tmp_path):
 @pytest.fixture
 def transcribe_stubs(ws, monkeypatch):
     """Decoding and Whisper are stubs; records what load_audio saw."""
-    audio_mod = importlib.import_module("app.audio")
-    transcribe_mod = importlib.import_module("app.transcribe")
+    audio_mod = importlib.import_module("app.transcription.audio")
+    transcribe_mod = importlib.import_module("app.transcription.transcribe")
     seen = SimpleNamespace(paths=[], existed=[], suffixes=[], transcribed=[])
 
     def fake_load(path):
@@ -194,7 +195,7 @@ def test_transcriptions_success_leaves_tmp_dir_empty(ws, tmp_dir, transcribe_stu
 
 
 def test_transcriptions_decode_error_is_400_and_tmp_empty(ws, tmp_dir, transcribe_stubs, monkeypatch):
-    audio_mod = importlib.import_module("app.audio")
+    audio_mod = importlib.import_module("app.transcription.audio")
 
     def bad_load(path):
         raise ValueError("bad header")
@@ -254,7 +255,7 @@ def test_transcriptions_bad_key_is_401_and_no_tmp_created(ws, tmp_dir, transcrib
     assert not tmp_dir.exists() and transcribe_stubs.paths == []
 
 
-# ------------------------------------------------------------ app.web_page and the api attribute
+# ------------------------------------------------------------ app.files.web_page and the api attribute
 
 def test_build_equals_api_web_page_constant(ws):
     api = importlib.import_module("app.api")

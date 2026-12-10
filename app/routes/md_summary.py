@@ -1,17 +1,17 @@
 """Endpoint POST /v1/summary/md: upload ready .md files and queue "summary only" jobs.
-Layer: transport (APIRouter); saved files are deleted through app.uploads.discard when a check fails.
+Layer: transport (APIRouter); saved files are deleted through app.files.uploads.discard when a check fails.
 
 Main: router (APIRouter); summarize_md_files — key check, *.md only, saving to INBOX_DIR/<date>/,
 checking every file (read_md), then the jobs; several files form a batch (Whisper is unloaded).
 Response: {"jobs": [...]} as in /v1/upload; 400 — not .md, empty, not UTF-8 or over the limit (files saved
 by this request are deleted, no jobs are queued).
-Depends on: app.auth, app.uploads, app.jobs.md_summary, app.jobs.store. Included in app.api.
+Depends on: app.auth, app.files.uploads, app.jobs.md_summary, app.jobs.store. Included in app.api.
 """
 from typing import List
 
 from fastapi import APIRouter, File, Form, Header, HTTPException, UploadFile
 
-from app import uploads
+from app.files import uploads
 from app.auth import check_auth
 from app.jobs import md_summary, store
 
