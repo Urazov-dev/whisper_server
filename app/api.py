@@ -1,12 +1,11 @@
 """HTTP API: the FastAPI application (app) and all endpoints, request models, the web page.
-Layer: transport (FastAPI endpoints). Known mix: /v1/audio/transcriptions writes and deletes its temp
-upload file itself (shutil.copyfileobj, os.remove); it should move into an adapter. Also reads web/* at import
-(WEB_PAGE = _build_web_page()).
+Layer: transport (FastAPI endpoints). Known mix: /v1/local/transcribe scans the folder itself (glob, exists,
+skip rules); the temp upload file lives in app.uploads.temp_upload, the page in app.web_page.
 
 Main: app, check_auth/resolve_model/parse_formats/check_allowed_path, /v1/local/transcribe, /v1/url/transcribe,
 /v1/upload, /v1/jobs* (thin wrappers over app.jobs.worker), /v1/cookies, /v1/audio/transcriptions, /, /health, /unload.
 New endpoint groups go to app.routes.* (APIRouter); only include_router here.
-Depends on: app.auth, app.uploads, app.routes, app.jobs.{store,runners,worker}, app.models, app.audio, app.transcribe, app.render, app.config.
+Depends on: app.auth, app.uploads, app.web_page, app.routes, app.jobs.{store,runners,worker}, app.models, app.audio, app.transcribe, app.render, app.config.
 Easy to break: tests patch check_allowed_path here, but load_audio/transcribe_audio in app.audio/app.transcribe
 (called as audio_mod.*/transcribe_mod.*); status codes, error texts and the order of checks (key -> path -> model).
 This module must not import whisper_server; the worker is not started here (whisper_server starts it).
@@ -15,8 +14,6 @@ import json
 import logging
 import os
 import re
-import shutil
-import tempfile
 from pathlib import Path
 from typing import List, Optional
 
@@ -25,7 +22,7 @@ from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, PlainTex
 from pydantic import BaseModel
 
 from app import audio as audio_mod, config, models, transcribe as transcribe_mod
-from app import uploads
+from app import uploads, web_page as web_page_mod
 from app.auth import check_auth
 from app.formats import OUTPUT_FORMATS
 from app.jobs import runners, store, worker
@@ -307,22 +304,9 @@ def url_transcribe(req: UrlRequest, authorization: str = Header(None)):
     return {"jobs": [store.public(j) for j in jobs]}
 
 
-# Web page sources live in web/ (index.html skeleton, style.css, app.js); they are inlined into ONE
-# self-contained document at import, so GET / stays a single response and no extra HTTP routes exist.
-_WEB_DIR = config.BASE_DIR / "web"
-
-
-def _read_web(name):
-    return (_WEB_DIR / name).read_text(encoding="utf-8")
-
-
-def _build_web_page():
-    page = _read_web("index.html")
-    page = page.replace("{{INLINE_STYLE_CSS}}", _read_web("style.css"))
-    return page.replace("{{INLINE_APP_JS}}", _read_web("app.js"))
-
-
-WEB_PAGE = _build_web_page()
+# Web page sources live in web/; app.web_page inlines them into ONE self-contained document at import,
+# so GET / stays a single response and no extra HTTP routes exist.
+WEB_PAGE = web_page_mod.build()
 
 
 @app.get("/", response_class=HTMLResponse)
@@ -346,21 +330,12 @@ def transcriptions(
 ):
     check_auth(authorization)
     name = resolve_model(model)
-    suffix = Path(file.filename or "audio").suffix or ".bin"
-    config.TMP_DIR.mkdir(parents=True, exist_ok=True)
-    tmp = tempfile.NamedTemporaryFile(delete=False, suffix=suffix, dir=config.TMP_DIR)
+    upload = uploads.temp_upload(file)  # TMP_DIR / temp file problems are a server error (500), as before
     try:
-        shutil.copyfileobj(file.file, tmp)
-        tmp.close()
-        audio = audio_mod.load_audio(tmp.name)
+        with upload as tmp_path:  # a copy or decode error is the client's file (400)
+            audio = audio_mod.load_audio(tmp_path)
     except Exception as e:
         raise HTTPException(400, f"Cannot decode audio: {e}")
-    finally:
-        tmp.close()
-        try:
-            os.remove(tmp.name)
-        except OSError:
-            pass
 
     segs, info = transcribe_mod.transcribe_audio(audio, name, language, task, prompt, vad_filter, temperature,
                                   label=f"upload {file.filename}", hotwords=hotwords, batched=batched)
