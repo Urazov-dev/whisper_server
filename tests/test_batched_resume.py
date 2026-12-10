@@ -25,7 +25,7 @@ from datetime import datetime, timedelta
 from app import config
 from app import audio as audio_mod
 from app.jobs import retries, runners, url_job
-from app.jobs import store
+from app.jobs import state_file, store
 
 # Originals are taken at module import (before the conftest autouse fixture that replaces the worker with a stub).
 _WS = importlib.import_module("whisper_server")
@@ -530,7 +530,7 @@ def test_failed_write_keeps_previous_state_file(state, _ws_module, monkeypatch):
     def boom(src, dst):
         raise PermissionError("файл занят")
 
-    monkeypatch.setattr(os, "replace", boom)
+    monkeypatch.setattr(state_file, "_replace", boom)
     store.save_jobs()  # must not raise outward
     assert state.path.read_text(encoding="utf-8") == before
 
@@ -555,7 +555,7 @@ def test_save_retries_replace_after_transient_permission_error(state, _ws_module
     store.save_jobs()
     ws.JOBS["q2"] = job_dict("q2")
     replace, calls = _flaky_replace(os.replace, 2, lambda: PermissionError(13, "Access is denied", None, 5))
-    monkeypatch.setattr(os, "replace", replace)
+    monkeypatch.setattr(state_file, "_replace", replace)
     with caplog.at_level("WARNING", logger="whisper"):
         store.save_jobs()
     assert calls["n"] == 3
@@ -571,7 +571,7 @@ def test_save_gives_up_after_all_replace_attempts_and_logs(state, _ws_module, mo
     before = state.path.read_text(encoding="utf-8")
     ws.JOBS["q2"] = job_dict("q2")
     replace, calls = _flaky_replace(os.replace, 10**6, lambda: PermissionError(13, "Access is denied", None, 5))
-    monkeypatch.setattr(os, "replace", replace)
+    monkeypatch.setattr(state_file, "_replace", replace)
     start = time.time()
     with caplog.at_level("ERROR", logger="whisper"):
         store.save_jobs()  # does not raise
@@ -586,7 +586,7 @@ def test_save_does_not_retry_non_transient_os_error(state, _ws_module, monkeypat
     ws = _ws_module
     ws.JOBS["q1"] = job_dict("q1")
     replace, calls = _flaky_replace(os.replace, 10**6, lambda: OSError(28, "No space left on device"))
-    monkeypatch.setattr(os, "replace", replace)
+    monkeypatch.setattr(state_file, "_replace", replace)
     with caplog.at_level("ERROR", logger="whisper"):
         store.save_jobs()
     assert calls["n"] == 1
@@ -632,7 +632,7 @@ def test_slow_writer_cannot_overwrite_newer_state(state, _ws_module, monkeypatch
                 release.wait(5)
             return real_dumps(*a, **k)
 
-    monkeypatch.setattr(store, "json", SlowJson())
+    monkeypatch.setattr(state_file, "json", SlowJson())
     t = threading.Thread(target=store.save_jobs)
     t.start()
     assert started.wait(5)
