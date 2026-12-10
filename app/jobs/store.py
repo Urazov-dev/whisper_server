@@ -1,13 +1,13 @@
 """Job storage: JOBS, locks, the queue, saving to STATE_FILE and restoring after a restart.
 Layer: shared state (owns JOBS, the queue and the locks). The state file goes through
-app.jobs.state_file, result files through app.result_files.
+app.jobs.state_file, result files through app.results.result_files.
 
 Main: JOBS/JOB_EVENTS/JOB_QUEUE/JOBS_LOCK/STATE_LOCK, save_jobs (snapshot + state_file.write_jobs under STATE_LOCK;
 an unread state file is first set aside as .locked-<time>, the save is skipped while that fails),
 add_job (new job: list, event, queue), summary_jobs_queued, restore_jobs, prune_jobs, public (API response
 without internal keys), job_summary (summary for a job),
 delete_job_files/_job_result_paths (which result files a job owns; restore_jobs needs them).
-Depends on: app.config, app.render, app.errors, app.summary.summarize, app.jobs.state_file, app.result_files. No other app.jobs modules here (cycle).
+Depends on: app.config, app.results.render, app.errors, app.summary.summarize, app.jobs.state_file, app.results.result_files. No other app.jobs modules here (cycle).
 Easy to break: JOBS/JOBS_LOCK/JOB_EVENTS — one object per process (never recreate); tests patch JOB_QUEUE,
 so read it only as store.JOB_QUEUE; save_jobs/job_summary — through this module.
 """
@@ -18,10 +18,11 @@ import re
 import threading
 from pathlib import Path
 
-from app import config, result_files
+from app import config
+from app.results import result_files
 from app.errors import JobStopped
 from app.jobs import state_file
-from app.render import now_iso
+from app.results.render import now_iso
 from app.summary.summarize import _md_lang, summarize_md, write_summary
 
 log = logging.getLogger("whisper")

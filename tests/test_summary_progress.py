@@ -10,14 +10,14 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
-from app import models as models_mod
+from app.transcription import models as models_mod
 
 import app.summary.llm as llm_mod
 import app.summary.summarize as summ
 from app import config
-from app import audio as audio_mod
+from app.transcription import audio as audio_mod
 from app.jobs import store
-from app import transcribe as transcribe_mod
+from app.transcription import transcribe as transcribe_mod
 from app.jobs import worker as worker_mod
 from test_summary import (  # summary fixtures and helpers (same module, same fakes)
     FakeManager, ORIG_RUN_LOCAL, ORIG_RUN_URL, asgi_call, fake_transcribe, llm_srv, local_env, make_job,  # noqa: F401

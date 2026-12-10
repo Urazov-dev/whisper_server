@@ -19,12 +19,12 @@ from types import SimpleNamespace
 
 import numpy as np
 import pytest
-from app import models as models_mod
+from app.transcription import models as models_mod
 import yt_dlp
 from app import config
 from app.jobs import retries, runners, url_job
 from app.jobs import store
-from app import transcribe as transcribe_mod
+from app.transcription import transcribe as transcribe_mod
 from app.jobs import worker as worker_mod
 from app.sources import cloud, download as src_download, youtube as src_youtube
 

@@ -1,12 +1,12 @@
 """HTTP API: the FastAPI application (app) and all endpoints, request models, the web page.
-Layer: transport (FastAPI endpoints). File access goes through adapters: app.local_files (local paths),
-app.uploads (uploads, the temp file), app.web_page (the page); queueing local files is app.jobs.local_submit.
+Layer: transport (FastAPI endpoints). File access goes through adapters: app.files.local_files (local paths),
+app.files.uploads (uploads, the temp file), app.files.web_page (the page); queueing local files is app.jobs.local_submit.
 
 Main: app, check_auth/resolve_model/parse_formats/check_allowed_path, /v1/local/transcribe, /v1/url/transcribe,
 /v1/upload, /v1/jobs* (thin wrappers over app.jobs.worker), /v1/cookies, /v1/audio/transcriptions, /, /health, /unload.
 New endpoint groups go to app.routes.* (APIRouter); only include_router here.
-Depends on: app.auth, app.uploads, app.web_page, app.routes, app.jobs.{store,local_submit,worker}, app.local_files, app.models, app.audio, app.transcribe, app.render, app.config.
-Easy to break: tests patch check_allowed_path here, but load_audio/transcribe_audio in app.audio/app.transcribe
+Depends on: app.auth, app.files.uploads, app.files.web_page, app.routes, app.jobs.{store,local_submit,worker}, app.files.local_files, app.transcription.models, app.transcription.audio, app.transcription.transcribe, app.results.render, app.config.
+Easy to break: tests patch check_allowed_path here, but load_audio/transcribe_audio in app.transcription.audio/app.transcription.transcribe
 (called as audio_mod.*/transcribe_mod.*); status codes, error texts and the order of checks (key -> path -> model).
 This module must not import whisper_server; the worker is not started here (whisper_server starts it).
 """
@@ -21,14 +21,15 @@ from fastapi import FastAPI, File, Form, Header, HTTPException, Request, UploadF
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, PlainTextResponse
 from pydantic import BaseModel
 
-from app import audio as audio_mod, config, models, transcribe as transcribe_mod
-from app import local_files, uploads, web_page as web_page_mod
+from app.transcription import audio as audio_mod, models, transcribe as transcribe_mod
+from app import config
+from app.files import local_files, uploads, web_page as web_page_mod
 from app.auth import check_auth
-from app.formats import OUTPUT_FORMATS
+from app.results.formats import OUTPUT_FORMATS
 from app.jobs import local_submit, store, worker
 from app.jobs.store import JOBS
 from app.routes import md_summary as md_routes
-from app.render import render
+from app.results.render import render
 from app.sources.youtube import NotSignedIn, has_cookies, write_cookies_file
 
 log = logging.getLogger("whisper")
@@ -280,7 +281,7 @@ def url_transcribe(req: UrlRequest, authorization: str = Header(None)):
     return {"jobs": [store.public(j) for j in jobs]}
 
 
-# Web page sources live in web/; app.web_page inlines them into ONE self-contained document at import,
+# Web page sources live in web/; app.files.web_page inlines them into ONE self-contained document at import,
 # so GET / stays a single response and no extra HTTP routes exist.
 WEB_PAGE = web_page_mod.build()
 

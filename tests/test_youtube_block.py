@@ -26,7 +26,7 @@ from app import config
 from app.jobs import runners, url_job
 from app.jobs import store
 import tempfile
-from app import transcribe as transcribe_mod
+from app.transcription import transcribe as transcribe_mod
 from app.sources import youtube as src_youtube
 
 REPO = Path(__file__).resolve().parent.parent

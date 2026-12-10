@@ -1,14 +1,15 @@
 """Downloading audio from a URL: ffmpeg reads the URL, and the process can be killed at once on "Stop".
-Layer: adapter (ffmpeg / yt-dlp processes). Known mix: _killable writes job["stage"] under JOBS_LOCK
-(the job comes from _DL.job, set through for_job by app.jobs.url_job for the time of one download).
+Layer: adapter (ffmpeg / yt-dlp processes). Known mix: _killable writes job["stage"] under the jobs lock
+(the job and the lock come from _DL, set through for_job by app.jobs.url_job for the time of one download).
 
 Main: for_job (marks the thread's current download job), decode_url (ffmpeg reads the URL directly, the process is held by _killable), _killable (while a
 download runs, "Stop"/✕ kill the process tree at once, and the job stage shows a growing time), _kill_tree,
 _DL (thread-local: the job this thread downloads audio for), HTTP_TIMEOUT, BROWSER_UA (shared by the source adapters).
-Depends on: app.audio (_ffmpeg_cmd, _pcm), app.errors (JobStopped), app.jobs.store (only JOBS_LOCK).
+Depends on: app.transcription.audio (_ffmpeg_cmd, _pcm), app.errors (JobStopped). The jobs lock is passed in
+through for_job, so this folder does not import app.jobs (no cycle between the jobs and sources folders).
 Easy to break: tests patch _DL, subprocess, time and _ffmpeg_cmd in THIS module; callers use download.decode_url
-(patched here); JOBS_LOCK is the one object from app.jobs.store (never recreate it); app.jobs.store must not
-import app.sources (cycle).
+(patched here); url_job passes app.jobs.store.JOBS_LOCK itself (never a new lock), so the stage writes stay
+under the one jobs lock; app.jobs.store must not import app.sources.
 """
 import contextlib
 import os
@@ -16,16 +17,16 @@ import subprocess
 import threading
 import time
 
-from app.audio import _ffmpeg_cmd, _pcm
+from app.transcription.audio import _ffmpeg_cmd, _pcm
 from app.errors import JobStopped
-from app.jobs.store import JOBS_LOCK
 
 HTTP_TIMEOUT = 60
 BROWSER_UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
               "(KHTML, like Gecko) Chrome/131.0 Safari/537.36")
 
 
-_DL = threading.local()  # .job — the job this thread is downloading audio for right now
+_DL = threading.local()  # .job, .lock — the job this thread is downloading audio for right now and the jobs lock
+_NO_LOCK = threading.Lock()  # used only when for_job was given no lock (tests); real jobs pass JOBS_LOCK
 
 
 def _kill_tree(p):
@@ -46,6 +47,7 @@ def _killable(*procs):
     if job is None:
         yield
         return
+    lock = getattr(_DL, "lock", None) or _NO_LOCK
     done, t0, base = threading.Event(), time.time(), job.get("stage") or ""
 
     def watch():
@@ -56,7 +58,7 @@ def _killable(*procs):
                 continue
             sec = int(time.time() - t0)
             if sec >= 10:
-                with JOBS_LOCK:  # do not overwrite "stopping…"
+                with lock:  # do not overwrite "stopping…"
                     if not job.get("stop_requested") and not done.is_set():
                         job["stage"] = f"{base} · {sec // 60}:{sec % 60:02d}"
 
@@ -67,7 +69,7 @@ def _killable(*procs):
     finally:
         done.set()
         t.join(15)
-        with JOBS_LOCK:
+        with lock:
             if not job.get("stop_requested"):
                 job["stage"] = base
     if job.get("stop_requested"):
@@ -75,15 +77,16 @@ def _killable(*procs):
 
 
 @contextlib.contextmanager
-def for_job(job):
-    """Mark this thread as downloading audio for job: _killable then kills the download on "Stop".
-    On exit the previous marker comes back (None outside a download), so nested use keeps the outer job."""
-    prev = getattr(_DL, "job", None)
-    _DL.job = job
+def for_job(job, lock=None):
+    """Mark this thread as downloading audio for job: _killable then kills the download on "Stop" and writes the
+    job stage under lock (the caller passes JOBS_LOCK). On exit the previous marker and lock come back (None outside
+    a download), so nested use keeps the outer job."""
+    prev, prev_lock = getattr(_DL, "job", None), getattr(_DL, "lock", None)
+    _DL.job, _DL.lock = job, lock
     try:
         yield
     finally:
-        _DL.job = prev
+        _DL.job, _DL.lock = prev, prev_lock
 
 
 def decode_url(url, headers=None):

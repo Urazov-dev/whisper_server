@@ -4,7 +4,7 @@ Layer: service (pure functions, no I/O; settings are read as config.X at call ti
 Main: _safe_name (a name without path parts or characters Windows forbids), _part (the same, at most 120
 characters), _split_rel ('Folder/Sub/Talk.mp4' -> ('Folder/Sub', 'Talk')), _is_media (by extension or MIME),
 _too_many (RuntimeError over URL_MAX_ITEMS).
-Used by: app.sources.cloud, app.sources.youtube, app.jobs.url_job, app.uploads, whisper_server (re-export).
+Used by: app.sources.cloud, app.sources.youtube, app.jobs.url_job, app.files.uploads, whisper_server (re-export).
 Depends on: app.config (AUDIO_EXTS, URL_MAX_ITEMS).
 Easy to break: uploaded and downloaded names come from outside: every file name goes through _safe_name / _part
 (no path traversal, no forbidden characters); known gaps: "/" in a title and CON/NUL names (xfail tests).

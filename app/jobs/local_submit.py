@@ -1,11 +1,11 @@
 """Queueing local files: a file or a folder on the server disk becomes one job per audio/video file.
 Layer: service (which files, where results go, what to skip, which hints); file system reads go through
-app.local_files, results-exist checks through runners.outputs_exist.
+app.files.local_files, results-exist checks through runners.outputs_exist.
 
 Main: submit_local(src, ...) -> (jobs, events, skipped); NoAudioFiles — a folder without audio/video files.
 Rules: a folder skips files that already have results unless skip_existing=False or overwrite; output_dir mirrors the
 folder structure below src; prompt / hotwords from the request win over hint files (source "request").
-Depends on: app.local_files, app.jobs.worker (enqueue_job), app.jobs.runners (outputs_exist), app.jobs.store
+Depends on: app.files.local_files, app.jobs.worker (enqueue_job), app.jobs.runners (outputs_exist), app.jobs.store
 (prune_jobs), app.config (AUDIO_EXTS, PROMPT_FILE, HOTWORDS_FILE as config.X).
 Easy to break: check_allowed_path stays in the transport and must run before this; the skip default differs for a
 file (False) and a folder (True).
@@ -13,7 +13,8 @@ file (False) and a folder (True).
 import logging
 from pathlib import Path
 
-from app import config, local_files
+from app import config
+from app.files import local_files
 from app.jobs import runners, store, worker
 
 log = logging.getLogger("whisper")

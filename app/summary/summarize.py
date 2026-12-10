@@ -1,10 +1,10 @@
 """Bullet summary of a transcript: prompts, splitting into parts, assembling and writing files.
-Layer: service (prompts, splitting, assembling); write_summary writes through app.result_files.
+Layer: service (prompts, splitting, assembling); write_summary writes through app.results.result_files.
 
 Main: summarize_md (text -> summary), add_index (title and section index), write_summary
 (summary_<name>.<format>), _md_lang. SUMMARY_* settings are read from the environment at import
 (app is imported after whisper.env is loaded). Depends on: app.summary.llm (model client),
-app.formats (extensions), app.result_files, the "whisper" logger. Jobs (JOBS) do not belong here: they are in app/jobs/store.py.
+app.results.formats (extensions), app.results.result_files, the "whisper" logger. Jobs (JOBS) do not belong here: they are in app/jobs/store.py.
 Easy to break: take the LLM and its settings only through the llm_mod module (patched in tests),
 the prompt text (the model copies instruction words into headings), the _halves logic and the "##" parsing.
 """
@@ -16,8 +16,8 @@ import unicodedata
 from pathlib import Path
 
 import app.summary.llm as llm_mod
-from app import result_files
-from app.formats import OUTPUT_FORMATS
+from app.results import result_files
+from app.results.formats import OUTPUT_FORMATS
 from app.summary.llm import LLMTruncated
 
 log = logging.getLogger("whisper")

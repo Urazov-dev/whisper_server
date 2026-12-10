@@ -19,11 +19,11 @@ from types import SimpleNamespace
 
 import numpy as np
 import pytest
-from app import models as models_mod, transcribe as transcribe_mod
+from app.transcription import models as models_mod, transcribe as transcribe_mod
 
 import importlib
 from app import config
-from app import audio as audio_mod
+from app.transcription import audio as audio_mod
 from app.jobs import retries, runners, url_job
 from app.jobs import store
 

@@ -7,7 +7,8 @@ from types import SimpleNamespace
 import pytest
 
 import app.summary.llm as llm_mod
-from app import config, uploads
+from app import config
+from app.files import uploads
 from app.jobs import md_summary, worker as worker_mod
 
 from test_summary import (  # fixtures and helpers of the same tests

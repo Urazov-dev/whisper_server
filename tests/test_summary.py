@@ -27,15 +27,15 @@ from types import SimpleNamespace
 
 import numpy as np
 import pytest
-from app import models as models_mod
+from app.transcription import models as models_mod
 import app.summary.llm as llm_mod
 import app.summary.summarize as summ
 from app import config
 from app import api
-from app import audio as audio_mod
+from app.transcription import audio as audio_mod
 from app.jobs import runners, url_job
 from app.jobs import store
-from app import transcribe as transcribe_mod
+from app.transcription import transcribe as transcribe_mod
 from app.jobs import worker as worker_mod
 
 _WS = importlib.import_module("whisper_server")

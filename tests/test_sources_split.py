@@ -208,11 +208,11 @@ def test_download_does_not_import_cloud_or_youtube_no_cycle():
     assert ("app.sources", "cloud") not in pairs and ("app.sources", "youtube") not in pairs
 
 
-def test_download_imports_jobs_store_only_for_the_lock():
-    _, pairs = _imports(SOURCES / "download.py")
-    assert ("app.jobs.store", "JOBS_LOCK") in pairs
-    mods, _ = _imports(SOURCES / "download.py")
-    assert "app.jobs" not in mods and "app.jobs.runners" not in mods
+def test_download_imports_nothing_from_jobs_the_lock_is_passed_in():
+    # the jobs lock comes through for_job(job, lock): no cycle between the jobs and sources folders
+    mods, pairs = _imports(SOURCES / "download.py")
+    assert not any(m == "app.jobs" or m.startswith("app.jobs.") for m in mods)
+    assert not any(m == "app.jobs" for m, _ in pairs)
 
 
 # ---------------------------------------------------------------- re-exports and identity
@@ -224,7 +224,7 @@ def test_whisper_server_reexports_are_the_same_objects(ws):
 
 
 def test_callers_use_the_same_link_items_functions():
-    from app import uploads
+    from app.files import uploads
     assert uploads._safe_name is link_items._safe_name
     assert cloud._part is link_items._part
     assert cloud._is_media is link_items._is_media

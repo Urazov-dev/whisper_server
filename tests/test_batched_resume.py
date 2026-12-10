@@ -17,13 +17,13 @@ from types import SimpleNamespace
 
 import numpy as np
 import pytest
-from app import models as models_mod, transcribe as transcribe_mod
+from app.transcription import models as models_mod, transcribe as transcribe_mod
 from fastapi import HTTPException
 
 import importlib
 from datetime import datetime, timedelta
 from app import config
-from app import audio as audio_mod
+from app.transcription import audio as audio_mod
 from app.jobs import retries, runners, url_job
 from app.jobs import state_file, store
 

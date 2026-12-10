@@ -1,11 +1,11 @@
 """Queue and worker: background threads, queueing jobs, stop, rerun, delete.
 Layer: service (queue rules, stop / rerun / delete); start() starts the threads and is called
-only by the entry point. Files are deleted through app.result_files.
+only by the entry point. Files are deleted through app.results.result_files.
 
 Main: job_worker (takes a job from store.JOB_QUEUE, calls runners.run_local_job, url_job.run_url_job or md_summary.run_md_job, handles JobStopped/
 YtBlocked/errors), retry_loop + release_blocked (jobs deferred by a YouTube block), enqueue_job/
 enqueue_url_job, stop/stop_all/rerun/delete (endpoint logic; api.py only checks the key), start().
-Depends on: app.jobs.store, app.jobs.runners, app.jobs.url_job, app.jobs.md_summary, app.models, app.summary.llm, app.config, app.errors.
+Depends on: app.jobs.store, app.jobs.runners, app.jobs.url_job, app.jobs.md_summary, app.transcription.models, app.summary.llm, app.config, app.errors.
 Easy to break: threads start ONCE through start() (whisper_server calls it at import); call run_*_job
 as runners.run_local_job / url_job.run_url_job, the queue as store.JOB_QUEUE (tests patch them); unload_llm_async and time —
 in this module; JOBS_LOCK is taken when a job is picked and in stop/delete: never call save_jobs under it.
@@ -20,11 +20,13 @@ from pathlib import Path
 from fastapi import HTTPException
 
 import app.summary.llm as llm_mod
-from app import config, models, result_files
+from app import config
+from app.transcription import models
+from app.results import result_files
 from app.errors import JobStopped, YtBlocked, err_text
 from app.jobs import md_summary, runners, store, url_job
 from app.jobs.store import JOB_EVENTS, JOBS, JOBS_LOCK
-from app.render import now_iso
+from app.results.render import now_iso
 from app.summary.summarize import _summary_lang
 
 log = logging.getLogger("whisper")

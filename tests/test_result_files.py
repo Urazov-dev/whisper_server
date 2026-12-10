@@ -1,4 +1,4 @@
-"""Edge cases of app/result_files.py (the result-file adapter) and of its callers: UTF-8 / Cyrillic round trip
+"""Edge cases of app/results/result_files.py (the result-file adapter) and of its callers: UTF-8 / Cyrillic round trip
 without a BOM, written_since / all_files / remove_file on missing, empty and directory inputs, unique_path
 suffix, write_zip entry names and extra entries, prune_empty_dirs boundaries (storage, day folder, folder
 outside the storage, nested empty folders, folder with a file, traversal), wiring checks (the job modules do
@@ -13,7 +13,7 @@ from pathlib import Path
 
 import pytest
 
-from app import result_files
+from app.results import result_files
 from app.jobs import md_summary
 
 REPO = Path(__file__).resolve().parent.parent
@@ -422,7 +422,7 @@ CALLERS = [
     "app/jobs/store.py",
     "app/summary/summarize.py",
 ]
-# Path / file methods that must go through app.result_files (exists / is_file / is_dir are allowed)
+# Path / file methods that must go through app.results.result_files (exists / is_file / is_dir are allowed)
 FORBIDDEN_ATTRS = {"write_text", "read_text", "read_bytes", "write_bytes", "unlink", "mkdir", "stat",
                    "lstat", "rmdir", "touch"}
 
@@ -463,7 +463,7 @@ def test_wiring_checker_allows_exists_and_is_file():
 @pytest.mark.parametrize("rel", CALLERS)
 def test_callers_do_no_direct_file_io(rel):
     tree = ast.parse((REPO / rel).read_text(encoding="utf-8"), filename=rel)
-    assert _io_problems(tree) == [], f"{rel} must use app.result_files for file I/O"
+    assert _io_problems(tree) == [], f"{rel} must use app.results.result_files for file I/O"
 
 
 def _top_level_names(rel):

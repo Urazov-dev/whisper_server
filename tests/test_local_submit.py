@@ -1,4 +1,4 @@
-"""Edge cases of the moved local-file logic: app.local_files (adapter) and app.jobs.local_submit (service),
+"""Edge cases of the moved local-file logic: app.files.local_files (adapter) and app.jobs.local_submit (service),
 plus the 404 texts of POST /v1/local/transcribe.
 
 Offline: worker.enqueue_job is replaced with a recorder (no queue, no model), store.prune_jobs is a spy.
@@ -11,7 +11,8 @@ from types import SimpleNamespace
 import pytest
 from fastapi import HTTPException
 
-from app import api as api_mod, config, local_files
+from app import api as api_mod, config
+from app.files import local_files
 from app.jobs import local_submit, store, worker
 
 FORMATS = ["md"]
