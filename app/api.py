@@ -85,16 +85,17 @@ def local_transcribe(req: LocalRequest, authorization: str = Header(None)):
     """File -> one job. Folder -> a job per audio/video file. Response: {jobs, skipped}."""
     check_auth(authorization)
     src = Path(req.path)
-    if local_files.path_kind(src) is None:
+    if local_files.path_kind(req.path) is None:  # the raw string: Path("") would be "."
         raise HTTPException(404, f"Path not found on server: {req.path}")
     check_allowed_path(src)
-    if req.output_dir:
-        check_allowed_path(Path(req.output_dir))
+    output_dir = req.output_dir if req.output_dir and req.output_dir.strip() else None  # blank = next to the audio
+    if output_dir:
+        check_allowed_path(Path(output_dir))
     model = resolve_model(req.model)
     formats = parse_formats(req.formats)
     try:
         jobs, events, skipped = local_submit.submit_local(
-            src, output_dir=req.output_dir, recursive=req.recursive, skip_existing=req.skip_existing,
+            src, output_dir=output_dir, recursive=req.recursive, skip_existing=req.skip_existing,
             overwrite=req.overwrite, formats=formats, model=model, language=req.language, task=req.task,
             prompt=req.prompt, hotwords=req.hotwords, vad_filter=req.vad_filter, batched=req.batched,
             summary=req.summary, summary_lang=req.summary_lang)
