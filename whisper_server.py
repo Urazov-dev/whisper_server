@@ -68,7 +68,8 @@ from app.api import (  # noqa: E402,F401
     delete_job, web_page, WEB_PAGE)
 from app.errors import JobStopped, YtBlocked, err_text  # noqa: E402,F401
 from app.jobs import worker  # noqa: E402
-from app.jobs.runners import _item_key, is_network_error, with_retries  # noqa: E402,F401
+from app.jobs.retries import is_network_error, with_retries  # noqa: E402,F401
+from app.jobs.url_job import _item_key  # noqa: E402,F401
 from app.jobs.store import (  # noqa: E402,F401
     JOB_EVENTS, JOBS, JOBS_LOCK, _job_result_paths, _stop_check, delete_job_files, prune_jobs, public,
     restore_jobs, summary_lang_for)
@@ -84,7 +85,7 @@ from app.transcribe import _decode_segments  # noqa: E402,F401
 
 # Read-only (tests, scripts). Names tests patch (transcribe_audio, load_audio, JOB_QUEUE,
 # save_jobs, run_*_job, item_audio, retry_pause, ...) are NOT exported here: patch them in the modules
-# where they are called (app.jobs.runners / store / worker, app.api, app.audio, app.transcribe).
+# where they are called (app.jobs.runners / url_job / retries / store / worker, app.api, app.audio, app.transcribe).
 
 log = logging.getLogger("whisper")
 

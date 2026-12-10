@@ -24,13 +24,13 @@ import importlib
 from datetime import datetime, timedelta
 from app import config
 from app import audio as audio_mod
-from app.jobs import runners
+from app.jobs import retries, runners, url_job
 from app.jobs import store
 
 # Originals are taken at module import (before the conftest autouse fixture that replaces the worker with a stub).
 _WS = importlib.import_module("whisper_server")
 ORIG_RUN_LOCAL = runners.run_local_job
-ORIG_RUN_URL = runners.run_url_job
+ORIG_RUN_URL = url_job.run_url_job
 
 NODE = shutil.which("node")
 
@@ -475,8 +475,8 @@ def test_run_local_job_passes_batched_from_job(_ws_module, monkeypatch, tmp_path
 def test_run_url_job_passes_batched_from_job(state, _ws_module, monkeypatch):
     ws = _ws_module
     seen = []
-    monkeypatch.setattr(runners, "list_url_items", lambda url: ("Видео", [{"rel": "a.mp3", "url": "u"}]))
-    monkeypatch.setattr(runners, "item_audio", lambda it: AUDIO)
+    monkeypatch.setattr(url_job, "list_url_items", lambda url: ("Видео", [{"rel": "a.mp3", "url": "u"}]))
+    monkeypatch.setattr(url_job, "item_audio", lambda it: AUDIO)
     monkeypatch.setattr(transcribe_mod, "transcribe_audio",
                         lambda audio, *a, **kw: (seen.append(kw["batched"]) or
                                                  ([SimpleNamespace(start=0, end=1, text="ok")],
@@ -1021,12 +1021,12 @@ def web(state, _ws_module, monkeypatch):
                 SimpleNamespace(start=2.0, end=4.0, text="hello world")]
         return segs, SimpleNamespace(duration=4.0, language="ru")
 
-    monkeypatch.setattr(runners, "list_url_items", list_url_items)
-    monkeypatch.setattr(runners, "item_audio", item_audio)
+    monkeypatch.setattr(url_job, "list_url_items", list_url_items)
+    monkeypatch.setattr(url_job, "item_audio", item_audio)
     monkeypatch.setattr(transcribe_mod, "transcribe_audio", transcribe)
     monkeypatch.setattr(config, "URL_RETRY_DELAY", 30.0)
-    monkeypatch.setattr(runners, "time", TimeProxy(sleeps))
-    monkeypatch.setattr(runners, "retry_pause", lambda job, d: sleeps.append(d))  # the whole pause, without steps
+    monkeypatch.setattr(retries, "time", TimeProxy(sleeps))
+    monkeypatch.setattr(retries, "retry_pause", lambda job, d: sleeps.append(d))  # the whole pause, without steps
     w.sleeps = sleeps
     return w
 

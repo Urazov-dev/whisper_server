@@ -23,7 +23,7 @@ import numpy as np
 import pytest
 import yt_dlp
 from app import config
-from app.jobs import runners
+from app.jobs import runners, url_job
 from app.jobs import store
 import tempfile
 from app import transcribe as transcribe_mod
@@ -32,7 +32,7 @@ from app.sources import youtube as src_youtube
 REPO = Path(__file__).resolve().parent.parent
 
 _WS = importlib.import_module("whisper_server")
-ORIG_RUN_URL = runners.run_url_job  # before the conftest fixtures: the real URL job handler
+ORIG_RUN_URL = url_job.run_url_job  # before the conftest fixtures: the real URL job handler
 YtBlocked = _WS.YtBlocked
 
 BOT_MSG = "ERROR: [youtube] abc123: Sign in to confirm you're not a bot. Use --cookies-from-browser"
@@ -704,7 +704,7 @@ def _block_run(exc_factory, calls=None):
 
 
 def test_worker_block_without_cookies_requeues_with_delay(ws, monkeypatch):
-    monkeypatch.setattr(runners, "run_url_job", _block_run(lambda: YtBlocked(True)))
+    monkeypatch.setattr(url_job, "run_url_job", _block_run(lambda: YtBlocked(True)))
     put_job(ws, youtube_job("b1"))
     before = time.time()
     run_worker(ws, "b1")
@@ -718,7 +718,7 @@ def test_worker_block_without_cookies_requeues_with_delay(ws, monkeypatch):
 
 
 def test_worker_second_block_uses_next_delay(ws, monkeypatch):
-    monkeypatch.setattr(runners, "run_url_job", _block_run(lambda: YtBlocked(False)))
+    monkeypatch.setattr(url_job, "run_url_job", _block_run(lambda: YtBlocked(False)))
     put_job(ws, youtube_job("b2", block_retries=1))
     before = time.time()
     run_worker(ws, "b2")
@@ -729,7 +729,7 @@ def test_worker_second_block_uses_next_delay(ws, monkeypatch):
 
 
 def test_worker_exhausted_delays_become_error_with_text(ws, monkeypatch):
-    monkeypatch.setattr(runners, "run_url_job", _block_run(lambda: YtBlocked(False)))
+    monkeypatch.setattr(url_job, "run_url_job", _block_run(lambda: YtBlocked(False)))
     put_job(ws, youtube_job("b3", block_retries=2))  # two pauses have already passed
     run_worker(ws, "b3")
     j = ws.JOBS["b3"]
@@ -741,7 +741,7 @@ def test_worker_exhausted_delays_become_error_with_text(ws, monkeypatch):
 
 def test_worker_empty_delays_error_immediately(ws, monkeypatch):
     monkeypatch.setattr(config, "YT_BLOCK_DELAYS", [])
-    monkeypatch.setattr(runners, "run_url_job", _block_run(lambda: YtBlocked(True)))
+    monkeypatch.setattr(url_job, "run_url_job", _block_run(lambda: YtBlocked(True)))
     put_job(ws, youtube_job("b4"))
     run_worker(ws, "b4")
     assert ws.JOBS["b4"]["status"] == "error"
@@ -753,7 +753,7 @@ def test_worker_block_with_stop_requested_becomes_stopped(ws, monkeypatch):
         job["stop_requested"] = True  # "Stop" was pressed during the block
         raise YtBlocked(True)
 
-    monkeypatch.setattr(runners, "run_url_job", run)
+    monkeypatch.setattr(url_job, "run_url_job", run)
     put_job(ws, youtube_job("b5"))
     run_worker(ws, "b5")
     j = ws.JOBS["b5"]
@@ -765,7 +765,7 @@ def test_worker_block_with_stop_on_exhausted_is_stopped_not_error(ws, monkeypatc
         job["stop_requested"] = True
         raise YtBlocked(False)
 
-    monkeypatch.setattr(runners, "run_url_job", run)
+    monkeypatch.setattr(url_job, "run_url_job", run)
     put_job(ws, youtube_job("b6", block_retries=2))
     run_worker(ws, "b6")
     assert ws.JOBS["b6"]["status"] == "stopped"
@@ -775,7 +775,7 @@ def test_worker_generic_error_text_is_ansi_stripped(ws, monkeypatch):
     def run(job):
         raise RuntimeError("\x1b[0;31mERROR\x1b[0m: Video unavailable")
 
-    monkeypatch.setattr(runners, "run_url_job", run)
+    monkeypatch.setattr(url_job, "run_url_job", run)
     put_job(ws, youtube_job("e1"))
     run_worker(ws, "e1")
     j = ws.JOBS["e1"]
@@ -784,7 +784,7 @@ def test_worker_generic_error_text_is_ansi_stripped(ws, monkeypatch):
 
 def test_worker_skips_queued_job_with_future_retry(ws, monkeypatch):
     calls = []
-    monkeypatch.setattr(runners, "run_url_job", lambda job: calls.append(job["id"]))
+    monkeypatch.setattr(url_job, "run_url_job", lambda job: calls.append(job["id"]))
     put_job(ws, youtube_job("w1", retry_at=time.time() + 600, block_retries=1, stage="x"))
     run_worker(ws, "w1")
     assert calls == []
@@ -799,7 +799,7 @@ def test_worker_runs_job_whose_retry_is_due_and_clears_retry_at(ws, monkeypatch)
         calls.append(job.get("retry_at"))
         job.update(status="done", progress=100)
 
-    monkeypatch.setattr(runners, "run_url_job", run)
+    monkeypatch.setattr(url_job, "run_url_job", run)
     put_job(ws, youtube_job("w2", retry_at=time.time() - 5, block_retries=1))
     run_worker(ws, "w2")
     assert calls == [None]
@@ -808,7 +808,7 @@ def test_worker_runs_job_whose_retry_is_due_and_clears_retry_at(ws, monkeypatch)
 
 def test_worker_ignores_deleted_waiting_job(ws, monkeypatch):
     calls = []
-    monkeypatch.setattr(runners, "run_url_job", lambda job: calls.append(job["id"]))
+    monkeypatch.setattr(url_job, "run_url_job", lambda job: calls.append(job["id"]))
     run_worker(ws, "ghost")  # an id without a record: skipped without an exception
     assert calls == []
 
@@ -901,7 +901,7 @@ def test_rerun_unknown_job_is_404(ws):
 
 def test_stop_waiting_job_is_stopped_and_not_run(ws, monkeypatch):
     calls = []
-    monkeypatch.setattr(runners, "run_url_job", lambda job: calls.append(job["id"]))
+    monkeypatch.setattr(url_job, "run_url_job", lambda job: calls.append(job["id"]))
     put_job(ws, youtube_job("st1", retry_at=time.time() + 600, block_retries=1, stage="x"))
     r = call(ws, "POST", "/v1/jobs/st1/stop")
     assert r["status"] == 200
@@ -951,7 +951,7 @@ def test_delete_pending_on_running_block_removes_job_and_files(ws, monkeypatch, 
         gate.wait(5)
         raise YtBlocked(True)
 
-    monkeypatch.setattr(runners, "run_url_job", run)
+    monkeypatch.setattr(url_job, "run_url_job", run)
     put_job(ws, youtube_job("d3"))
     t = threading.Thread(target=run_worker, args=(ws, "d3"), daemon=True)
     t.start()
@@ -972,7 +972,7 @@ def test_stop_during_block_wait_race_is_stopped(ws, monkeypatch):
         gate.wait(5)
         raise YtBlocked(True)
 
-    monkeypatch.setattr(runners, "run_url_job", run)
+    monkeypatch.setattr(url_job, "run_url_job", run)
     put_job(ws, youtube_job("race1"))
     t = threading.Thread(target=run_worker, args=(ws, "race1"), daemon=True)
     t.start()
@@ -992,7 +992,7 @@ def test_rerun_while_worker_still_running_does_not_double_queue(ws, monkeypatch)
         calls.append(job["id"])
         raise YtBlocked(True)
 
-    monkeypatch.setattr(runners, "run_url_job", run)
+    monkeypatch.setattr(url_job, "run_url_job", run)
     put_job(ws, youtube_job("dup1"))
     run_worker(ws, "dup1")
     assert ws.JOBS["dup1"]["status"] == "queued"
@@ -1021,7 +1021,7 @@ def test_restart_keeps_waiting_job_retry_time_and_stage(ws, tmp_path):
 
 def test_restart_worker_does_not_run_waiting_job_before_due(ws, monkeypatch):
     calls = []
-    monkeypatch.setattr(runners, "run_url_job", lambda job: calls.append(job["id"]))
+    monkeypatch.setattr(url_job, "run_url_job", lambda job: calls.append(job["id"]))
     _write_state(Path(config.STATE_FILE), [youtube_job("rs2", retry_at=time.time() + 1200, block_retries=1)])
     ws.restore_jobs()
     run_worker(ws, "rs2")
@@ -1036,7 +1036,7 @@ def test_restart_interrupted_running_job_is_not_counted_as_block(ws):
 
 
 def test_restart_after_block_persists_retry_fields(ws, monkeypatch):
-    monkeypatch.setattr(runners, "run_url_job", _block_run(lambda: YtBlocked(True)))
+    monkeypatch.setattr(url_job, "run_url_job", _block_run(lambda: YtBlocked(True)))
     put_job(ws, youtube_job("ps1"))
     run_worker(ws, "ps1")
     data = json.loads(Path(config.STATE_FILE).read_text(encoding="utf-8"))
@@ -1048,10 +1048,10 @@ def test_restart_after_block_persists_retry_fields(ws, monkeypatch):
 # ---------------------------------------------------------------- playlist: abort and resume
 
 def test_playlist_aborts_on_block_and_resumes_in_same_folder(ws, monkeypatch):
-    monkeypatch.setattr(runners, "run_url_job", ORIG_RUN_URL)
+    monkeypatch.setattr(url_job, "run_url_job", ORIG_RUN_URL)
     items = [{"rel": f"v{i}.mp4", "kind": "ytdlp", "url": f"https://www.youtube.com/watch?v=v{i}",
               "title": f"v{i}"} for i in (1, 2, 3)]
-    monkeypatch.setattr(runners, "list_url_items", lambda url: ("Курс", items))
+    monkeypatch.setattr(url_job, "list_url_items", lambda url: ("Курс", items))
     audio_calls, blocked = [], {"v2.mp4"}
 
     def fake_audio(item):
@@ -1061,10 +1061,10 @@ def test_playlist_aborts_on_block_and_resumes_in_same_folder(ws, monkeypatch):
             raise YtBlocked(True)
         return np.zeros(16000, np.float32)
 
-    monkeypatch.setattr(runners, "item_audio", fake_audio)
+    monkeypatch.setattr(url_job, "item_audio", fake_audio)
     monkeypatch.setattr(transcribe_mod, "transcribe_audio",
                         lambda *a, **k: ([], SimpleNamespace(duration=1.0, language="ru")))
-    monkeypatch.setattr(runners, "render", lambda fmt, segs, info, meta: "text")
+    monkeypatch.setattr(url_job, "render", lambda fmt, segs, info, meta: "text")
 
     job = youtube_job("pl1", path="https://www.youtube.com/playlist?list=PL1", title="Курс")
     put_job(ws, job)
@@ -1087,9 +1087,9 @@ def test_playlist_aborts_on_block_and_resumes_in_same_folder(ws, monkeypatch):
 
 
 def test_single_video_block_retry_keeps_output_folder(ws, monkeypatch):
-    monkeypatch.setattr(runners, "run_url_job", ORIG_RUN_URL)
+    monkeypatch.setattr(url_job, "run_url_job", ORIG_RUN_URL)
     items = [{"rel": "lecture.mp4", "kind": "ytdlp", "url": "https://youtu.be/abc", "title": "Лекция"}]
-    monkeypatch.setattr(runners, "list_url_items", lambda url: ("Лекция", items))
+    monkeypatch.setattr(url_job, "list_url_items", lambda url: ("Лекция", items))
     attempts = []
 
     def fake_audio(item):
@@ -1098,10 +1098,10 @@ def test_single_video_block_retry_keeps_output_folder(ws, monkeypatch):
             raise YtBlocked(False)
         return np.zeros(16000, np.float32)
 
-    monkeypatch.setattr(runners, "item_audio", fake_audio)
+    monkeypatch.setattr(url_job, "item_audio", fake_audio)
     monkeypatch.setattr(transcribe_mod, "transcribe_audio",
                         lambda *a, **k: ([], SimpleNamespace(duration=1.0, language="ru")))
-    monkeypatch.setattr(runners, "render", lambda fmt, segs, info, meta: "text")
+    monkeypatch.setattr(url_job, "render", lambda fmt, segs, info, meta: "text")
     put_job(ws, youtube_job("sv1", path="https://youtu.be/abc"))
     run_worker(ws, "sv1")
     assert ws.JOBS["sv1"]["status"] == "queued"
@@ -1307,7 +1307,7 @@ def _translate(ws, lang, texts):
 
 
 def test_page_translates_waiting_stage_from_worker(ws, monkeypatch):
-    monkeypatch.setattr(runners, "run_url_job", _block_run(lambda: YtBlocked(True)))
+    monkeypatch.setattr(url_job, "run_url_job", _block_run(lambda: YtBlocked(True)))
     put_job(ws, youtube_job("pg1"))
     run_worker(ws, "pg1")
     stage = ws.JOBS["pg1"]["stage"]

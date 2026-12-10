@@ -5,7 +5,7 @@ from urllib.parse import quote
 import pytest
 from app import config
 import requests
-from app.jobs import runners
+from app.jobs import runners, url_job
 from app.sources import cloud
 
 KEY = "https://disk.yandex.ru/d/KEY"
@@ -312,7 +312,7 @@ def test_list_url_items_routes_yandex_subfolder_link(ws, monkeypatch):
     calls = install_disk(monkeypatch, ws, KEY360, {
         sub: {"type": "dir", "name": "Записи с занятий", "children": [
             F("x.mp3", sub + "/x.mp3", media="audio")]}})
-    title, items = runners.list_url_items(KEY360 + quote(sub))
+    title, items = url_job.list_url_items(KEY360 + quote(sub))
     assert title == "Записи с занятий"
     assert items[0]["kind"] == "yadisk"
     assert calls[0]["params"]["public_key"] == KEY360

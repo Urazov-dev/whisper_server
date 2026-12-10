@@ -1,8 +1,8 @@
 """Downloading audio from a URL: ffmpeg reads the URL, and the process can be killed at once on "Stop".
 Layer: adapter (ffmpeg / yt-dlp processes). Known mix: _killable writes job["stage"] under JOBS_LOCK
-(the job comes from _DL.job, set by app.jobs.runners for the time of one download).
+(the job comes from _DL.job, set through for_job by app.jobs.url_job for the time of one download).
 
-Main: decode_url (ffmpeg reads the URL directly, the process is held by _killable), _killable (while a
+Main: for_job (marks the thread's current download job), decode_url (ffmpeg reads the URL directly, the process is held by _killable), _killable (while a
 download runs, "Stop"/✕ kill the process tree at once, and the job stage shows a growing time), _kill_tree,
 _DL (thread-local: the job this thread downloads audio for), HTTP_TIMEOUT, BROWSER_UA (shared by the source adapters).
 Depends on: app.audio (_ffmpeg_cmd, _pcm), app.errors (JobStopped), app.jobs.store (only JOBS_LOCK).
@@ -72,6 +72,18 @@ def _killable(*procs):
                 job["stage"] = base
     if job.get("stop_requested"):
         raise JobStopped()
+
+
+@contextlib.contextmanager
+def for_job(job):
+    """Mark this thread as downloading audio for job: _killable then kills the download on "Stop".
+    On exit the previous marker comes back (None outside a download), so nested use keeps the outer job."""
+    prev = getattr(_DL, "job", None)
+    _DL.job = job
+    try:
+        yield
+    finally:
+        _DL.job = prev
 
 
 def decode_url(url, headers=None):
