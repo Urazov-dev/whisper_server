@@ -10,7 +10,7 @@ import pytest
 import requests
 import yt_dlp
 
-from app.jobs import runners
+from app.jobs import runners, url_job
 from app.sources import cloud, download, link_items, youtube
 
 REPO = Path(__file__).resolve().parent.parent
@@ -162,8 +162,8 @@ def test_runners_download_sets_DL_job_on_the_object_killable_sees(monkeypatch):
     def item_audio(item):
         seen["dl"] = _killable_globals()["_DL"].job
         return "PCM"
-    monkeypatch.setattr(runners, "item_audio", item_audio)
-    run = object.__new__(runners._UrlRun)  # only .job is needed by download()
+    monkeypatch.setattr(url_job, "item_audio", item_audio)
+    run = object.__new__(url_job._UrlRun)  # only .job is needed by download()
     run.job = job
     assert run.download(it, "скачиваю звук: a.mp3") == "PCM"
     assert seen["dl"] is job
@@ -175,8 +175,8 @@ def test_runners_download_clears_DL_job_even_when_item_audio_raises(monkeypatch)
 
     def boom(item):
         raise RuntimeError("видео удалено")
-    monkeypatch.setattr(runners, "item_audio", boom)
-    run = object.__new__(runners._UrlRun)
+    monkeypatch.setattr(url_job, "item_audio", boom)
+    run = object.__new__(url_job._UrlRun)
     run.job = job
     with pytest.raises(RuntimeError, match="видео удалено"):
         run.download({"rel": "a.mp3", "kind": "ytdlp", "url": "u"}, "st")
@@ -231,8 +231,8 @@ def test_callers_use_the_same_link_items_functions():
     assert cloud._too_many is link_items._too_many
     assert youtube._part is link_items._part
     assert youtube._too_many is link_items._too_many
-    assert runners._part is link_items._part
-    assert runners._split_rel is link_items._split_rel
+    assert url_job._part is link_items._part
+    assert url_job._split_rel is link_items._split_rel
 
 
 def test_cloud_and_youtube_share_download_constants():

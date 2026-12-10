@@ -24,12 +24,12 @@ from app import models as models_mod, transcribe as transcribe_mod
 import importlib
 from app import config
 from app import audio as audio_mod
-from app.jobs import runners
+from app.jobs import retries, runners, url_job
 from app.jobs import store
 
 _WS = importlib.import_module("whisper_server")
 ORIG_RUN_LOCAL = runners.run_local_job
-ORIG_RUN_URL = runners.run_url_job
+ORIG_RUN_URL = url_job.run_url_job
 
 AUDIO = np.zeros(16000, dtype=np.float32)
 
@@ -44,7 +44,7 @@ def _real_runners(_ws_module, monkeypatch):
     """conftest replaces run_*_job with a stub; here the real ones are restored (tests patch
     transcription/loading themselves where needed)."""
     monkeypatch.setattr(runners, "run_local_job", ORIG_RUN_LOCAL)
-    monkeypatch.setattr(runners, "run_url_job", ORIG_RUN_URL)
+    monkeypatch.setattr(url_job, "run_url_job", ORIG_RUN_URL)
 
 
 # ---------------------------------------------------------------- helpers
@@ -499,25 +499,25 @@ def test_oom_then_stop_during_sequential_retry_is_stop(_ws_module, monkeypatch):
 def test_retry_pause_steps_and_total(_ws_module, monkeypatch):
     ws = _ws_module
     t = TimeStub()
-    monkeypatch.setattr(runners, "time", t)
-    runners.retry_pause({"id": "p"}, 2.5)
+    monkeypatch.setattr(retries, "time", t)
+    retries.retry_pause({"id": "p"}, 2.5)
     assert t.sleeps == [1.0, 1.0, 0.5]
 
 
 def test_retry_pause_zero_delay_does_not_sleep(_ws_module, monkeypatch):
     ws = _ws_module
     t = TimeStub()
-    monkeypatch.setattr(runners, "time", t)
-    runners.retry_pause({"id": "p"}, 0)
+    monkeypatch.setattr(retries, "time", t)
+    retries.retry_pause({"id": "p"}, 0)
     assert t.sleeps == []
 
 
 def test_retry_pause_with_stop_already_set_raises_without_sleep(_ws_module, monkeypatch):
     ws = _ws_module
     t = TimeStub()
-    monkeypatch.setattr(runners, "time", t)
+    monkeypatch.setattr(retries, "time", t)
     with pytest.raises(ws.JobStopped):
-        runners.retry_pause({"id": "p", "stop_requested": True}, 30)
+        retries.retry_pause({"id": "p", "stop_requested": True}, 30)
     assert t.sleeps == []
 
 
@@ -530,9 +530,9 @@ def test_retry_pause_stop_during_wait_ends_within_one_step(_ws_module, monkeypat
             job["stop_requested"] = True
 
     t = TimeStub(on_sleep)
-    monkeypatch.setattr(runners, "time", t)
+    monkeypatch.setattr(retries, "time", t)
     with pytest.raises(ws.JobStopped):
-        runners.retry_pause(job, 30)
+        retries.retry_pause(job, 30)
     assert t.sleeps == [1.0, 1.0]  # not 30 s
 
 
@@ -540,9 +540,9 @@ def test_retry_pause_stop_on_last_step_still_raises(_ws_module, monkeypatch):
     ws = _ws_module
     job = {"id": "p3", "stop_requested": False}
     t = TimeStub(lambda n: job.__setitem__("stop_requested", True))
-    monkeypatch.setattr(runners, "time", t)
+    monkeypatch.setattr(retries, "time", t)
     with pytest.raises(ws.JobStopped):
-        runners.retry_pause(job, 1.0)
+        retries.retry_pause(job, 1.0)
 
 
 # ---------------------------------------------------------------- link: retries and stop
@@ -597,8 +597,8 @@ def url_fake(state, _ws_module, monkeypatch):
                 SimpleNamespace(start=2.0, end=4.0, text="hello world")]
         return segs, SimpleNamespace(duration=4.0, language="ru")
 
-    monkeypatch.setattr(runners, "list_url_items", list_url_items)
-    monkeypatch.setattr(runners, "item_audio", item_audio)
+    monkeypatch.setattr(url_job, "list_url_items", list_url_items)
+    monkeypatch.setattr(url_job, "item_audio", item_audio)
     monkeypatch.setattr(transcribe_mod, "transcribe_audio", transcribe)
     monkeypatch.setattr(config, "INBOX_DIR", str(state.inbox))
     monkeypatch.setattr(config, "URL_RETRY_DELAY", 30.0)
@@ -616,9 +616,9 @@ def test_url_retry_stop_during_download_retry_ends_job_as_stopped(url_fake, _ws_
             job["stop_requested"] = True
 
     t = TimeStub(on_sleep)
-    monkeypatch.setattr(runners, "time", t)
+    monkeypatch.setattr(retries, "time", t)
     with pytest.raises(ws.JobStopped):
-        runners.run_url_job(job)
+        url_job.run_url_job(job)
     assert url_fake.downloads == [UrlFake.ITEMS[0]["rel"]]  # no retry happened
     assert t.sleeps == [1.0, 1.0]
     assert job.get("errors") == []
@@ -632,9 +632,9 @@ def test_url_listing_retry_stop_raises_job_stopped(url_fake, _ws_module, monkeyp
     def on_sleep(n):
         job["stop_requested"] = True
 
-    monkeypatch.setattr(runners, "time", TimeStub(on_sleep))
+    monkeypatch.setattr(retries, "time", TimeStub(on_sleep))
     with pytest.raises(ws.JobStopped):
-        runners.run_url_job(job)
+        url_job.run_url_job(job)
     assert url_fake.downloads == [] and url_fake.transcribed == []
 
 
@@ -650,9 +650,9 @@ def test_url_item_error_while_stopping_is_stop_not_item_error(url_fake, _ws_modu
             raise RuntimeError("ffmpeg: broken pipe on stop")
         return AUDIO
 
-    monkeypatch.setattr(runners, "item_audio", boom)
+    monkeypatch.setattr(url_job, "item_audio", boom)
     with pytest.raises(ws.JobStopped):
-        runners.run_url_job(job)
+        url_job.run_url_job(job)
     assert job.get("errors") == []
     assert url_fake.transcribed == [UrlFake.ITEMS[0]["rel"]]
 
@@ -661,7 +661,7 @@ def test_url_item_error_without_stop_is_recorded_and_job_goes_on(url_fake, _ws_m
     ws = _ws_module
     job = url_dict_live(ws, "ur4")
     url_fake.fail_download[UrlFake.ITEMS[1]["rel"]] = [ValueError("битый файл")]
-    runners.run_url_job(job)
+    url_job.run_url_job(job)
     assert job["status"] == "done"
     assert any("битый файл" in e for e in job["errors"])
     assert len(url_fake.transcribed) == 3
@@ -822,8 +822,8 @@ def test_url_job_stopped_then_rerun_continues_from_next_file(worker, _ws_module,
                 SimpleNamespace(start=2.0, end=4.0, text="hello world")]
         return segs, SimpleNamespace(duration=4.0, language="ru")
 
-    monkeypatch.setattr(runners, "list_url_items", list_items)
-    monkeypatch.setattr(runners, "item_audio", item_audio)
+    monkeypatch.setattr(url_job, "list_url_items", list_items)
+    monkeypatch.setattr(url_job, "item_audio", item_audio)
     monkeypatch.setattr(transcribe_mod, "transcribe_audio", transcribe)
     ws.JOBS["zip1"] = url_job_dict("zip1", status="queued")
     worker.queue.put("zip1")
@@ -857,8 +857,8 @@ def test_url_rerun_stopped_before_first_file_reuses_folder(worker, _ws_module, m
             stop(ws, "early")  # stop while getting the list — before the first file
         return "Курс", [dict(i) for i in UrlFake.ITEMS]
 
-    monkeypatch.setattr(runners, "list_url_items", list_items)
-    monkeypatch.setattr(runners, "item_audio", lambda item: AUDIO)
+    monkeypatch.setattr(url_job, "list_url_items", list_items)
+    monkeypatch.setattr(url_job, "item_audio", lambda item: AUDIO)
     monkeypatch.setattr(transcribe_mod, "transcribe_audio", lambda *a, **kw: (
         [SimpleNamespace(start=0.0, end=2.0, text="x")], SimpleNamespace(duration=2.0, language="ru")))
     ws.JOBS["early"] = url_job_dict("early", status="queued")
@@ -933,7 +933,7 @@ def test_url_stopped_resume_state_survives_restart_and_rerun_continues(url_fake,
     url_fake.on_transcribe = lambda rel: job.__setitem__("stop_requested", True) \
         if rel == UrlFake.ITEMS[0]["rel"] else None
     with pytest.raises(ws.JobStopped):
-        runners.run_url_job(job)
+        url_job.run_url_job(job)
     # as in the worker: status "stopped", the resume state stays, then a save
     job.update(status="stopped", stage="")
     job.pop("stop_requested", None)
@@ -945,7 +945,7 @@ def test_url_stopped_resume_state_survives_restart_and_rerun_continues(url_fake,
     assert rerun(ws, "rst")["status"] == 200
     assert drain(state.queue) == ["rst"]
     url_fake.on_transcribe = None
-    runners.run_url_job(job)
+    url_job.run_url_job(job)
     assert url_fake.transcribed == [i["rel"] for i in UrlFake.ITEMS]  # the first is not transcribed again
     assert job["items_done"] == 4
 

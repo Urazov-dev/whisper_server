@@ -17,7 +17,7 @@ from app import api, config
 from app import models as models_mod
 from app import transcribe as transcribe_mod
 from app.errors import JobStopped
-from app.jobs import runners, store
+from app.jobs import runners, store, url_job
 from app.jobs import worker as worker_mod
 
 from test_summary import (  # fixtures and helpers of the same tests
@@ -291,8 +291,8 @@ def test_url_todo_on_resume_keeps_only_done_items_without_duplicates(ws, url_env
     """State after a restart: sum_todo gets only transcribed items, without duplicates
     from the old sum_pending field."""
     items = url_items("a.mp4", "b.mp4")
-    ka = runners._item_key(items[0])
-    kb = runners._item_key(items[1])
+    ka = url_job._item_key(items[0])
+    kb = url_job._item_key(items[1])
     out = tmp_path / "root"
     out.mkdir()
     md = out / "a.md"
@@ -302,7 +302,7 @@ def test_url_todo_on_resume_keeps_only_done_items_without_duplicates(ws, url_env
     job["resume"] = {"done": [ka], "written": [str(md)], "used": [], "files": {ka: [str(md)]},
                      "stems": {ka: ["", "a"]}, "dur": 1.0, "shares": {}, "sum_todo": [ka, kb],
                      "sum_pending": ka}
-    run = runners._UrlRun(job, items, "T")
+    run = url_job._UrlRun(job, items, "T")
     assert run.todo == [ka]
 
 

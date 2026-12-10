@@ -2,12 +2,12 @@
 Layer: service (queue rules, stop / rerun / delete); start() starts the threads and is called
 only by the entry point. Known mix: deletes job files and reads hint files itself.
 
-Main: job_worker (takes a job from store.JOB_QUEUE, calls runners.run_*_job or md_summary.run_md_job, handles JobStopped/
+Main: job_worker (takes a job from store.JOB_QUEUE, calls runners.run_local_job, url_job.run_url_job or md_summary.run_md_job, handles JobStopped/
 YtBlocked/errors), retry_loop + release_blocked (jobs deferred by a YouTube block), enqueue_job/
 enqueue_url_job, stop/stop_all/rerun/delete (endpoint logic; api.py only checks the key), start().
-Depends on: app.jobs.store, app.jobs.runners, app.jobs.md_summary, app.models, app.summary.llm, app.config, app.errors.
+Depends on: app.jobs.store, app.jobs.runners, app.jobs.url_job, app.jobs.md_summary, app.models, app.summary.llm, app.config, app.errors.
 Easy to break: threads start ONCE through start() (whisper_server calls it at import); call run_*_job
-as runners.run_*_job, the queue as store.JOB_QUEUE (tests patch them); unload_llm_async and time —
+as runners.run_local_job / url_job.run_url_job, the queue as store.JOB_QUEUE (tests patch them); unload_llm_async and time —
 in this module; JOBS_LOCK is taken when a job is picked and in stop/delete: never call save_jobs under it.
 """
 import logging
@@ -22,7 +22,7 @@ from fastapi import HTTPException
 import app.summary.llm as llm_mod
 from app import config, models
 from app.errors import JobStopped, YtBlocked, err_text
-from app.jobs import md_summary, runners, store
+from app.jobs import md_summary, runners, store, url_job
 from app.jobs.store import JOB_EVENTS, JOBS, JOBS_LOCK
 from app.render import now_iso
 from app.summary.summarize import _summary_lang
@@ -76,7 +76,7 @@ def job_worker(q=None):
         store.save_jobs()
         stopped = deferred = False
         try:
-            run = {"url": runners.run_url_job, "md": md_summary.run_md_job}.get(job.get("kind"), runners.run_local_job)
+            run = {"url": url_job.run_url_job, "md": md_summary.run_md_job}.get(job.get("kind"), runners.run_local_job)
             run(job)
             # batch: transcript ready, summary after the other files are transcribed (end of the queue)
             deferred = job["status"] == "queued" and bool(job.get("summary_deferred"))

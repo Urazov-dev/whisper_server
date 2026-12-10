@@ -33,7 +33,7 @@ os.environ["LLM_URL"] = "http://127.0.0.1:0"
 
 # only after the environment and sys.path: app.config reads settings at import
 from app import config  # noqa: E402
-from app.jobs import runners
+from app.jobs import runners, url_job
 
 
 @pytest.fixture(scope="session")
@@ -59,7 +59,7 @@ def clean_jobs(ws, monkeypatch):
     So at the end of a test we wait for such threads created during it."""
     before = set(threading.enumerate())
     monkeypatch.setattr(runners, "run_local_job", _noop_job)
-    monkeypatch.setattr(runners, "run_url_job", _noop_job)
+    monkeypatch.setattr(url_job, "run_url_job", _noop_job)
     monkeypatch.setattr(importlib.import_module("app.jobs.md_summary"), "run_md_job", _noop_job)
     monkeypatch.setattr(config, "API_KEY", "")
     # llm_mod — the module that really holds the llm instance (whisper_server does not have it); imported after the env above

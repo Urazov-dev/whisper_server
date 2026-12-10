@@ -32,14 +32,14 @@ import app.summary.summarize as summ
 from app import config
 from app import api
 from app import audio as audio_mod
-from app.jobs import runners
+from app.jobs import runners, url_job
 from app.jobs import store
 from app import transcribe as transcribe_mod
 from app.jobs import worker as worker_mod
 
 _WS = importlib.import_module("whisper_server")
 ORIG_RUN_LOCAL = runners.run_local_job
-ORIG_RUN_URL = runners.run_url_job
+ORIG_RUN_URL = url_job.run_url_job
 ORIG_RUN_MD = importlib.import_module("app.jobs.md_summary").run_md_job
 
 AUDIO = np.zeros(16000, dtype=np.float32)
@@ -299,13 +299,13 @@ def multipart(fields=None, files=()):
 def real_runners(ws, monkeypatch):
     """conftest replaces run_*_job with a stub; here the real ones are restored (Whisper/network are stubs below)."""
     monkeypatch.setattr(runners, "run_local_job", ORIG_RUN_LOCAL)
-    monkeypatch.setattr(runners, "run_url_job", ORIG_RUN_URL)
+    monkeypatch.setattr(url_job, "run_url_job", ORIG_RUN_URL)
     monkeypatch.setattr(importlib.import_module("app.jobs.md_summary"), "run_md_job", ORIG_RUN_MD)
 
     def no_network(*a, **kw):
         raise RuntimeError("сеть в тестах отключена")
-    monkeypatch.setattr(runners, "list_url_items", no_network)  # a safety net against jobs left in the shared queue
-    monkeypatch.setattr(runners, "item_audio", no_network)
+    monkeypatch.setattr(url_job, "list_url_items", no_network)  # a safety net against jobs left in the shared queue
+    monkeypatch.setattr(url_job, "item_audio", no_network)
 
 
 def fake_transcribe(gates=None, calls=None):
@@ -361,8 +361,8 @@ def url_env(ws, real_runners, llm_srv, monkeypatch, tmp_path):
     def list_url_items(url):
         return env.title, [dict(i) for i in env.items]
 
-    monkeypatch.setattr(runners, "list_url_items", list_url_items)
-    monkeypatch.setattr(runners, "item_audio", lambda item: AUDIO)
+    monkeypatch.setattr(url_job, "list_url_items", list_url_items)
+    monkeypatch.setattr(url_job, "item_audio", lambda item: AUDIO)
     monkeypatch.setattr(audio_mod, "load_audio", lambda p: AUDIO)
     monkeypatch.setattr(transcribe_mod, "transcribe_audio", fake_transcribe())
     return env
