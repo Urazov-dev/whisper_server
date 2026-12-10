@@ -18,7 +18,7 @@ from pathlib import Path
 from app.results import result_files
 from app.jobs import runners, store, summary_step
 from app.clock.timestamps import now_iso
-from app.summary.summarize import _md_lang, _summary_lang
+from app.summary.summarize import md_language, summary_prompt_lang
 
 log = logging.getLogger("whisper")
 
@@ -57,7 +57,7 @@ def enqueue_md_summary(md_path, out_dir, summary_lang="en", deferred=False):
         "formats": ["md"], "output_dir": str(out_dir), "overwrite": False, "outputs": [], "duration": None,
         "error": None, "created": now_iso(), "started": None, "finished": None, "source": "web",
         "batched": False, "resumed": 0,
-        "summary": True, "summary_lang": _summary_lang(summary_lang), "summary_outputs": [],
+        "summary": True, "summary_lang": summary_prompt_lang(summary_lang), "summary_outputs": [],
     }
     if deferred:
         job["summary_deferred"] = True
@@ -75,7 +75,7 @@ def run_md_job(job):
     job.pop("summary_error", None)
     # summary language: from the .md header (language:), otherwise the one chosen on the page (summary_lang), not en
     outputs = summary_step.job_summary(job, text, Path(job["output_dir"]), md.stem, md.name, base=0, span=100,
-                                detected=_md_lang(text) or job.get("summary_lang"))
+                                detected=md_language(text) or job.get("summary_lang"))
     if not outputs:  # a summary-only job has no other result — this is a job error
         raise RuntimeError(job.pop("summary_error", None) or "саммари не сделано")
     job.pop("summary_deferred", None)

@@ -1218,26 +1218,26 @@ def test_batched_flag_applies_to_every_item(web, _ws_module, state):
     ("a<b>c|d*e", "a_b_c_d_e"),
 ])
 def test_safe_name_replaces_windows_forbidden_chars(_ws_module, raw, expected):
-    assert _ws_module._safe_name(raw) == expected
+    assert _ws_module.safe_name(raw) == expected
 
 
 def test_part_truncates_long_titles(_ws_module):
-    assert len(_ws_module._part("я" * 300)) == 120
+    assert len(_ws_module.name_part("я" * 300)) == 120
 
 
-@pytest.mark.xfail(reason="BUG: _safe_name() берёт Path(name).name, поэтому «/» в заголовке "
+@pytest.mark.xfail(reason="BUG: safe_name() берёт Path(name).name, поэтому «/» в заголовке "
                           "отбрасывает всё до слеша: «Курс 1/2» -> «2» (whisper_server.py:817)",
                    strict=True)
 def test_BUG_title_with_slash_keeps_its_text(_ws_module):
-    assert _ws_module._safe_name("Курс 1/2") == "Курс 1_2"
+    assert _ws_module.safe_name("Курс 1/2") == "Курс 1_2"
 
 
 @pytest.mark.xfail(reason="BUG: зарезервированные имена Windows (CON, NUL, COM1) не экранируются "
-                          "в _safe_name/_part (app/sources/link_items.py)", strict=True)
+                          "в safe_name/name_part (app/sources/link_items.py)", strict=True)
 def test_BUG_windows_reserved_device_names_not_sanitized(_ws_module):
     """A folder "CON" or "NUL" cannot be created on Windows (reserved device names)."""
     for reserved in ("CON", "nul", "COM1"):
-        assert _ws_module._part(reserved).upper() not in ("CON", "NUL", "COM1")
+        assert _ws_module.name_part(reserved).upper() not in ("CON", "NUL", "COM1")
 
 
 @pytest.mark.parametrize("rel, expected", [
@@ -1246,7 +1246,7 @@ def test_BUG_windows_reserved_device_names_not_sanitized(_ws_module):
     ("a/b/readme.txt", ("a/b", "readme.txt")),  # not media: the extension stays
 ])
 def test_split_rel(_ws_module, rel, expected):
-    assert _ws_module._split_rel(rel) == expected
+    assert _ws_module.split_rel(rel) == expected
 
 
 def test_item_key_prefers_rel_and_url(_ws_module):

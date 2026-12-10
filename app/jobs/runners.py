@@ -20,7 +20,7 @@ from app.results import result_files
 from app.errors import JobStopped
 from app.results.formats import OUTPUT_FORMATS
 from app.jobs import store, summary_step
-from app.jobs.store import JOBS_LOCK, _stop_check
+from app.jobs.store import JOBS_LOCK, stop_check
 from app.clock.timestamps import now_iso
 from app.results.render import language_shares, main_language, render
 
@@ -105,7 +105,7 @@ def run_local_job(job):
         audio, job["model"], job["language"], job["task"], job["prompt"], job["vad_filter"],
         progress=lambda p: job.__setitem__("progress", p // 2 if job.get("summary") else p),
         label=f"job {job['id']} {src.name}",
-        hotwords=job["hotwords"], batched=job.get("batched", False), should_stop=_stop_check(job),
+        hotwords=job["hotwords"], batched=job.get("batched", False), should_stop=stop_check(job),
     )
     out_dir = Path(job["output_dir"])
     result_files.ensure_dir(out_dir)

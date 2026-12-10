@@ -22,12 +22,12 @@ from app.errors import JobStopped, YtBlocked, err_text
 from app.results.formats import OUTPUT_FORMATS
 from app.jobs import runners, store, summary_step
 from app.jobs.retries import with_retries
-from app.jobs.store import JOBS_LOCK, _stop_check
+from app.jobs.store import JOBS_LOCK, stop_check
 from app.clock.timestamps import now_iso
 from app.results.render import language_shares, main_language, render
 from app.sources import download as src_download
 from app.sources.cloud import gdrive_audio, list_url_items, yadisk_audio
-from app.sources.link_items import _part, _split_rel
+from app.sources.link_items import name_part, split_rel
 from app.sources.youtube import decode_ytdlp
 
 log = logging.getLogger("whisper")
@@ -63,7 +63,7 @@ class _UrlRun:
         self.total_dur, self.shares_acc = float(st.get("dur", 0.0)), dict(st.get("shares", {}))
         self.errors = []
         self.langs = {}  # language of the transcribed file — for the summary language (after a restart — from the .md)
-        self.should_stop = _stop_check(job)
+        self.should_stop = stop_check(job)
         # transcribed files that still need a summary (second phase); sum_pending — state of older versions
         self.todo = [k for k in st.get("sum_todo", []) if k in self.done_keys]
         if st.get("sum_pending") in self.done_keys and st["sum_pending"] not in self.todo:
@@ -88,7 +88,7 @@ class _UrlRun:
             root = Path(job["output_dir"])
         else:
             day_dir = Path(config.INBOX_DIR) / datetime.now().strftime("%Y-%m-%d")
-            root = result_files.unique_path(day_dir / _part(job["title"])) if self.multi else day_dir
+            root = result_files.unique_path(day_dir / name_part(job["title"])) if self.multi else day_dir
         result_files.ensure_dir(root)
         job["output_dir"] = str(root)
         log.info("URL job %s: %d item(s) from %s%s", job["id"], self.n, job["path"],
@@ -161,7 +161,7 @@ class _UrlRun:
             if job.get("stop_requested"):
                 raise JobStopped()
             job["stage"] = dl_stage
-        with src_download.for_job(job, JOBS_LOCK):  # "Stop" kills this download at once (download._killable)
+        with src_download.for_job(job, JOBS_LOCK):  # "Stop" kills this download at once (download.killable)
             return item_audio(it)
 
     def recognize(self, i, it, where, dl_stage):
@@ -227,7 +227,7 @@ class _UrlRun:
             return
         if self.should_stop():
             raise JobStopped()
-        rel_dir, stem = _split_rel(it["rel"])
+        rel_dir, stem = split_rel(it["rel"])
         where = f"{i + 1}/{n} {it['rel']}" if self.multi else it["rel"]
         # post_live: the stream is over, but YouTube has not assembled the recording yet — it serves hundreds of small chunks
         slow = " недавнего стрима (медленно)" if it.get("live_status") == "post_live" else ""

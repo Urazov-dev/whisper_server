@@ -1,5 +1,5 @@
 """The jobs lock is passed into the download adapter: sources.download.for_job(job, lock) stores the lock in the
-thread-local _DL, _killable writes the job stage under that lock, nested for_job restores the outer job and
+thread-local _DL, killable writes the job stage under that lock, nested for_job restores the outer job and
 lock, no lock falls back to a private lock (never JOBS_LOCK), and url_job passes the real JOBS_LOCK.
 
 Offline and fast: no subprocess is started (the process objects are plain placeholders), no network.
@@ -35,13 +35,13 @@ def _stage_writes(job):
     return [(value, held) for key, value, held in job.writes if key == "stage"]
 
 
-# ---------------------------------------------------------------- for_job + _killable
+# ---------------------------------------------------------------- for_job + killable
 
 def test_stage_restore_is_written_under_the_given_lock():
     lock = threading.Lock()
     job = LockedRecorder(lock, stage="распознаю")
     with src_download.for_job(job, lock):
-        with src_download._killable(object()):
+        with src_download.killable(object()):
             pass
     assert _stage_writes(job) == [("распознаю", True)]
 
@@ -54,7 +54,7 @@ def test_stage_write_waits_for_the_given_lock():
     def run():
         try:
             with src_download.for_job(job, lock):
-                with src_download._killable(object()):
+                with src_download.killable(object()):
                     pass
         finally:
             finished.set()
@@ -78,7 +78,7 @@ def test_no_lock_uses_private_fallback_and_not_jobs_lock():
 
     def run():
         with src_download.for_job(job):  # no lock given
-            with src_download._killable(object()):
+            with src_download.killable(object()):
                 pass
         result["ok"] = True
 
@@ -94,7 +94,7 @@ def test_killable_without_a_job_yields_and_touches_no_lock():
     ran = []
 
     def run():
-        with src_download._killable(object()):
+        with src_download.killable(object()):
             ran.append(1)
 
     with store.JOBS_LOCK:  # a held lock must not matter when there is no job
@@ -113,7 +113,7 @@ def test_stop_during_download_kills_tree_and_raises_jobstopped(monkeypatch):
     with pytest.raises(JobStopped):
         with src_download.for_job(job, lock):
             job["stop_requested"] = True
-            with src_download._killable(proc):
+            with src_download.killable(proc):
                 time.sleep(1.2)  # the watch thread ticks every 0.5 s and kills the tree
     assert proc in killed
     assert job["stage"] == "s"  # the stage is not restored over a stop

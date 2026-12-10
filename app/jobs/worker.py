@@ -27,7 +27,7 @@ from app.errors import JobStopped, YtBlocked, err_text
 from app.jobs import md_summary, runners, store, url_job
 from app.jobs.store import JOB_EVENTS, JOBS, JOBS_LOCK
 from app.clock.timestamps import now_iso
-from app.summary.summarize import _summary_lang
+from app.summary.summarize import summary_prompt_lang
 
 log = logging.getLogger("whisper")
 
@@ -128,7 +128,7 @@ def job_worker(q=None):
                     job.pop("transcript_done", None)
                 pdel = job.pop("pending_delete", None)
                 if pdel is not None:  # ✕ on a running job: once stopped, remove it (and the files, if asked)
-                    store._remove_job(job_id, job)
+                    store.remove_job(job_id, job)
                 else:
                     job.pop("planned_outputs", None)
             if pdel is not None and pdel.get("files"):
@@ -187,7 +187,7 @@ def enqueue_job(f, out_dir, model, formats, language, task, prompt, prompt_src, 
         "overwrite": overwrite, "outputs": [], "duration": None, "error": None,
         "created": now_iso(), "started": None, "finished": None, "source": source,
         "batched": bool(batched), "resumed": 0,
-        "summary": bool(summary), "summary_lang": _summary_lang(summary_lang), "summary_outputs": [],
+        "summary": bool(summary), "summary_lang": summary_prompt_lang(summary_lang), "summary_outputs": [],
     }
     ev = store.add_job(job)
     log.info("Queued job %s: %s", job["id"], job["path"])
@@ -205,7 +205,7 @@ def enqueue_url_job(url, model, formats, language, task, prompt, hotwords, vad_f
         "formats": formats, "output_dir": None, "overwrite": False, "outputs": [], "duration": None,
         "error": None, "created": now_iso(), "started": None, "finished": None, "source": "url",
         "batched": bool(batched), "resumed": 0,
-        "summary": bool(summary), "summary_lang": _summary_lang(summary_lang), "summary_outputs": [],
+        "summary": bool(summary), "summary_lang": summary_prompt_lang(summary_lang), "summary_outputs": [],
     }
     ev = store.add_job(job)
     log.info("Queued URL job %s: %s", job["id"], url)
@@ -227,7 +227,7 @@ def delete(job_id, files=False):
             job["pending_delete"] = {"files": bool(files) or bool(prev.get("files"))}  # a double click does not cancel
             pending = True
         else:
-            store._remove_job(job_id, job)
+            store.remove_job(job_id, job)
             pending = False
     if pending:
         store.save_jobs()

@@ -5,7 +5,7 @@ Main: job_summary(job, md_text, out_dir, stem, where, base, span, detected) — 
 job["summary_error"] when the model fails (the transcript stays); summary_lang_for(job, detected).
 Used by: app.jobs.runners, app.jobs.url_job, app.jobs.md_summary (call it as summary_step.job_summary: tests patch it here,
 also summarize_md / write_summary).
-Depends on: app.jobs.store (_stop_check), app.summary.summarize, app.errors.
+Depends on: app.jobs.store (stop_check), app.summary.summarize, app.errors.
 Easy to break: a stop (JobStopped, or any error after "Stop") is re-raised, never stored as summary_error.
 """
 import logging
@@ -13,7 +13,7 @@ import re
 
 from app.errors import JobStopped
 from app.jobs import store
-from app.summary.summarize import _md_lang, summarize_md, write_summary
+from app.summary.summarize import md_language, summarize_md, write_summary
 
 log = logging.getLogger("whisper")
 
@@ -31,13 +31,13 @@ def summary_lang_for(job, detected=None):
 def job_summary(job, md_text, out_dir, stem, where, base=50, span=50, detected=None):
     """Summary for a job with summary=true. A model error does not ruin the transcript: the text goes to
     job["summary_error"], [] is returned. A stop (JobStopped) is re-raised."""
-    lang = summary_lang_for(job, detected or _md_lang(md_text))
+    lang = summary_lang_for(job, detected or md_language(md_text))
     job["summary_lang"] = lang  # the actual summary language (visible in GET /v1/jobs)
     job["stage"] = f"делаю саммари: {where}"
     # job progress: transcription is the first half, the summary the second (base..base+span)
     job["progress"] = int(base)
     try:
-        text = summarize_md(md_text, lang, should_stop=store._stop_check(job),
+        text = summarize_md(md_text, lang, should_stop=store.stop_check(job),
                             progress=lambda f: job.__setitem__("progress", int(base + span * f)))
         if not text:
             raise RuntimeError("модель вернула пустой ответ")

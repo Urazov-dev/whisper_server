@@ -7,7 +7,7 @@ blocked — with a copy of the cookies; _yt_blocked_until remembers a block for 
 clean_cookie_copies, write_cookies_file (writes the file for a /v1/cookies request; the endpoint itself is in app/api.py).
 Depends on: app.config, app.errors, app.transcription.audio, app.sources.download, app.sources.link_items, yt_dlp (run and imported).
 Easy to break: _yt_blocked_until is reassigned (global) — read/patch it only as
-youtube._yt_blocked_until; tests patch decode_ytdlp_pipe/direct, subprocess, time and _ffmpeg_cmd in this module.
+youtube._yt_blocked_until; tests patch decode_ytdlp_pipe/direct, subprocess, time and ffmpeg_cmd in this module.
 """
 import contextlib
 import logging
@@ -23,11 +23,11 @@ import uuid
 from pathlib import Path
 
 from app import config
-from app.transcription.audio import _ffmpeg_cmd, _pcm
+from app.transcription.audio import ffmpeg_cmd, pcm_audio
 from app.errors import JobStopped, YtBlocked, err_text
 from app.sources import download
-from app.sources.download import _killable
-from app.sources.link_items import _part, _too_many
+from app.sources.download import killable
+from app.sources.link_items import name_part, check_item_limit
 
 log = logging.getLogger("whisper")
 
@@ -139,13 +139,13 @@ def _decode_ytdlp_pipe(url, fmt, cookies, cwd):
         [sys.executable, "-m", "yt_dlp", "-f", fmt, "-o", "-", "--no-playlist", "--no-part",
          "--quiet", "--no-warnings", "--no-progress", *(["--cookies", cookies] if cookies else []), url],
         stdout=subprocess.PIPE, stderr=subprocess.PIPE, cwd=cwd)
-    ff = subprocess.Popen(_ffmpeg_cmd("pipe:0"), stdin=ydl.stdout,
+    ff = subprocess.Popen(ffmpeg_cmd("pipe:0"), stdin=ydl.stdout,
                           stdout=subprocess.PIPE, stderr=subprocess.PIPE)
     ydl.stdout.close()  # so yt-dlp gets EPIPE if ffmpeg exits first
     ydl_err = []
     t = threading.Thread(target=lambda: ydl_err.append(ydl.stderr.read()), daemon=True)
     t.start()
-    with _killable(ydl, ff):
+    with killable(ydl, ff):
         out, ff_err = ff.communicate()
         ydl.wait()
     t.join(5)
@@ -155,7 +155,7 @@ def _decode_ytdlp_pipe(url, fmt, cookies, cwd):
         if bot:  # the whole text: cutting to 500 characters could cut off the block marker
             raise RuntimeError(f"yt-dlp: {bot.group(0)}")
         raise RuntimeError(f"yt-dlp/ffmpeg: {msg[-500:]}")
-    return _pcm(out, url)
+    return pcm_audio(out, url)
 
 
 def decode_ytdlp_direct(url, fmt, cookies=None):
@@ -207,7 +207,7 @@ def _ytdlp_list(url, cookies):
         info = ydl.extract_info(url, download=False)
         if info.get("_type") != "playlist":
             title = info.get("title") or info.get("id") or "video"
-            return None, [{"rel": _part(title), "title": title, "kind": "ytdlp",
+            return None, [{"rel": name_part(title), "title": title, "kind": "ytdlp",
                            "live_status": info.get("live_status"), "url": info.get("webpage_url") or url}]
         items = []
 
@@ -223,11 +223,11 @@ def _ytdlp_list(url, cookies):
                     and any(k in ie_key for k in ("tab", "playlist", "folder", "album", "channel")))
                 if nested and depth < 3:
                     sub = e if e.get("_type") == "playlist" else ydl.extract_info(eurl, download=False)
-                    walk(sub, f"{prefix}{_part(title)}/", depth + 1)
+                    walk(sub, f"{prefix}{name_part(title)}/", depth + 1)
                 elif eurl:
-                    items.append({"rel": prefix + _part(title), "title": title, "kind": "ytdlp", "url": eurl,
+                    items.append({"rel": prefix + name_part(title), "title": title, "kind": "ytdlp", "url": eurl,
                                   "live_status": e.get("live_status")})
-                    _too_many(items)
+                    check_item_limit(items)
 
         walk(info, "", 0)
     return info.get("title") or info.get("id"), items
