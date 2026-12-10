@@ -1,6 +1,6 @@
 """Queue and worker: background threads, queueing jobs, stop, rerun, delete.
 Layer: service (queue rules, stop / rerun / delete); start() starts the threads and is called
-only by the entry point. Known mix: deletes job files and reads hint files itself.
+only by the entry point. Known mix: deletes job files itself.
 
 Main: job_worker (takes a job from store.JOB_QUEUE, calls runners.run_local_job, url_job.run_url_job or md_summary.run_md_job, handles JobStopped/
 YtBlocked/errors), retry_loop + release_blocked (jobs deferred by a YouTube block), enqueue_job/
@@ -164,20 +164,6 @@ def retry_loop():
 
 def _more_summary_jobs():
     return store.summary_jobs_queued()
-
-
-def find_hint(start_dir, stop_dir, filename):
-    """Looks for a hint file in the audio folder and above, but not above stop_dir (the request folder)."""
-    d = Path(start_dir)
-    stop = Path(stop_dir) if stop_dir else d
-    while True:
-        f = d / filename
-        if f.is_file():
-            text = " ".join(f.read_text(encoding="utf-8-sig").split())
-            return (text or None), str(f)
-        if d == stop or d.parent == d:
-            return None, None
-        d = d.parent
 
 
 def enqueue_job(f, out_dir, model, formats, language, task, prompt, prompt_src, hotwords, hot_src,
