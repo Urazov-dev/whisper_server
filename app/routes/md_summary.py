@@ -1,6 +1,5 @@
 """Endpoint POST /v1/summary/md: upload ready .md files and queue "summary only" jobs.
-Layer: transport (APIRouter). Known mix: deletes the saved files itself (p.unlink) when a
-check fails; it should move into an adapter.
+Layer: transport (APIRouter); saved files are deleted through app.uploads.discard when a check fails.
 
 Main: router (APIRouter); summarize_md_files — key check, *.md only, saving to INBOX_DIR/<date>/,
 checking every file (read_md), then the jobs; several files form a batch (Whisper is unloaded).
@@ -36,8 +35,7 @@ def summarize_md_files(
             saved.append(uploads.save_upload(uf, folder, max_bytes=md_summary.MAX_MD_BYTES, suffix=".md"))
             md_summary.read_md(saved[-1])
     except Exception as e:  # keep nothing from this request: neither on a bad file nor on a disk error
-        for p in saved:
-            p.unlink(missing_ok=True)
+        uploads.discard(saved)
         if isinstance(e, (uploads.UploadTooLarge, md_summary.MdError)):
             raise HTTPException(400, str(e))
         raise

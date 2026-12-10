@@ -5,10 +5,14 @@ Main: day_dir() — today's folder (created); save_upload(uf, folder, max_bytes,
 an UploadFile in 1 MB chunks, the name through _safe_name (+ suffix if missing), on a clash — a time suffix
 (and a number); over max_bytes — the file
 is deleted, UploadTooLarge. Used by: /v1/upload (audio and video) and /v1/summary/md (ready .md files).
-Depends on: app.config (INBOX_DIR — on every call), app.sources.link_items._safe_name.
+discard(paths) — deletes files saved by a failed request; temp_upload(uf) — a temp copy in TMP_DIR for
+/v1/audio/transcriptions, deleted when the block ends.
+Depends on: app.config (INBOX_DIR, TMP_DIR — on every call), app.sources.link_items._safe_name.
 Easy to break: the file name comes from the client — only through _safe_name (no paths or forbidden characters).
 """
+import os
 import shutil
+import tempfile
 from datetime import datetime
 from pathlib import Path
 
@@ -62,3 +66,43 @@ def save_upload(uf, folder, max_bytes=None, suffix=None):
         dst.unlink(missing_ok=True)
         raise UploadTooLarge(f"{uf.filename}: больше {max_bytes // CHUNK} МБ")
     return dst
+
+
+def discard(paths):
+    """Delete files saved by a request that failed (a missing file is not an error)."""
+    for p in paths:
+        Path(p).unlink(missing_ok=True)
+
+
+class temp_upload:
+    """A temp copy of an UploadFile in TMP_DIR (keeps its extension), deleted when the block ends.
+
+    Two stages, so the caller can tell them apart: creating the object makes TMP_DIR and the empty temp
+    file (a disk problem raises here); entering the block copies the upload and returns the path (a copy
+    error deletes the file and raises). Usage: up = temp_upload(uf); then `with up as path: ...`."""
+
+    def __init__(self, uf):
+        self._uf = uf
+        suffix = Path(uf.filename or "audio").suffix or ".bin"
+        config.TMP_DIR.mkdir(parents=True, exist_ok=True)
+        self._tmp = tempfile.NamedTemporaryFile(delete=False, suffix=suffix, dir=config.TMP_DIR)
+
+    def __enter__(self):
+        try:
+            shutil.copyfileobj(self._uf.file, self._tmp)
+            self._tmp.close()
+        except BaseException:
+            self._remove()
+            raise
+        return self._tmp.name
+
+    def __exit__(self, *exc):
+        self._remove()
+        return False
+
+    def _remove(self):
+        self._tmp.close()
+        try:
+            os.remove(self._tmp.name)
+        except OSError:
+            pass
