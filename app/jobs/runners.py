@@ -1,11 +1,11 @@
 """Local job execution: transcribing a file on the server disk, and the shared batch-summary switch.
-Layer: service (job steps). Known mix: reads the ready .md and writes / deletes result files itself.
+Layer: service (job steps); result files are read, written and deleted through app.result_files.
 
 Main: run_local_job (a file; resume after a failure, summary from a ready .md), enter_summary_phase (variant A:
 unload Whisper, put the text model fully on the GPU; also used by url_job and md_summary), outputs_exist
 (also used by app.api and url_job), _paths_after / _outputs_after (files written by an interrupted run).
 Link jobs live in app.jobs.url_job, network retries in app.jobs.retries.
-Depends on: app.jobs.store, app.config, app.render, app.audio, app.transcribe, app.models, app.summary.llm.
+Depends on: app.jobs.store, app.result_files, app.config, app.render, app.audio, app.transcribe, app.models, app.summary.llm.
 Easy to break: take load_audio and transcribe_audio as audio_mod.* / transcribe_mod.* (tests patch them
 in those modules); save_jobs and job_summary as store.*; tests patch run_local_job and enter_summary_phase HERE.
 For local files in a batch the summary is deferred to the end of the queue (summary_deferred).
@@ -15,7 +15,7 @@ from datetime import datetime
 from pathlib import Path
 
 import app.summary.llm as llm_mod
-from app import audio as audio_mod, models, transcribe as transcribe_mod
+from app import audio as audio_mod, models, result_files, transcribe as transcribe_mod
 from app.errors import JobStopped
 from app.formats import OUTPUT_FORMATS
 from app.jobs import store
@@ -30,7 +30,7 @@ def _paths_after(paths, since_iso):
     try:
         since = datetime.fromisoformat(since_iso).timestamp() - 2
         paths = [Path(x) for x in paths]
-        if paths and all(p.is_file() and p.stat().st_mtime >= since for p in paths):
+        if result_files.written_since(paths, since):
             return [str(x) for x in paths]
     except (TypeError, ValueError, OSError):
         pass
@@ -46,7 +46,7 @@ def _outputs_after(out_dir, stem, formats, since_iso):
 
 
 def outputs_exist(out_dir, stem, formats):
-    return any((out_dir / f"{stem}{OUTPUT_FORMATS[f]}").exists() for f in formats)
+    return any(result_files.exists(out_dir / f"{stem}{OUTPUT_FORMATS[f]}") for f in formats)
 
 
 def enter_summary_phase(job):
@@ -69,12 +69,12 @@ def run_local_job(job):
     td = job.get("transcript_done")  # transcript written, summary interrupted (stop, restart)
     deferred = job.pop("summary_deferred", None)  # batch summary: deferred until all transcriptions are done
     reuse_stem = None
-    if td and all(Path(x).is_file() for x in td.get("outputs", [])):
+    if td and result_files.all_files(td.get("outputs", [])):
         md = next((x for x in td["outputs"] if x.endswith(".md")), None)
         if md:  # summary from the ready .md, without transcribing again and without a duplicate transcript
             if deferred:
                 enter_summary_phase(job)
-            job["summary_outputs"] = store.job_summary(job, Path(md).read_text(encoding="utf-8"),
+            job["summary_outputs"] = store.job_summary(job, result_files.read_text(md),
                                                  Path(md).parent, td["stem"], src.name,
                                                  detected=td.get("summary_lang") or (td.get("info") or {}).get("language"))
             job.update(status="done", progress=100, outputs=td["outputs"] + job["summary_outputs"],
@@ -88,14 +88,14 @@ def run_local_job(job):
         if done:  # the failure happened between writing the files and marking "done"
             md = next((x for x in done if x.endswith(".md")), None)
             if job.get("summary") and not job.get("summary_outputs") and md:  # the summary did not get done
-                job["summary_outputs"] = store.job_summary(job, Path(md).read_text(encoding="utf-8"), Path(md).parent,
+                job["summary_outputs"] = store.job_summary(job, result_files.read_text(md), Path(md).parent,
                                                      Path(md).stem, src.name)
             job.update(status="done", progress=100, outputs=done + (job.get("summary_outputs") or []), stage="")
             return
         for x in planned or []:  # partial files of the interrupted run — otherwise a duplicate with a suffix appears
             try:
-                if Path(x).is_file() and _paths_after([x], prev_started):
-                    Path(x).unlink()
+                if _paths_after([x], prev_started):
+                    result_files.remove_file(x)
             except OSError:
                 pass
     audio = audio_mod.load_audio(src)
@@ -106,7 +106,7 @@ def run_local_job(job):
         hotwords=job["hotwords"], batched=job.get("batched", False), should_stop=_stop_check(job),
     )
     out_dir = Path(job["output_dir"])
-    out_dir.mkdir(parents=True, exist_ok=True)
+    result_files.ensure_dir(out_dir)
     stem = reuse_stem or src.stem
     if not reuse_stem and not job["overwrite"] and outputs_exist(out_dir, stem, job["formats"]):
         stem = f"{stem}_{datetime.now():%Y%m%d-%H%M%S}"
@@ -118,7 +118,7 @@ def run_local_job(job):
     store.save_jobs()                                        # after a failure the resume finds exactly them
     outputs = []
     for f, p in zip(job["formats"], paths):
-        p.write_text(render(f, segs, info, meta), encoding="utf-8")
+        result_files.write_text(p, render(f, segs, info, meta))
         outputs.append(str(p))
     shares = language_shares(segs)
     res = dict(language=next(iter(shares), info.language),

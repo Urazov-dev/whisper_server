@@ -1,22 +1,21 @@
 """Link job execution: a video, playlist or cloud folder -> download, transcription, files, zip; resume after a failure.
-Layer: service (job steps). Known mix: reads the ready .md and writes result files and the zip itself.
+Layer: service (job steps); result files and the zip are read and written through app.result_files.
 
 Main: run_url_job (file list with retries, then _UrlRun), _UrlRun (state of one run, short methods; resume state in
-job["resume"], saved after each file), item_audio (picks the source adapter), _item_key, _unique_path.
+job["resume"], saved after each file), item_audio (picks the source adapter), _item_key.
 Batch with summaries (variant A): all files are transcribed first, then summarize_todo (resume["sum_todo"]) after
 runners.enter_summary_phase unloads Whisper.
 Depends on: app.jobs.store, app.jobs.runners (enter_summary_phase, outputs_exist), app.jobs.retries, app.render,
-app.transcribe, app.sources.* (download, cloud, youtube, link_items), app.config, app.errors.
+app.transcribe, app.sources.* (download, cloud, youtube, link_items), app.result_files, app.config, app.errors.
 Easy to break: tests patch item_audio, list_url_items, render, _UrlRun and run_url_job in THIS module, and
 enter_summary_phase / outputs_exist in runners (called as runners.*); transcribe_audio as transcribe_mod.*;
 the order of steps and save_resume after each file define resuming.
 """
 import logging
-import zipfile
 from datetime import datetime
 from pathlib import Path
 
-from app import config, transcribe as transcribe_mod
+from app import config, result_files, transcribe as transcribe_mod
 from app.errors import JobStopped, YtBlocked, err_text
 from app.formats import OUTPUT_FORMATS
 from app.jobs import runners, store
@@ -37,12 +36,6 @@ def item_audio(item):
     if item["kind"] == "yadisk":
         return yadisk_audio(item)
     return decode_ytdlp(item["url"])
-
-
-def _unique_path(p: Path):
-    if not p.exists():
-        return p
-    return p.with_name(f"{p.stem}_{datetime.now():%H%M%S}{p.suffix}")
 
 
 def _item_key(it):
@@ -77,7 +70,7 @@ class _UrlRun:
         self.two_phase = self.multi and bool(job.get("summary")) and "md" in job["formats"]
 
     def _drop_lost(self):
-        lost = {k for k in self.done_keys if not all(Path(x).is_file() for x in self.files_map.get(k, []))}
+        lost = {k for k in self.done_keys if not result_files.all_files(self.files_map.get(k, []))}
         if lost:  # results were deleted between runs — transcribe these files again
             log.warning("URL job %s: %d finished item(s) lost their files, redoing", self.job["id"], len(lost))
             self.done_keys -= lost
@@ -92,8 +85,8 @@ class _UrlRun:
             root = Path(job["output_dir"])
         else:
             day_dir = Path(config.INBOX_DIR) / datetime.now().strftime("%Y-%m-%d")
-            root = _unique_path(day_dir / _part(job["title"])) if self.multi else day_dir
-        root.mkdir(parents=True, exist_ok=True)
+            root = result_files.unique_path(day_dir / _part(job["title"])) if self.multi else day_dir
+        result_files.ensure_dir(root)
         job["output_dir"] = str(root)
         log.info("URL job %s: %d item(s) from %s%s", job["id"], self.n, job["path"],
                  f", {job['items_done']} already done" if job["items_done"] else "")
@@ -106,7 +99,7 @@ class _UrlRun:
             self.used = {(self.stems_map[k][0], self.stems_map[k][1].lower())
                          for k in self.done_keys if k in self.stems_map}
         else:  # state without a per-item breakdown
-            self.written = [Path(x) for x in st.get("written", []) if Path(x).is_file()]
+            self.written = [Path(x) for x in st.get("written", []) if result_files.is_file(x)]
             self.used = {(u[0], u[1].lower()) for u in st.get("used", [])}
 
     def save_resume(self):
@@ -155,7 +148,7 @@ class _UrlRun:
                 self.save_resume()
                 continue
             self.job["stage"] = f"делаю саммари: {it['rel']}"
-            self.summarize_item(key, Path(md).read_text(encoding="utf-8"), Path(md).parent,
+            self.summarize_item(key, result_files.read_text(md), Path(md).parent,
                                 self.stems_map.get(key, ["", Path(md).stem])[1], it["rel"], i,
                                 detected=self.langs.get(key))
 
@@ -194,7 +187,7 @@ class _UrlRun:
         """Write the format files, mark the file done and (if needed) make the summary."""
         job = self.job
         out_dir = self.root / rel_dir if rel_dir else self.root
-        out_dir.mkdir(parents=True, exist_ok=True)
+        result_files.ensure_dir(out_dir)
         stem = self._pick_stem(out_dir, rel_dir, stem)
         meta = {"model": job["model"], "task": job["task"], "source": it["rel"],
                 "source_url": it.get("url"), "title": it.get("title"),
@@ -203,7 +196,7 @@ class _UrlRun:
         item_files = []
         for f in job["formats"]:
             p = out_dir / f"{stem}{OUTPUT_FORMATS[f]}"
-            p.write_text(render(f, segs, info, meta), encoding="utf-8")
+            result_files.write_text(p, render(f, segs, info, meta))
             self.written.append(p)
             item_files.append(str(p))
         self.files_map[key], self.stems_map[key] = item_files, [rel_dir, stem]
@@ -258,12 +251,9 @@ class _UrlRun:
         outputs = [str(p) for p in written]
         if self.multi:
             job["stage"] = "упаковываю zip"
-            zpath = _unique_path(root.with_suffix(".zip"))
-            with zipfile.ZipFile(zpath, "w", zipfile.ZIP_DEFLATED) as z:
-                for p in written:
-                    z.write(p, p.relative_to(root).as_posix())
-                if self.errors:
-                    z.writestr("_errors.txt", "\n".join(self.errors) + "\n")
+            zpath = result_files.unique_path(root.with_suffix(".zip"))
+            extra = {"_errors.txt": "\n".join(self.errors) + "\n"} if self.errors else None
+            result_files.write_zip(zpath, root, written, extra)
             outputs = [str(zpath)]
             job["written_files"] = [str(p) for p in written]  # files in the folder — for ✕ "with files" and ↻
         tot = sum(self.shares_acc.values()) or 1
