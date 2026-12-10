@@ -140,6 +140,22 @@ class _Handler(BaseHTTPRequestHandler):
             self._line(s)
 
 
+def sleep_in_this_thread(monkeypatch):
+    """Patch time.sleep for the test's own thread only and return the list of its pauses. Background threads
+    (the job worker, the retry loop, model reapers) keep the real sleep: with a global no-op they spun and filled
+    the list with their own 0.5 / 5 s pauses (195666 entries instead of 2 in one full run)."""
+    real, me, calls = time.sleep, threading.current_thread(), []
+
+    def sleep(s):
+        if threading.current_thread() is me:
+            calls.append(s)
+        else:
+            real(s)
+
+    monkeypatch.setattr(time, "sleep", sleep)
+    return calls
+
+
 def settle_llm(timeout=10):
     """Wait until no request of an earlier test is still inside llm.using()/chat() (a worker thread may finish
     a moment after the test ends), then start from 0. Plain assignment on purpose: monkeypatching the counter
@@ -597,8 +613,7 @@ def test_unload_refused_while_our_request_active(ws, llm_srv):
 
 
 def test_unload_waits_while_other_client_busy_then_unloads(ws, llm_srv, monkeypatch):
-    sleeps = []
-    monkeypatch.setattr(time, "sleep", lambda s: sleeps.append(s))
+    sleeps = sleep_in_this_thread(monkeypatch)
     llm_srv.busy_seq = [True, True]  # busy twice, then free
     assert llm_mod.llm.unload_if_idle() is True
     assert len(sleeps) == 2
@@ -606,8 +621,7 @@ def test_unload_waits_while_other_client_busy_then_unloads(ws, llm_srv, monkeypa
 
 
 def test_unload_gives_up_when_busy_all_the_time(ws, llm_srv, monkeypatch):
-    sleeps = []
-    monkeypatch.setattr(time, "sleep", lambda s: sleeps.append(s))
+    sleeps = sleep_in_this_thread(monkeypatch)
     llm_srv.busy = True
     assert llm_mod.llm.unload_if_idle() is False
     assert len(sleeps) == 10  # no more than five seconds of waiting
