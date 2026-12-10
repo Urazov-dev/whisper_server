@@ -1,22 +1,12 @@
-"""
-Whisper server (faster-whisper + FastAPI). Manual: MANUAL.md
-Layer: entry point (main() wires the parts in order: whisper.env and CUDA DLLs through app.startup, then the app
-package, logging, the worker, saved jobs, uvicorn). Importing this file does nothing: everything starts in main().
-
-Modes:
-  A) A file or folder on the server disk -> results (md/txt/srt/vtt/json) next to the audio:
-     POST /v1/local/transcribe  (JSON), status: GET /v1/jobs/{id}
-  B) File upload over HTTP, result in the response (OpenAI-compatible):
-     POST /v1/audio/transcriptions (multipart)
-  C) A link: online video/playlist (yt-dlp), Google Drive, Yandex Disk (file or folder with subfolders).
-     Media is streamed into ffmpeg and never written to disk; several files -> zip with the folder structure.
-     POST /v1/url/transcribe (JSON)
-
+"""Whisper server (faster-whisper + FastAPI) — entry point. Manual: MANUAL.md
+Layer: entry point. Importing this file does nothing; main() loads whisper.env and CUDA DLLs (app.startup), then
+imports the app package (its settings are read at import: never import app at the top here), sets up logging,
+starts the queue worker, restores saved jobs and runs uvicorn.
+Modes: A) a file / folder on the server disk (POST /v1/local/transcribe); B) an upload, OpenAI-compatible
+(POST /v1/audio/transcriptions); C) a link: video, playlist, Google Drive, Yandex Disk (POST /v1/url/transcribe);
+media is streamed into ffmpeg, never written to disk; several files -> a zip with the folder structure.
 The model loads on the first request and unloads after IDLE_TIMEOUT seconds idle.
-
-Entry point: main() loads whisper.env, then imports the app package (its settings are read at import, so
-never import app at the top of this file), configures logging, starts the queue worker, restores the saved
-jobs and runs uvicorn. Do not rename this file: the Task Scheduler and whisper_service.ps1 look for it.
+Easy to break: do not rename this file — the Task Scheduler and whisper_service.ps1 look for it.
 """
 import logging
 import os

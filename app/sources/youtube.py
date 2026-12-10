@@ -1,13 +1,11 @@
 """yt-dlp: video list for a link, audio download, YouTube cookies, the "confirm you're not a bot" block.
 Layer: adapter (yt-dlp and the cookies file) with its own shared state (_yt_blocked_until).
-
-Main: ytdlp_list (video/playlist -> items), decode_ytdlp (yt_call + pipe, direct URL as fallback),
-decode_ytdlp_pipe (yt-dlp -o - | ffmpeg), decode_ytdlp_direct, yt_call (first without cookies, when
-blocked — with a copy of the cookies; _yt_blocked_until remembers a block for 30 minutes), has_cookies,
-clean_cookie_copies, write_cookies_file (writes the file for a /v1/cookies request; the endpoint itself is in app/api.py).
-Depends on: app.config, app.errors.job_errors, app.transcription.audio, app.sources.download, app.sources.link_items, app.names.safe_names, yt_dlp (run and imported).
-Easy to break: _yt_blocked_until is reassigned (global) — read/patch it only as
-youtube._yt_blocked_until; tests patch decode_ytdlp_pipe/direct, subprocess, time and ffmpeg_cmd in this module.
+Main: ytdlp_list, decode_ytdlp (yt_call + pipe, direct URL as fallback), decode_ytdlp_pipe / _direct, yt_call (first
+without cookies, when blocked with a copy of them; a block is remembered for 30 minutes), has_cookies,
+clean_cookie_copies, write_cookies_file (for /v1/cookies).
+Depends on: app.config, app.errors.job_errors, app.transcription.audio, app.sources.{download,link_items}, app.names.safe_names, yt_dlp.
+Easy to break: _yt_blocked_until is reassigned — read/patch it as youtube._yt_blocked_until; tests patch
+decode_ytdlp_pipe/direct, subprocess, time and ffmpeg_cmd in this module.
 """
 import contextlib
 import logging

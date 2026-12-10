@@ -1,14 +1,11 @@
-"""Server settings: environment variables, paths, logging.
-Layer: config (the main settings module; app.summary.llm and app.summary.summarize read their own
-LLM_* / SUMMARY_* settings at import). Known mix: _storage_dir() creates the storage folder at import.
-
-Main: constants (HOST, PORT, DEFAULT_MODEL, STATE_FILE, INBOX_DIR, FFMPEG, MD_*, ...), choice of DEVICE
-and COMPUTE_TYPE, the "whisper" logger; setup_logging() (console + whisper.log, a uvicorn.access noise filter),
-called by the entry point.
+"""Server settings: environment variables, paths, the "whisper" logger.
+Layer: config (app.summary.llm / summarize read their own LLM_* / SUMMARY_* at import). Known mix: _storage_dir()
+creates the storage folder at import.
+Main: HOST, PORT, DEFAULT_MODEL, STATE_FILE, INBOX_DIR, FFMPEG, MD_*, DEVICE/COMPUTE_TYPE choice; setup_logging()
+(console + whisper.log, uvicorn.access filter), called by the entry point.
 Depends on: ctranslate2 (GPU count for DEVICE=auto); nothing from app.* or whisper_server.
-Easy to break: the app package is imported AFTER whisper.env is loaded in whisper_server.py (settings
-are read at import); read settings only as config.X (not from app.config import X),
-otherwise test patches (monkeypatch.setattr(config, ...)) do not apply.
+Easy to break: app is imported AFTER whisper.env is loaded (settings are read at import); read settings only as
+config.X, never `from app.config import X`, or test patches (monkeypatch.setattr(config, ...)) do not apply.
 """
 import logging
 import os

@@ -1,16 +1,11 @@
 """Job storage: JOBS, locks, the queue, saving to STATE_FILE and restoring after a restart.
-Layer: shared state (owns JOBS, the queue and the locks). The state file goes through
-app.jobs.state_file, result files through app.results.result_files.
-
-Main: JOBS/JOB_EVENTS/JOB_QUEUE/JOBS_LOCK/STATE_LOCK, save_jobs (snapshot + state_file.write_jobs under STATE_LOCK;
-an unread state file is first set aside as .locked-<time>, the save is skipped while that fails),
-add_job (new job: list, event, queue), summary_jobs_queued, restore_jobs, prune_jobs, public (API response
-without internal keys),
-delete_job_files/_job_result_paths (which result files a job owns; restore_jobs needs them).
-Depends on: app.config, app.clock.timestamps, app.jobs.state_file, app.results.result_files. No other app.jobs
-modules and no services here (shared state; the summary step is app.jobs.summary_step).
-Easy to break: JOBS/JOBS_LOCK/JOB_EVENTS — one object per process (never recreate); tests patch JOB_QUEUE,
-so read it only as store.JOB_QUEUE; save_jobs — through this module.
+Layer: shared state (owns JOBS, the queue, the locks); the state file through app.jobs.state_file.
+Main: JOBS/JOB_EVENTS/JOB_QUEUE/JOBS_LOCK/STATE_LOCK, save_jobs (an unread state file is first set aside as
+.locked-<time>), add_job, summary_jobs_queued, restore_jobs, prune_jobs, public, delete_job_files.
+Depends on: app.config, app.clock.timestamps, app.jobs.state_file, app.results.result_files; no other app.jobs
+module and no service (the summary step is app.jobs.summary_step).
+Easy to break: JOBS/JOBS_LOCK/JOB_EVENTS — one object per process (never recreate); tests patch JOB_QUEUE, so read
+it as store.JOB_QUEUE; save_jobs only through this module and never under JOBS_LOCK.
 """
 import logging
 import os
@@ -86,54 +81,21 @@ def _set_aside_unread_state():
 def restore_jobs():
     """At start: finished and failed jobs go back to the list (result links keep working),
     unfinished ones (queued / interrupted while running) go back to the queue. Returns the number resumed."""
-    global _state_unread
     if not config.STATE_FILE:
         return 0
-    try:
-        saved = state_file.read_jobs(config.STATE_FILE)
-    except ValueError:  # broken content: set it aside so the next start begins clean
-        log.exception("Broken job state %s, renaming it to .bad", config.STATE_FILE)
-        state_file.quarantine(config.STATE_FILE)
-        return 0
-    except OSError:  # held or unreadable: the content may be valid, the first save sets it aside
-        log.exception("Cannot read job state %s, keeping the file", config.STATE_FILE)
-        with STATE_LOCK:
-            _state_unread = True
-        return 0
+    saved = _read_saved_state()
     if saved is None:
         return 0
     resume, purge = [], []
     with JOBS_LOCK:
         for j in saved:
-            if not isinstance(j, dict) or not isinstance(j.get("id"), str) or j["id"] in JOBS:
-                continue
-            if j.get("status") not in PERSIST_STATUSES:
-                continue
-            if j.get("pending_delete") is not None:  # ✕ on a running job, the service restarted before it was removed
-                if isinstance(j["pending_delete"], dict) and j["pending_delete"].get("files"):
-                    purge.append(j)
-                continue
-            if j["status"] == "running" and j.get("stop_requested"):  # the stop did not get to finish
-                j.update(status="stopped", stage="", finished=now_iso())
-                j.pop("stop_requested", None)
-                j.pop("planned_outputs", None)
-            if j["status"] in ("queued", "running"):
-                if j["status"] == "running":  # interrupted while running: shutdown, crash, restart
-                    # resumed — total (for the list), interrupts — in a row without progress (for MAX_RESUMES);
-                    # for a folder link interrupts is reset after each finished file
-                    j["interrupts"] = (j.get("interrupts", j.get("resumed")) or 0) + 1
-                    j["resumed"] = (j.get("resumed") or 0) + 1
-                if (j.get("interrupts", j.get("resumed")) or 0) > config.MAX_RESUMES:
-                    j.update(status="error", stage="", finished=now_iso(),
-                             error=f"задача прерывалась {j.get('interrupts', j['resumed'])} раз подряд — пропущена")
-                    j.pop("resume", None)
-                    j.pop("planned_outputs", None)
-                else:
-                    if not j.get("retry_at"):  # a job deferred because of YouTube keeps its retry time
-                        j["stage"] = "ждёт продолжения после перезапуска" if j.get("resumed") else ""
-                    j["status"] = "queued"
-                    resume.append(j)
-            JOBS[j["id"]] = j
+            kind = _restored_kind(j)
+            if kind == "purge":
+                purge.append(j)
+            if kind in ("keep", "resume"):
+                JOBS[j["id"]] = j
+            if kind == "resume":
+                resume.append(j)
     # first those that were running (they were earliest in the queue), then by queueing time;
     # deferred batch summaries — after all transcriptions (Whisper and the full-GPU model do not fit together)
     resume.sort(key=lambda j: (bool(j.get("summary_deferred")), j.get("started") is None, j.get("created") or ""))
@@ -145,6 +107,62 @@ def restore_jobs():
     if saved:
         log.info("Restored %d job(s) from %s, %d resumed", len(saved), config.STATE_FILE, len(resume))
     return len(resume)
+
+
+def _read_saved_state():
+    """The saved job list, or None: no file, broken content (renamed to .bad), or a held / unreadable file
+    (kept; the first save sets it aside)."""
+    global _state_unread
+    try:
+        return state_file.read_jobs(config.STATE_FILE)
+    except ValueError:  # broken content: set it aside so the next start begins clean
+        log.exception("Broken job state %s, renaming it to .bad", config.STATE_FILE)
+        state_file.quarantine(config.STATE_FILE)
+    except OSError:  # held or unreadable: the content may be valid, the first save sets it aside
+        log.exception("Cannot read job state %s, keeping the file", config.STATE_FILE)
+        with STATE_LOCK:
+            _state_unread = True
+    return None
+
+
+def _restored_kind(j):
+    """Under JOBS_LOCK. What to do with a saved job: "skip", "purge" (delete its files, not listed),
+    "keep" (listed) or "resume" (listed and queued). Updates j in place."""
+    if not isinstance(j, dict) or not isinstance(j.get("id"), str) or j["id"] in JOBS:
+        return "skip"
+    if j.get("status") not in PERSIST_STATUSES:
+        return "skip"
+    if j.get("pending_delete") is not None:  # ✕ on a running job, the service restarted before it was removed
+        if isinstance(j["pending_delete"], dict) and j["pending_delete"].get("files"):
+            return "purge"
+        return "skip"
+    if j["status"] == "running" and j.get("stop_requested"):  # the stop did not get to finish
+        j.update(status="stopped", stage="", finished=now_iso())
+        j.pop("stop_requested", None)
+        j.pop("planned_outputs", None)
+    if j["status"] not in ("queued", "running"):
+        return "keep"
+    return "resume" if _requeue_unfinished(j) else "keep"
+
+
+def _requeue_unfinished(j):
+    """A queued or interrupted job: count the interrupt, give up after MAX_RESUMES in a row (error),
+    otherwise mark it queued. True when it goes back to the queue."""
+    if j["status"] == "running":  # interrupted while running: shutdown, crash, restart
+        # resumed — total (for the list), interrupts — in a row without progress (for MAX_RESUMES);
+        # for a folder link interrupts is reset after each finished file
+        j["interrupts"] = (j.get("interrupts", j.get("resumed")) or 0) + 1
+        j["resumed"] = (j.get("resumed") or 0) + 1
+    if (j.get("interrupts", j.get("resumed")) or 0) > config.MAX_RESUMES:
+        j.update(status="error", stage="", finished=now_iso(),
+                 error=f"задача прерывалась {j.get('interrupts', j.get('resumed'))} раз подряд — пропущена")
+        j.pop("resume", None)
+        j.pop("planned_outputs", None)
+        return False
+    if not j.get("retry_at"):  # a job deferred because of YouTube keeps its retry time
+        j["stage"] = "ждёт продолжения после перезапуска" if j.get("resumed") else ""
+    j["status"] = "queued"
+    return True
 
 
 def add_job(job):

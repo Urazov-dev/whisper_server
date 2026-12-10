@@ -1,13 +1,9 @@
 """Saving uploaded files into storage: INBOX_DIR/<date>/<safe name>.
-Layer: adapter (files in INBOX_DIR).
-
-Main: day_dir() — today's folder (created); save_upload(uf, folder, max_bytes, suffix) — copies
-an UploadFile in 1 MB chunks, the name through safe_name (+ suffix if missing), on a clash — a time suffix
-(and a number); over max_bytes — the file
-is deleted, UploadTooLarge. Used by: /v1/upload (audio and video) and /v1/summary/md (ready .md files).
-discard(paths) — deletes files saved by a failed request; temp_upload(uf) — a temp copy in TMP_DIR for
-/v1/audio/transcriptions, deleted when the block ends (extension only if plain, _temp_suffix).
-Depends on: app.config (INBOX_DIR, TMP_DIR — on every call), app.names.safe_names.safe_name.
+Layer: adapter (files in INBOX_DIR and TMP_DIR).
+Main: day_dir() — today's folder; save_upload(uf, folder, max_bytes, suffix) — 1 MB chunks, safe_name (+ suffix),
+a time suffix (and a number) on a clash, over max_bytes the file is deleted and UploadTooLarge raised; discard(paths);
+temp_upload(uf) — a temp copy in TMP_DIR for /v1/audio/transcriptions, deleted when the block ends.
+Used by: /v1/upload and /v1/summary/md. Depends on: app.config (INBOX_DIR, TMP_DIR on every call), app.names.safe_names.
 Easy to break: the file name comes from the client — only through safe_name (no paths or forbidden characters).
 """
 import os

@@ -1,16 +1,12 @@
 """Queue and worker: background threads, queueing jobs, stop, rerun, delete.
-Layer: service (queue rules, stop / rerun / delete); start() starts the threads and is called
-only by the entry point. Files are deleted through app.results.result_files.
-
-Main: job_worker (takes a job from store.JOB_QUEUE, calls runners.run_local_job, url_job.run_url_job or md_summary.run_md_job, handles JobStopped/
-YtBlocked/errors), retry_loop + release_blocked (jobs deferred by a YouTube block), enqueue_job/
-enqueue_url_job, stop/stop_all/rerun/delete (endpoint logic; api.py only checks the key), start();
-JobNotFound / JobStateConflict (api.py turns them into 404 / 409; no web framework here).
-Depends on: app.jobs.store, app.jobs.runners, app.jobs.url_job, app.jobs.md_summary, app.transcription.models, app.summary.llm, app.config, app.errors.job_errors,
-app.clock.timestamps.
-Easy to break: threads start ONCE through start() (whisper_server.main() and the test facade call it); call run_*_job
-as runners.run_local_job / url_job.run_url_job, the queue as store.JOB_QUEUE (tests patch them); unload_llm_async and time —
-in this module; JOBS_LOCK is taken when a job is picked and in stop/delete: never call save_jobs under it.
+Layer: service (queue rules); start() starts the threads, called only by the entry point and the test facade.
+Main: job_worker (runs runners.run_local_job / url_job.run_url_job / md_summary.run_md_job, handles JobStopped,
+YtBlocked, errors), retry_loop + release_blocked, enqueue_job/enqueue_url_job, stop/stop_all/rerun/delete, start();
+JobNotFound / JobStateConflict (api.py turns them into 404 / 409).
+Depends on: app.jobs.{store,runners,url_job,md_summary}, app.transcription.models, app.summary.{llm,summarize}, app.results.result_files,
+app.clock.timestamps, app.config, app.errors.job_errors.
+Easy to break: threads start ONCE; run_*_job and store.JOB_QUEUE are patched by tests (call them through modules);
+unload_llm_async and time — in this module; JOBS_LOCK is taken when a job is picked and in stop/delete: never call save_jobs under it.
 """
 import logging
 import threading
@@ -73,78 +69,108 @@ def job_worker(q=None):
     """q — own queue (tests); by default the shared store.JOB_QUEUE."""
     while True:
         job_id = (q if q is not None else store.JOB_QUEUE).get()
-        with JOBS_LOCK:  # under the lock: DELETE /v1/jobs must not remove a job the worker has already taken
-            job = JOBS.get(job_id)
-            # removed from the queue, stopped while queued, or a stale entry (the job was already rerun)
-            if job is None or job["status"] != "queued":
-                continue
-            if (job.get("retry_at") or 0) > time.time():  # waiting for a YouTube block to lift: retry_loop will queue it
-                continue
-            job.pop("retry_at", None)
-            job["status"] = "running"
-            job.pop("stop_requested", None)
+        job = _take_job(job_id)
+        if job is None:
+            continue
         store.save_jobs()
         stopped = deferred = False
         try:
-            run = {"url": url_job.run_url_job, "md": md_summary.run_md_job}.get(job.get("kind"), runners.run_local_job)
-            run(job)
-            # batch: transcript ready, summary after the other files are transcribed (end of the queue)
-            deferred = job["status"] == "queued" and bool(job.get("summary_deferred"))
-            if not deferred:
-                drop_replaced(job)
-        except JobStopped:
-            stopped = True
-            with JOBS_LOCK:
-                job.update(status="stopped", stage="")
-            log.info("Job %s stopped by user at %s%%", job_id, job.get("progress"))
-        except YtBlocked as e:
-            with JOBS_LOCK:
-                n = job.get("block_retries") or 0
-                if job.get("stop_requested"):
-                    stopped = True
-                    job.update(status="stopped", stage="")
-                elif n >= len(config.YT_BLOCK_DELAYS):
-                    job.update(status="error", error=err_text(e), stage="")
-                else:  # back to the queue with a delay: other jobs go on
-                    at = time.time() + config.YT_BLOCK_DELAYS[n]
-                    job.update(status="queued", retry_at=at, block_retries=n + 1,
-                               need_cookies=e.need_cookies,
-                               stage=f"{e} — повтор в {datetime.fromtimestamp(at):%H:%M}")
-            log.warning("Job %s: %s (%s)", job_id, e, job.get("stage") or job["status"])
-        except Exception as e:
-            log.exception("Job %s failed", job_id)
-            with JOBS_LOCK:
-                job.update(status="error", error=err_text(e))
+            stopped, deferred = _run_job(job_id, job)
         finally:
-            with JOBS_LOCK:  # "Run again" may have queued the job already — leave its fields alone
-                if job["status"] != "queued":
-                    job["finished"] = now_iso()
-                # the stop may have been requested on the last segment: the job managed to finish,
-                # but VRAM must be freed anyway
-                unload = bool(job.pop("stop_requested", None)) or stopped
-                if job["status"] == "done":
-                    # a stopped or failed job needs its state: ▶ continues with the next file
-                    job.pop("resume", None)
-                    job.pop("transcript_done", None)
-                pdel = job.pop("pending_delete", None)
-                if pdel is not None:  # ✕ on a running job: once stopped, remove it (and the files, if asked)
-                    store.remove_job(job_id, job)
-                else:
-                    job.pop("planned_outputs", None)
-            if pdel is not None and pdel.get("files"):
-                store.delete_job_files(job)
-            store.save_jobs()
-            if unload:  # a stop frees VRAM at once: both Whisper and the text model
-                models.manager.unload()
-                unload_llm_async()
-            elif job.get("summary") and not _more_summary_jobs():
-                unload_llm_async()  # a file or a batch with summaries is done — the text model is no longer needed
-            if deferred and pdel is None:
-                store.JOB_QUEUE.put(job_id)  # a caller waiting for the result (wait) gets it after the summary
-            else:
-                ev = JOB_EVENTS.pop(job_id, None)
-                if ev:
-                    ev.set()
+            _finish_job(job_id, job, stopped, deferred)
+
+
+def _take_job(job_id):
+    """Mark a queued job running and return it; None when it must be skipped."""
+    with JOBS_LOCK:  # under the lock: DELETE /v1/jobs must not remove a job the worker has already taken
+        job = JOBS.get(job_id)
+        # removed from the queue, stopped while queued, or a stale entry (the job was already rerun)
+        if job is None or job["status"] != "queued":
+            return None
+        if (job.get("retry_at") or 0) > time.time():  # waiting for a YouTube block to lift: retry_loop will queue it
+            return None
+        job.pop("retry_at", None)
+        job["status"] = "running"
+        job.pop("stop_requested", None)
+    return job
+
+
+def _run_job(job_id, job):
+    """Run the job by its kind and turn its end into a status. Returns (stopped, deferred)."""
+    try:
+        run = {"url": url_job.run_url_job, "md": md_summary.run_md_job}.get(job.get("kind"), runners.run_local_job)
+        run(job)
+        # batch: transcript ready, summary after the other files are transcribed (end of the queue)
+        deferred = job["status"] == "queued" and bool(job.get("summary_deferred"))
+        if not deferred:
+            drop_replaced(job)
+        return False, deferred
+    except JobStopped:
+        with JOBS_LOCK:
+            job.update(status="stopped", stage="")
+        log.info("Job %s stopped by user at %s%%", job_id, job.get("progress"))
+        return True, False
+    except YtBlocked as e:
+        return _on_yt_block(job_id, job, e), False
+    except Exception as e:
+        log.exception("Job %s failed", job_id)
+        with JOBS_LOCK:
+            job.update(status="error", error=err_text(e))
+        return False, False
+
+
+def _on_yt_block(job_id, job, e):
+    """YouTube asks to confirm this is not a bot: back to the queue with a delay (other jobs go on),
+    an error after the last delay. Returns True when the user stopped the job meanwhile."""
+    stopped = False
+    with JOBS_LOCK:
+        n = job.get("block_retries") or 0
+        if job.get("stop_requested"):
+            stopped = True
+            job.update(status="stopped", stage="")
+        elif n >= len(config.YT_BLOCK_DELAYS):
+            job.update(status="error", error=err_text(e), stage="")
+        else:
+            at = time.time() + config.YT_BLOCK_DELAYS[n]
+            job.update(status="queued", retry_at=at, block_retries=n + 1,
+                       need_cookies=e.need_cookies,
+                       stage=f"{e} — повтор в {datetime.fromtimestamp(at):%H:%M}")
+    log.warning("Job %s: %s (%s)", job_id, e, job.get("stage") or job["status"])
+    return stopped
+
+
+def _finish_job(job_id, job, stopped, deferred):
+    """After a run: final fields, a pending delete, saving, freeing VRAM, requeue of a deferred summary
+    or the "done" event for a caller waiting for the result."""
+    with JOBS_LOCK:  # "Run again" may have queued the job already — leave its fields alone
+        if job["status"] != "queued":
+            job["finished"] = now_iso()
+        # the stop may have been requested on the last segment: the job managed to finish,
+        # but VRAM must be freed anyway
+        unload = bool(job.pop("stop_requested", None)) or stopped
+        if job["status"] == "done":
+            # a stopped or failed job needs its state: ▶ continues with the next file
+            job.pop("resume", None)
+            job.pop("transcript_done", None)
+        pdel = job.pop("pending_delete", None)
+        if pdel is not None:  # ✕ on a running job: once stopped, remove it (and the files, if asked)
+            store.remove_job(job_id, job)
+        else:
+            job.pop("planned_outputs", None)
+    if pdel is not None and pdel.get("files"):
+        store.delete_job_files(job)
+    store.save_jobs()
+    if unload:  # a stop frees VRAM at once: both Whisper and the text model
+        models.manager.unload()
+        unload_llm_async()
+    elif job.get("summary") and not _more_summary_jobs():
+        unload_llm_async()  # a file or a batch with summaries is done — the text model is no longer needed
+    if deferred and pdel is None:
+        store.JOB_QUEUE.put(job_id)  # a caller waiting for the result (wait) gets it after the summary
+    else:
+        ev = JOB_EVENTS.pop(job_id, None)
+        if ev:
+            ev.set()
 
 
 def release_blocked(pred):

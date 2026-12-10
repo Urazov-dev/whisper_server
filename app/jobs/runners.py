@@ -1,14 +1,11 @@
 """Local job execution: transcribing a file on the server disk, and the shared batch-summary switch.
-Layer: service (job steps); result files are read, written and deleted through app.results.result_files.
-
-Main: run_local_job (a file; resume after a failure, summary from a ready .md), enter_summary_phase (variant A:
-unload Whisper, put the text model fully on the GPU; also used by url_job and md_summary), outputs_exist
-(also used by app.api and url_job), _paths_after / _outputs_after (files written by an interrupted run).
-Link jobs live in app.jobs.url_job, network retries in app.jobs.retries.
-Depends on: app.jobs.store, app.jobs.summary_step, app.clock.timestamps, app.results.result_files, app.config, app.results.render, app.transcription.audio, app.transcription.transcribe, app.transcription.models, app.summary.llm.
-Easy to break: take load_audio and transcribe_audio as audio_mod.* / transcribe_mod.* (tests patch them
-in those modules); save_jobs as store.*, job_summary as summary_step.*; tests patch run_local_job and enter_summary_phase HERE.
-For local files in a batch the summary is deferred to the end of the queue (summary_deferred).
+Layer: service (job steps); result files go through app.results.result_files.
+Main: run_local_job (resume after a failure, summary from a ready .md, batch summary deferred to the queue end),
+enter_summary_phase (variant A: unload Whisper, text model fully on the GPU; also url_job, md_summary), outputs_exist.
+Depends on: app.jobs.store, app.jobs.summary_step, app.clock.timestamps, app.results.*, app.transcription.*,
+app.summary.llm, app.errors.job_errors.
+Easy to break: load_audio / transcribe_audio as audio_mod.* / transcribe_mod.*, save_jobs as store.*, job_summary as
+summary_step.* (tests patch them there); tests patch run_local_job and enter_summary_phase HERE.
 """
 import logging
 from datetime import datetime
@@ -72,34 +69,65 @@ def run_local_job(job):
     deferred = job.pop("summary_deferred", None)  # batch summary: deferred until all transcriptions are done
     reuse_stem = None
     if td and result_files.all_files(td.get("outputs", [])):
-        md = next((x for x in td["outputs"] if x.endswith(".md")), None)
-        if md:  # summary from the ready .md, without transcribing again and without a duplicate transcript
-            if deferred:
-                enter_summary_phase(job)
-            job["summary_outputs"] = summary_step.job_summary(job, result_files.read_text(md),
-                                                              Path(md).parent, td["stem"], src.name,
-                                                              detected=td.get("summary_lang") or (td.get("info") or {}).get("language"))
-            job.update(status="done", progress=100, outputs=td["outputs"] + job["summary_outputs"],
-                       stage="", **td.get("info", {}))
+        if _summary_from_ready_md(job, td, src, deferred):
             return
         reuse_stem = td["stem"]  # .md was not requested — transcribe again into the same files
-    elif prev_started:
-        planned = job.get("planned_outputs")
-        done = (_paths_after(planned, prev_started) if planned
-                else _outputs_after(Path(job["output_dir"]), src.stem, job["formats"], prev_started))
-        if done:  # the failure happened between writing the files and marking "done"
-            md = next((x for x in done if x.endswith(".md")), None)
-            if job.get("summary") and not job.get("summary_outputs") and md:  # the summary did not get done
-                job["summary_outputs"] = summary_step.job_summary(job, result_files.read_text(md), Path(md).parent,
-                                                                  Path(md).stem, src.name)
-            job.update(status="done", progress=100, outputs=done + (job.get("summary_outputs") or []), stage="")
+    elif prev_started and _finish_interrupted_run(job, src, prev_started):
+        return
+    run = _transcribe_to_files(job, src, reuse_stem)
+    outputs = run["outputs"]
+    if job.get("summary"):
+        if _defer_summary(job, run):
             return
-        for x in planned or []:  # partial files of the interrupted run — otherwise a duplicate with a suffix appears
-            try:
-                if _paths_after([x], prev_started):
-                    result_files.remove_file(x)
-            except OSError:
-                pass
+        store.save_jobs()
+        job["summary_outputs"] = summary_step.job_summary(job, render("md", run["segs"], run["info"], run["meta"]),
+                                                          run["out_dir"], run["stem"], src.name,
+                                                          detected=main_language(run["segs"], run["info"]))
+        outputs += job["summary_outputs"]
+    job.update(status="done", progress=100, outputs=outputs, **run["res"])
+
+
+def _summary_from_ready_md(job, td, src, deferred):
+    """The transcript of an earlier run is on disk: make the summary from its .md, without transcribing again
+    and without a duplicate transcript. False when .md was not requested (the caller transcribes again)."""
+    md = next((x for x in td["outputs"] if x.endswith(".md")), None)
+    if not md:
+        return False
+    if deferred:
+        enter_summary_phase(job)
+    job["summary_outputs"] = summary_step.job_summary(job, result_files.read_text(md),
+                                                      Path(md).parent, td["stem"], src.name,
+                                                      detected=td.get("summary_lang") or (td.get("info") or {}).get("language"))
+    job.update(status="done", progress=100, outputs=td["outputs"] + job["summary_outputs"],
+               stage="", **td.get("info", {}))
+    return True
+
+
+def _finish_interrupted_run(job, src, prev_started):
+    """A resumed job: if the interrupted run wrote all its files, finish the job from them (True).
+    Otherwise delete the partial files it wrote (else a duplicate with a suffix appears) and return False."""
+    planned = job.get("planned_outputs")
+    done = (_paths_after(planned, prev_started) if planned
+            else _outputs_after(Path(job["output_dir"]), src.stem, job["formats"], prev_started))
+    if done:  # the failure happened between writing the files and marking "done"
+        md = next((x for x in done if x.endswith(".md")), None)
+        if job.get("summary") and not job.get("summary_outputs") and md:  # the summary did not get done
+            job["summary_outputs"] = summary_step.job_summary(job, result_files.read_text(md), Path(md).parent,
+                                                              Path(md).stem, src.name)
+        job.update(status="done", progress=100, outputs=done + (job.get("summary_outputs") or []), stage="")
+        return True
+    for x in planned or []:
+        try:
+            if _paths_after([x], prev_started):
+                result_files.remove_file(x)
+        except OSError:
+            pass
+    return False
+
+
+def _transcribe_to_files(job, src, reuse_stem):
+    """Transcribe the file and write every requested format. Returns a dict: segs, info, meta, out_dir, stem,
+    outputs (written paths), res (language, languages, duration for the job)."""
     audio = audio_mod.load_audio(src)
     segs, info = transcribe_mod.transcribe_audio(
         audio, job["model"], job["language"], job["task"], job["prompt"], job["vad_filter"],
@@ -125,24 +153,25 @@ def run_local_job(job):
     shares = language_shares(segs)
     res = dict(language=next(iter(shares), info.language),
                languages={l: round(v, 3) for l, v in shares.items()}, duration=round(info.duration, 1))
-    if job.get("summary"):
-        # transcript ready: if the summary is interrupted, "Run again" / a restart only redo the summary
-        job["transcript_done"] = {"outputs": list(outputs), "stem": stem, "info": res,
-                                  "summary_lang": main_language(segs, info)}
-        if "md" in job["formats"] and store.summary_jobs_queued(exclude=job["id"]):
-            # batch: the summary comes after the other files are transcribed, when Whisper can be unloaded
-            # (from the written .md; without .md there is nothing to defer — summary at once, as before)
-            with JOBS_LOCK:
-                stop = bool(job.get("stop_requested"))
-                if not stop:
-                    job.update(status="queued", summary_deferred=True, progress=50, outputs=list(outputs),
-                               stage="расшифровка готова, саммари — после остальных файлов", **res)
-            if stop:
-                raise JobStopped()
-            store.save_jobs()
-            return
-        store.save_jobs()
-        job["summary_outputs"] = summary_step.job_summary(job, render("md", segs, info, meta), out_dir, stem, src.name,
-                                                          detected=main_language(segs, info))
-        outputs += job["summary_outputs"]
-    job.update(status="done", progress=100, outputs=outputs, **res)
+    return {"segs": segs, "info": info, "meta": meta, "out_dir": out_dir, "stem": stem,
+            "outputs": outputs, "res": res}
+
+
+def _defer_summary(job, run):
+    """Transcript ready: remember it (if the summary is interrupted, "Run again" / a restart only redo the
+    summary). In a batch, put the job back in the queue for the summary after the other files and return True."""
+    job["transcript_done"] = {"outputs": list(run["outputs"]), "stem": run["stem"], "info": run["res"],
+                              "summary_lang": main_language(run["segs"], run["info"])}
+    if "md" not in job["formats"] or not store.summary_jobs_queued(exclude=job["id"]):
+        return False
+    # batch: the summary comes after the other files are transcribed, when Whisper can be unloaded
+    # (from the written .md; without .md there is nothing to defer — summary at once, as before)
+    with JOBS_LOCK:
+        stop = bool(job.get("stop_requested"))
+        if not stop:
+            job.update(status="queued", summary_deferred=True, progress=50, outputs=list(run["outputs"]),
+                       stage="расшифровка готова, саммари — после остальных файлов", **run["res"])
+    if stop:
+        raise JobStopped()
+    store.save_jobs()
+    return True

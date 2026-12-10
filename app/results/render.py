@@ -1,13 +1,10 @@
 """Building result text: md / txt / srt / vtt / json, timecodes, fragment language by alphabet.
 Layer: service (pure formatting, no I/O).
-
-Main: render(fmt, segs, info, meta), render_md, ts (srt/vtt), hms, main_language, language_shares,
-script_lang.
-Depends on: app.clock.timestamps (now_iso for the .md header), app.config (MD_BLOCK_MINUTES,
-MD_PARAGRAPH_GAP, MD_PARAGRAPH_MAX); segs — objects with
-start / end / text, info — with language / duration (as in faster-whisper).
-Easy to break: the .md format (index rows are computed from the header and body line counts — parsed by
-the summary and LLMs); the set of formats must match app.results.formats.OUTPUT_FORMATS.
+Main: render(fmt, segs, info, meta), render_md, ts (srt/vtt), hms, main_language, language_shares, script_lang.
+Depends on: app.clock.timestamps (now_iso), app.config (MD_BLOCK_MINUTES, MD_PARAGRAPH_GAP, MD_PARAGRAPH_MAX);
+segs have start / end / text, info has language / duration (as in faster-whisper).
+Easy to break: the .md format (index rows come from header and body line counts — parsed by the summary and LLMs);
+the set of formats must match app.results.formats.OUTPUT_FORMATS.
 """
 import json
 from pathlib import Path
@@ -70,7 +67,14 @@ def render_md(segs, info, meta):
     block = config.MD_BLOCK_MINUTES * 60
     shares = language_shares(segs)
     main_lang = next(iter(shares), info.language)
-    # paragraphs; a new paragraph also when the language (alphabet) changes
+    body, heads = _md_body(_md_paragraphs(segs, block), block, info.duration, main_lang)
+    head = _md_head(segs, info, meta, shares)
+    return "\n".join(head + _md_index_rows(len(head), heads, len(body)) + ["<!-- INDEX:END -->", ""] + body) + "\n"
+
+
+def _md_paragraphs(segs, block):
+    """Segments grouped into paragraphs: a new one after a pause, at the length limit, at a block border,
+    or when the language (alphabet) changes."""
     paras, cur, cur_lang = [], [], None
     for s in segs:
         sl = script_lang(s.text)
@@ -84,14 +88,18 @@ def render_md(segs, info, meta):
         cur_lang = cur_lang or sl
     if cur:
         paras.append(cur)
-    # body by blocks
-    body, heads = [], []  # heads: (line index in body, heading)
+    return paras
+
+
+def _md_body(paras, block, duration, main_lang):
+    """Body lines by time blocks. Returns (body, heads); heads: (line index in body, block title)."""
+    body, heads = [], []
     current_block = None
     for p in paras:
         b = int(p[0].start // block)
         if b != current_block:
             current_block = b
-            end = min((b + 1) * block, info.duration or (b + 1) * block)
+            end = min((b + 1) * block, duration or (b + 1) * block)
             title = f"{hms(b * block)}–{hms(end)}"
             if body:
                 body.append("")
@@ -101,6 +109,11 @@ def render_md(segs, info, meta):
         pl = script_lang(text)
         tag = f" [{pl}]" if pl and pl != main_lang else ""
         body += [f"**[{hms(p[0].start)}]{tag}** " + text, ""]
+    return body, heads
+
+
+def _md_head(segs, info, meta, shares):
+    """Frontmatter, title and the index table header (rows follow)."""
     src = meta.get("source") or ""
     head = [
         "---",
@@ -129,15 +142,19 @@ def render_md(segs, info, meta):
         "| Строки | Время |",
         "|---|---|",
     ]
-    head = [h for h in head if h is not None]
-    prefix_len = len(head) + len(heads) + 2  # index rows + END + blank line
-    total = prefix_len + len(body)
+    return [h for h in head if h is not None]
+
+
+def _md_index_rows(head_len, heads, body_len):
+    """Index rows "| start–end | title |" with 1-based line numbers of the whole file."""
+    prefix_len = head_len + len(heads) + 2  # index rows + END + blank line
+    total = prefix_len + body_len
     rows = []
     for i, (pos, title) in enumerate(heads):
         start = prefix_len + pos + 1
         end = (prefix_len + heads[i + 1][0]) if i + 1 < len(heads) else total
         rows.append(f"| {start}–{end} | {title} |")
-    return "\n".join(head + rows + ["<!-- INDEX:END -->", ""] + body) + "\n"
+    return rows
 
 
 def render(fmt, segs, info, meta):

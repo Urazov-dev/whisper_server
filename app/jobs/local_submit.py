@@ -1,13 +1,10 @@
 """Queueing local files: a file or a folder on the server disk becomes one job per audio/video file.
-Layer: service (which files, where results go, what to skip, which hints); file system reads go through
-app.files.local_files, results-exist checks through runners.outputs_exist.
-
-Main: submit_local(src, ...) -> (jobs, events, skipped); NoAudioFiles — a folder without audio/video files.
-Rules: a folder skips files that already have results unless skip_existing=False or overwrite; output_dir mirrors the
-folder structure below src; prompt / hotwords from the request win over hint files (source "request").
+Layer: service (which files, where results go, what to skip, which hints); reads go through app.files.local_files.
+Main: submit_local(src, ...) -> (jobs, events, skipped); NoAudioFiles. A folder skips files with results unless
+skip_existing=False or overwrite; output_dir mirrors the folder; request prompt / hotwords win over hint files.
 Depends on: app.files.local_files, app.jobs.worker (enqueue_job), app.jobs.runners (outputs_exist), app.jobs.store
 (prune_jobs), app.config (AUDIO_EXTS, PROMPT_FILE, HOTWORDS_FILE as config.X).
-Easy to break: check_allowed_path stays in the transport and must run before this; the skip default differs for a
+Easy to break: check_allowed_path stays in the transport and runs before this; the skip default differs for a
 file (False) and a folder (True).
 """
 import logging
