@@ -1,12 +1,12 @@
 """Job storage: JOBS, locks, the queue, saving to STATE_FILE and restoring after a restart.
-Layer: shared state (owns JOBS, the queue and the locks). Known mix: also the adapter for
-deleting result files. The state file itself is written and read by app.jobs.state_file.
+Layer: shared state (owns JOBS, the queue and the locks). The state file goes through
+app.jobs.state_file, result files through app.result_files.
 
 Main: JOBS/JOB_EVENTS/JOB_QUEUE/JOBS_LOCK/STATE_LOCK, save_jobs (snapshot + state_file.write_jobs under STATE_LOCK),
 add_job (new job: list, event, queue), summary_jobs_queued, restore_jobs, prune_jobs, public (API response
 without internal keys), job_summary (summary for a job),
-delete_job_files/_job_result_paths/prune_empty_dirs (result files; restore_jobs needs them).
-Depends on: app.config, app.render, app.errors, app.summary.summarize, app.jobs.state_file. No other app.jobs modules here (cycle).
+delete_job_files/_job_result_paths (which result files a job owns; restore_jobs needs them).
+Depends on: app.config, app.render, app.errors, app.summary.summarize, app.jobs.state_file, app.result_files. No other app.jobs modules here (cycle).
 Easy to break: JOBS/JOBS_LOCK/JOB_EVENTS — one object per process (never recreate); tests patch JOB_QUEUE,
 so read it only as store.JOB_QUEUE; save_jobs/job_summary — through this module.
 """
@@ -17,7 +17,7 @@ import re
 import threading
 from pathlib import Path
 
-from app import config
+from app import config, result_files
 from app.errors import JobStopped
 from app.jobs import state_file
 from app.render import now_iso
@@ -142,26 +142,6 @@ def prune_jobs():
     save_jobs()
 
 
-def prune_empty_dirs(d):
-    """Delete a results folder only if no files are left in it (and its subfolders) — rmtree is not
-    used: the folder may hold other files (uploads, results of other jobs).
-    The storage and day folders (INBOX/<date>) are never deleted."""
-    inbox = Path(config.INBOX_DIR).resolve()
-    try:
-        root = Path(d).resolve()
-        if root == inbox or root.parent == inbox or inbox not in root.parents or not root.is_dir():
-            return False
-        for sub in sorted((x for x in root.rglob("*") if x.is_dir()), key=lambda x: -len(x.parts)):
-            try:
-                sub.rmdir()  # only an empty one
-            except OSError:
-                pass
-        root.rmdir()
-        return True
-    except OSError:
-        return False
-
-
 def _job_result_paths(job):
     """Result files and folders of a job (all runs, including unfinished and replaced ones).
     The source (job["path"]) is never included; folders only inside INBOX_DIR."""
@@ -200,13 +180,12 @@ def delete_job_files(job):
     n = 0
     for f in files:
         try:
-            if Path(f).is_file():
-                Path(f).unlink()
+            if result_files.remove_file(f):
                 n += 1
         except OSError:
             log.warning("job %s: cannot delete %s", job["id"], f)
     for d in dirs:
-        if prune_empty_dirs(d):
+        if result_files.prune_empty_dirs(d, config.INBOX_DIR):
             n += 1
     log.info("job %s: deleted %d result file(s)/folder(s)", job["id"], n)
     return n

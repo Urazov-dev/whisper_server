@@ -1,18 +1,19 @@
 """Job "summary from a ready .md": no transcription, Whisper is not needed.
-Layer: service (summary-only job). Known mix: read_md reads the file itself.
+Layer: service (summary-only job); read_md reads the file through app.result_files.
 
 Main: read_md(path) — the .md text or MdError (no file, larger than MAX_MD_BYTES, not UTF-8, empty);
 enqueue_md_summary(md_path, out_dir, deferred) — a kind="md" job in the shared queue; run_md_job(job) — its
 execution by the worker: the summary via the same store.job_summary, progress 0–100, a summary error = a job error.
 Several .md at once form a batch (deferred=True): before the summaries enter_summary_phase unloads Whisper and puts
 the text model fully on the GPU, as for an audio batch (variant A).
-Depends on: app.jobs.store, app.jobs.runners (enter_summary_phase), app.render, app.summary.summarize.
+Depends on: app.jobs.store, app.result_files, app.jobs.runners (enter_summary_phase), app.render, app.summary.summarize.
 Easy to break: the result is summary_<name>.<format> next to the .md (write_summary overwrites a same-named one).
 """
 import logging
 import uuid
 from pathlib import Path
 
+from app import result_files
 from app.jobs import runners, store
 from app.render import now_iso
 from app.summary.summarize import _md_lang, _summary_lang
@@ -29,9 +30,9 @@ class MdError(ValueError):
 def read_md(path):
     p = Path(path)
     try:
-        if p.stat().st_size > MAX_MD_BYTES:
+        if result_files.size(p) > MAX_MD_BYTES:
             raise MdError(f"{p.name}: больше {MAX_MD_BYTES // (1024 * 1024)} МБ")
-        text = p.read_bytes().decode("utf-8-sig")
+        text = result_files.read_bytes(p).decode("utf-8-sig")
     except FileNotFoundError:
         raise MdError(f"{p.name}: файл не найден") from None
     except UnicodeDecodeError:

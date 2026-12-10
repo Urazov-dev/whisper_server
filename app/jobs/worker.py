@@ -1,6 +1,6 @@
 """Queue and worker: background threads, queueing jobs, stop, rerun, delete.
 Layer: service (queue rules, stop / rerun / delete); start() starts the threads and is called
-only by the entry point. Known mix: deletes job files itself.
+only by the entry point. Files are deleted through app.result_files.
 
 Main: job_worker (takes a job from store.JOB_QUEUE, calls runners.run_local_job, url_job.run_url_job or md_summary.run_md_job, handles JobStopped/
 YtBlocked/errors), retry_loop + release_blocked (jobs deferred by a YouTube block), enqueue_job/
@@ -20,7 +20,7 @@ from pathlib import Path
 from fastapi import HTTPException
 
 import app.summary.llm as llm_mod
-from app import config, models
+from app import config, models, result_files
 from app.errors import JobStopped, YtBlocked, err_text
 from app.jobs import md_summary, runners, store, url_job
 from app.jobs.store import JOB_EVENTS, JOBS, JOBS_LOCK
@@ -49,13 +49,13 @@ def drop_replaced(job):
     keep = {str(Path(x).resolve()).lower() for x in (job.get("outputs") or []) + (job.get("written_files") or [])}
     for x in (old.get("files") or []) + (old.get("written") or []):
         try:
-            if str(Path(x).resolve()).lower() not in keep and Path(x).is_file():
-                Path(x).unlink()
+            if str(Path(x).resolve()).lower() not in keep:
+                result_files.remove_file(x)
         except OSError:
             log.warning("job %s: cannot remove old result %s", job["id"], x)
     d = old.get("dir")
     if d and str(Path(d).resolve()).lower() != str(Path(job.get("output_dir") or "").resolve()).lower():
-        store.prune_empty_dirs(d)
+        result_files.prune_empty_dirs(d, config.INBOX_DIR)
     log.info("job %s: previous result replaced", job["id"])
 
 
