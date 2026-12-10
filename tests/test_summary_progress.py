@@ -17,6 +17,7 @@ import app.summary.summarize as summ
 from app import config
 from app.transcription import audio as audio_mod
 from app.jobs import store
+from app.jobs import summary_step
 from app.transcription import transcribe as transcribe_mod
 from app.jobs import worker as worker_mod
 from test_summary import (  # summary fixtures and helpers (same module, same fakes)
@@ -156,7 +157,7 @@ def test_job_summary_progress_stays_in_item_slice(ws, llm_srv, monkeypatch, tmp_
     llm_srv.reply = ["w"] * 60
     job = Rec(make_job(ws, out_dir=tmp_path))
     base, span = (i * 100 + 50) / n, 50 / n
-    store.job_summary(job, "текст", tmp_path, "lec", "lec.mp4", base=base, span=span)
+    summary_step.job_summary(job, "текст", tmp_path, "lec", "lec.mp4", base=base, span=span)
     assert job.hist[0] == int(base)
     assert all(int(base) <= p <= int(base + span) for p in job.hist), job.hist
     assert job.hist == sorted(job.hist)
@@ -166,14 +167,14 @@ def test_job_summary_default_slice_is_second_half(ws, llm_srv, monkeypatch, tmp_
     fine_progress(ws, monkeypatch)
     llm_srv.reply = ["w"] * 60
     job = Rec(make_job(ws, out_dir=tmp_path))
-    store.job_summary(job, "текст", tmp_path, "lec", "lec.mp3")
+    summary_step.job_summary(job, "текст", tmp_path, "lec", "lec.mp3")
     assert job.hist[0] == 50 and all(50 <= p < 100 for p in job.hist)
 
 
 def test_job_summary_error_leaves_progress_at_slice_start(ws, llm_srv, tmp_path):
     llm_srv.chat_code = 500
     job = Rec(make_job(ws, out_dir=tmp_path))
-    assert store.job_summary(job, "текст", tmp_path, "lec", "lec.mp3") == []
+    assert summary_step.job_summary(job, "текст", tmp_path, "lec", "lec.mp3") == []
     assert job["summary_error"]
     assert job.hist == [50]  # an error does not move the bar back and does not set 100
 
@@ -250,12 +251,12 @@ def test_url_multi_item_summary_progress_slices_per_item(ws, url_env, monkeypatc
 def test_url_single_summary_only_rerun_after_stop_starts_at_50(ws, url_env, monkeypatch, wait_for):
     """A single link: a stop during the summary → "Run again" only makes the summary, the bar from 50."""
     seen = []
-    real_js = store.job_summary
+    real_js = summary_step.job_summary
 
     def spy(job, *a, **kw):
         seen.append(kw.get("base"))
         return real_js(job, *a, **kw)
-    monkeypatch.setattr(store, "job_summary", spy)
+    monkeypatch.setattr(summary_step, "job_summary", spy)
     url_env.items = url_items("lec.mp4")
     bind = stop_when_chatting(url_env.llm)
     job, ev = ws.enqueue_url_job("https://example.com/v/0", "large-v3", ["md"], None, "transcribe", None,
@@ -307,21 +308,21 @@ def test_summarize_russian_has_no_iso_hint(ws, llm_srv):
 
 def test_job_summary_detected_de_asks_for_de(ws, llm_srv, tmp_path):
     job = Rec(make_job(ws, out_dir=tmp_path, lang="en"))
-    store.job_summary(job, "Guten Tag", tmp_path, "lec", "lec.mp3", detected="de")
+    summary_step.job_summary(job, "Guten Tag", tmp_path, "lec", "lec.mp3", detected="de")
     assert "(ISO code 'de')" in llm_srv.requests[-1][1]["messages"][0]["content"]
 
 
 def test_job_summary_explicit_ru_but_detected_en_writes_english(ws, llm_srv, tmp_path):
     """The language set at launch does not decide: English was recorded — the summary is in English."""
     job = Rec(make_job(ws, out_dir=tmp_path, lang="ru"))
-    store.job_summary(job, "Hello world", tmp_path, "lec", "lec.mp3", detected="en")
+    summary_step.job_summary(job, "Hello world", tmp_path, "lec", "lec.mp3", detected="en")
     sys_msg = llm_srv.requests[-1][1]["messages"][0]["content"]
     assert "always write the summary in English" in sys_msg
 
 
 def test_job_summary_missing_detection_uses_job_language(ws, llm_srv, tmp_path):
     job = Rec(make_job(ws, out_dir=tmp_path, lang="ru", language="ru"))
-    store.job_summary(job, "Привет", tmp_path, "lec", "lec.mp3", detected=None)
+    summary_step.job_summary(job, "Привет", tmp_path, "lec", "lec.mp3", detected=None)
     assert "конспект всегда пиши по-русски" in llm_srv.requests[-1][1]["messages"][0]["content"]
 
 
@@ -730,7 +731,7 @@ def test_summary_lang_invalid_codes_never_reach_prompt(ws, job_lang, detected, e
 
 def test_invalid_detected_code_gives_english_prompt_without_iso_hint(ws, llm_srv, tmp_path):
     job = Rec(make_job(ws, out_dir=tmp_path, lang="auto"))
-    store.job_summary(job, "Hello", tmp_path, "lec", "lec.mp3", detected="x'}]; drop")
+    summary_step.job_summary(job, "Hello", tmp_path, "lec", "lec.mp3", detected="x'}]; drop")
     sys_msg = llm_srv.requests[-1][1]["messages"][0]["content"]
     assert "always write the summary in English" in sys_msg and "ISO code" not in sys_msg
     assert job["summary_lang"] == "en"
@@ -739,14 +740,14 @@ def test_invalid_detected_code_gives_english_prompt_without_iso_hint(ws, llm_srv
 def test_job_summary_reads_language_from_md_frontmatter_when_undetected(ws, llm_srv, tmp_path):
     md_text = "---\nsource: lec.mp3\nlanguage: de\n---\n\n**[00:00:01]** Guten Tag"
     job = Rec(make_job(ws, out_dir=tmp_path, lang="auto"))
-    store.job_summary(job, md_text, tmp_path, "lec", "lec.mp3")
+    summary_step.job_summary(job, md_text, tmp_path, "lec", "lec.mp3")
     assert "(ISO code 'de')" in llm_srv.requests[-1][1]["messages"][0]["content"]
     assert job["summary_lang"] == "de"
 
 
 def test_frontmatter_without_language_falls_back_to_en(ws, llm_srv, tmp_path):
     job = Rec(make_job(ws, out_dir=tmp_path, lang="auto"))
-    store.job_summary(job, "---\nsource: x\n---\ntext", tmp_path, "lec", "lec.mp3")
+    summary_step.job_summary(job, "---\nsource: x\n---\ntext", tmp_path, "lec", "lec.mp3")
     assert job["summary_lang"] == "en"
 
 

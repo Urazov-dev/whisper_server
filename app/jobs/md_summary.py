@@ -4,10 +4,11 @@ Layer: service (summary-only job); read_md reads the file through app.results.re
 Main: read_md(path) — the .md text or MdError (no file, not a file, unreadable, larger than MAX_MD_BYTES,
 not UTF-8, empty);
 enqueue_md_summary(md_path, out_dir, deferred) — a kind="md" job in the shared queue; run_md_job(job) — its
-execution by the worker: the summary via the same store.job_summary, progress 0–100, a summary error = a job error.
+execution by the worker: the summary via the same summary_step.job_summary, progress 0–100, a summary error = a job error.
 Several .md at once form a batch (deferred=True): before the summaries enter_summary_phase unloads Whisper and puts
 the text model fully on the GPU, as for an audio batch (variant A).
-Depends on: app.jobs.store, app.results.result_files, app.jobs.runners (enter_summary_phase), app.results.render, app.summary.summarize.
+Depends on: app.jobs.store, app.jobs.summary_step, app.clock.timestamps, app.results.result_files, app.jobs.runners
+(enter_summary_phase), app.summary.summarize.
 Easy to break: the result is summary_<name>.<format> next to the .md (write_summary overwrites a same-named one).
 """
 import logging
@@ -15,8 +16,8 @@ import uuid
 from pathlib import Path
 
 from app.results import result_files
-from app.jobs import runners, store
-from app.results.render import now_iso
+from app.jobs import runners, store, summary_step
+from app.clock.timestamps import now_iso
 from app.summary.summarize import _md_lang, _summary_lang
 
 log = logging.getLogger("whisper")
@@ -73,7 +74,7 @@ def run_md_job(job):
         runners.enter_summary_phase(job)
     job.pop("summary_error", None)
     # summary language: from the .md header (language:), otherwise the one chosen on the page (summary_lang), not en
-    outputs = store.job_summary(job, text, Path(job["output_dir"]), md.stem, md.name, base=0, span=100,
+    outputs = summary_step.job_summary(job, text, Path(job["output_dir"]), md.stem, md.name, base=0, span=100,
                                 detected=_md_lang(text) or job.get("summary_lang"))
     if not outputs:  # a summary-only job has no other result — this is a job error
         raise RuntimeError(job.pop("summary_error", None) or "саммари не сделано")

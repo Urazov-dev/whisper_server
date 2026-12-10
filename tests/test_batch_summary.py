@@ -18,6 +18,7 @@ from app.transcription import models as models_mod
 from app.transcription import transcribe as transcribe_mod
 from app.errors import JobStopped
 from app.jobs import runners, store, url_job
+from app.jobs import summary_step
 from app.jobs import worker as worker_mod
 
 from test_summary import (  # fixtures and helpers of the same tests
@@ -268,13 +269,13 @@ def test_url_batch_one_item_transcription_fails_others_summarised(ws, url_env, m
 def test_url_batch_one_summary_fails_others_still_summarised(ws, url_env, monkeypatch):
     url_env.items = url_items("a.mp4", "b.mp4", "c.mp4")
     marked_transcribe(monkeypatch)
-    orig = store.summarize_md
+    orig = summary_step.summarize_md
 
     def flaky(md_text, *a, **kw):
         if "b.mp4" in md_text:
             raise RuntimeError("модель недоступна")
         return orig(md_text, *a, **kw)
-    monkeypatch.setattr(store, "summarize_md", flaky)
+    monkeypatch.setattr(summary_step, "summarize_md", flaky)
     job, ev = ws.enqueue_url_job("https://example.com/list", "large-v3", ["md"], "ru", "transcribe", None,
                                  None, True, False, summary=True, summary_lang="ru")
     assert ev.wait(10) and job["status"] == "done", job.get("error")

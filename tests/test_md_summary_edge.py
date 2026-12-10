@@ -17,6 +17,7 @@ from app import config
 from app.transcription import models as models_mod, transcribe as transcribe_mod
 from app.files import uploads
 from app.jobs import md_summary, store, worker as worker_mod
+from app.jobs import summary_step
 from test_md_summary import MD, enqueue_md, post_md  # helpers of the same tests
 from test_summary import (  # fixtures and helpers of the summary tests
     FakeManager, _idle_worker, asgi_call, enqueue_local, llm_srv, local_env, multipart, needs_node,
@@ -61,7 +62,7 @@ def spy(monkeypatch, env):
     """Order of steps: ("tr", label) transcription, ("sum", name) summary, ("whisper_unload",) Whisper unload."""
     order = []
     prev_tr = transcribe_mod.transcribe_audio  # already replaced by the fake from local_env (with gates)
-    real_js = store.job_summary
+    real_js = summary_step.job_summary
     real_unload = env.mgr.unload
 
     def tr(audio, *a, label="", **kw):
@@ -78,7 +79,7 @@ def spy(monkeypatch, env):
         return real_unload(*a, **kw)
 
     monkeypatch.setattr(transcribe_mod, "transcribe_audio", tr)
-    monkeypatch.setattr(store, "job_summary", js)
+    monkeypatch.setattr(summary_step, "job_summary", js)
     monkeypatch.setattr(env.mgr, "unload", unload)
     return order
 

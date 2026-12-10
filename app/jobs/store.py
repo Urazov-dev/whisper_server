@@ -5,25 +5,23 @@ app.jobs.state_file, result files through app.results.result_files.
 Main: JOBS/JOB_EVENTS/JOB_QUEUE/JOBS_LOCK/STATE_LOCK, save_jobs (snapshot + state_file.write_jobs under STATE_LOCK;
 an unread state file is first set aside as .locked-<time>, the save is skipped while that fails),
 add_job (new job: list, event, queue), summary_jobs_queued, restore_jobs, prune_jobs, public (API response
-without internal keys), job_summary (summary for a job),
+without internal keys),
 delete_job_files/_job_result_paths (which result files a job owns; restore_jobs needs them).
-Depends on: app.config, app.results.render, app.errors, app.summary.summarize, app.jobs.state_file, app.results.result_files. No other app.jobs modules here (cycle).
+Depends on: app.config, app.clock.timestamps, app.jobs.state_file, app.results.result_files. No other app.jobs
+modules and no services here (shared state; the summary step is app.jobs.summary_step).
 Easy to break: JOBS/JOBS_LOCK/JOB_EVENTS — one object per process (never recreate); tests patch JOB_QUEUE,
-so read it only as store.JOB_QUEUE; save_jobs/job_summary — through this module.
+so read it only as store.JOB_QUEUE; save_jobs — through this module.
 """
 import logging
 import os
 import queue
-import re
 import threading
 from pathlib import Path
 
 from app import config
 from app.results import result_files
-from app.errors import JobStopped
+from app.clock.timestamps import now_iso
 from app.jobs import state_file
-from app.results.render import now_iso
-from app.summary.summarize import _md_lang, summarize_md, write_summary
 
 log = logging.getLogger("whisper")
 
@@ -228,37 +226,3 @@ def _remove_job(job_id, job):
     """Remove a job from the list (under the caller's JOBS_LOCK) — files are deleted afterwards, outside the lock."""
     job["status"] = "removed"  # a wait=true response will show the job was removed
     JOBS.pop(job_id, None)
-
-
-def summary_lang_for(job, detected=None):
-    """Summary language = the language Whisper detected (the recording's main language), any. If unknown
-    (finishing after a failure) — the finished job's language or the one set at start; otherwise en."""
-    for l in (detected, job.get("language")):
-        l = (l or "").strip().lower()
-        if l not in ("auto", "multi") and re.fullmatch(r"[a-z]{2,3}(-[a-z]+)?", l):
-            return l
-    return "en"
-
-
-def job_summary(job, md_text, out_dir, stem, where, base=50, span=50, detected=None):
-    """Summary for a job with summary=true. A model error does not ruin the transcript: the text goes to
-    job["summary_error"], [] is returned. A stop (JobStopped) is re-raised."""
-    lang = summary_lang_for(job, detected or _md_lang(md_text))
-    job["summary_lang"] = lang  # the actual summary language (visible in GET /v1/jobs)
-    job["stage"] = f"делаю саммари: {where}"
-    # job progress: transcription is the first half, the summary the second (base..base+span)
-    job["progress"] = int(base)
-    try:
-        text = summarize_md(md_text, lang, should_stop=_stop_check(job),
-                            progress=lambda f: job.__setitem__("progress", int(base + span * f)))
-        if not text:
-            raise RuntimeError("модель вернула пустой ответ")
-        return write_summary(text, out_dir, stem, job["formats"], lang, where)
-    except JobStopped:
-        raise
-    except Exception as e:
-        if job.get("stop_requested"):
-            raise JobStopped() from e
-        log.exception("job %s: summary failed for %s", job["id"], where)
-        job["summary_error"] = str(e)
-        return []
