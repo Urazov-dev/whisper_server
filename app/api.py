@@ -1,11 +1,12 @@
 """HTTP API: the FastAPI application (app) and all endpoints, request models, the web page.
 Layer: transport (FastAPI endpoints). File access goes through adapters: app.files.local_files (local paths),
-app.files.uploads (uploads, the temp file), app.files.web_page (the page); queueing local files is app.jobs.local_submit.
+app.files.uploads (uploads, the temp file), app.files.web_page (the page), app.results.result_files (result
+files); queueing local files is app.jobs.local_submit.
 
 Main: app, check_auth/resolve_model/parse_formats/check_allowed_path, /v1/local/transcribe, /v1/url/transcribe,
-/v1/upload, /v1/jobs* (thin wrappers over app.jobs.worker), /v1/cookies, /v1/audio/transcriptions, /, /health, /unload.
+/v1/upload, /v1/jobs* (thin wrappers over app.jobs.worker; _job_errors: its errors -> 404 / 409), /v1/cookies, /v1/audio/transcriptions, /, /health, /unload.
 New endpoint groups go to app.routes.* (APIRouter); only include_router here.
-Depends on: app.auth, app.files.uploads, app.files.web_page, app.routes, app.jobs.{store,local_submit,worker}, app.files.local_files, app.transcription.models, app.transcription.audio, app.transcription.transcribe, app.results.render, app.config.
+Depends on: app.auth, app.files.uploads, app.files.web_page, app.routes, app.jobs.{store,local_submit,worker}, app.files.local_files, app.transcription.models, app.transcription.audio, app.transcription.transcribe, app.results.render, app.results.result_files, app.config.
 Easy to break: tests patch check_allowed_path here, but load_audio/transcribe_audio in app.transcription.audio/app.transcription.transcribe
 (called as audio_mod.*/transcribe_mod.*); status codes, error texts and the order of checks (key -> path -> model).
 This module must not import whisper_server; the worker is not started here (whisper_server starts it).
@@ -14,6 +15,7 @@ import json
 import logging
 import os
 import re
+from contextlib import contextmanager
 from pathlib import Path
 from typing import List, Optional
 
@@ -30,6 +32,7 @@ from app.jobs import local_submit, store, worker
 from app.jobs.store import JOBS
 from app.routes import md_summary as md_routes
 from app.results.render import render
+from app.results import result_files
 from app.sources.youtube import NotSignedIn, has_cookies, write_cookies_file
 
 log = logging.getLogger("whisper")
@@ -117,13 +120,25 @@ def get_job(job_id: str, authorization: str = Header(None)):
     return store.public(job)
 
 
+@contextmanager
+def _job_errors():
+    """Job service errors as HTTP answers: no such job — 404, wrong status — 409 (same texts as before)."""
+    try:
+        yield
+    except worker.JobNotFound:
+        raise HTTPException(404, "Job not found") from None
+    except worker.JobStateConflict as e:
+        raise HTTPException(409, str(e)) from None
+
+
 @app.delete("/v1/jobs/{job_id}")
 def delete_job(job_id: str, files: bool = False, authorization: str = Header(None)):
     """Removes a job from the list. Queued — taken off (the worker skips it). Running — stopped
     and removed after the stop (response "pending": true). files=true — also delete result files
     (the source is never touched); without it the files stay on disk."""
     check_auth(authorization)
-    return worker.delete(job_id, files)
+    with _job_errors():
+        return worker.delete(job_id, files)
 
 
 @app.post("/v1/jobs/{job_id}/stop")
@@ -132,7 +147,8 @@ def stop_job(job_id: str, authorization: str = Header(None)):
     then the model is unloaded from VRAM. The job can be started again: POST /v1/jobs/{id}/rerun
     (a folder link continues with the next unfinished file, the current file starts over)."""
     check_auth(authorization)
-    return worker.stop(job_id)
+    with _job_errors():
+        return worker.stop(job_id)
 
 
 @app.post("/v1/jobs/stop-all")
@@ -147,7 +163,8 @@ def stop_all_jobs(authorization: str = Header(None)):
 def rerun_job(job_id: str, authorization: str = Header(None)):
     """Queue a stopped or failed job again (at the end of the queue)."""
     check_auth(authorization)
-    return {"ok": True, "job": store.public(worker.rerun(job_id))}
+    with _job_errors():
+        return {"ok": True, "job": store.public(worker.rerun(job_id))}
 
 
 @app.get("/v1/jobs")
@@ -199,7 +216,7 @@ def job_result(job_id: str, fmt: str = "md", authorization: str = Header(None), 
     sm = job.get("summary_outputs") or []
     files = sm if summary else [o for o in job["outputs"] if o not in sm]
     path = next((o for o in files if ext and o.endswith(ext)), None)
-    if not path or not Path(path).is_file():
+    if not path or not result_files.is_file(path):
         raise HTTPException(404, f"No {fmt} output for this job")
     if fmt == "zip":
         return FileResponse(path, media_type="application/zip", filename=Path(path).name)
