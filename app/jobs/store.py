@@ -1,26 +1,25 @@
 """Job storage: JOBS, locks, the queue, saving to STATE_FILE and restoring after a restart.
 Layer: shared state (owns JOBS, the queue and the locks). Known mix: also the adapter for
-STATE_FILE and for deleting result files.
+deleting result files. The state file itself is written and read by app.jobs.state_file.
 
-Main: JOBS/JOB_EVENTS/JOB_QUEUE/JOBS_LOCK/STATE_LOCK, save_jobs (tmp + replace under STATE_LOCK),
+Main: JOBS/JOB_EVENTS/JOB_QUEUE/JOBS_LOCK/STATE_LOCK, save_jobs (snapshot + state_file.write_jobs under STATE_LOCK),
 add_job (new job: list, event, queue), summary_jobs_queued, restore_jobs, prune_jobs, public (API response
 without internal keys), job_summary (summary for a job),
 delete_job_files/_job_result_paths/prune_empty_dirs (result files; restore_jobs needs them).
-Depends on: app.config, app.render, app.errors, app.summary.summarize. No other app.jobs modules here (cycle).
+Depends on: app.config, app.render, app.errors, app.summary.summarize, app.jobs.state_file. No other app.jobs modules here (cycle).
 Easy to break: JOBS/JOBS_LOCK/JOB_EVENTS — one object per process (never recreate); tests patch JOB_QUEUE,
-so read it only as store.JOB_QUEUE; save_jobs/json/job_summary — through this module.
+so read it only as store.JOB_QUEUE; save_jobs/job_summary — through this module.
 """
-import json
 import logging
 import os
 import queue
 import re
 import threading
-import time
 from pathlib import Path
 
 from app import config
 from app.errors import JobStopped
+from app.jobs import state_file
 from app.render import now_iso
 from app.summary.summarize import _md_lang, summarize_md, write_summary
 
@@ -46,20 +45,6 @@ def public(job):
                                                      "transcript_done", "replaces", "pending_delete", "written_files")}
 
 
-def _replace_with_retry(tmp, dst, attempts=5, pause=0.08):
-    """os.replace with retries: on Windows the target is briefly held by an antivirus/indexer (PermissionError,
-    WinError 5/32/33). Up to ~0.3 s in total; the last error is raised."""
-    for attempt in range(attempts):
-        try:
-            os.replace(tmp, dst)
-            return
-        except OSError as e:
-            transient = isinstance(e, PermissionError) or getattr(e, "winerror", None) in (5, 32, 33)
-            if not transient or attempt == attempts - 1:
-                raise
-            time.sleep(pause)
-
-
 def save_jobs():
     """Atomically writes the job list to STATE_FILE (tmp + replace). Do not call under JOBS_LOCK."""
     if not config.STATE_FILE:
@@ -68,13 +53,7 @@ def save_jobs():
         with JOBS_LOCK:
             snap = [dict(j) for j in JOBS.values() if j.get("status") in PERSIST_STATUSES]
         try:
-            data = json.dumps({"version": 1, "saved": now_iso(), "jobs": snap}, ensure_ascii=False)
-            tmp = config.STATE_FILE + ".tmp"
-            with open(tmp, "w", encoding="utf-8") as f:
-                f.write(data)
-                f.flush()
-                os.fsync(f.fileno())
-            _replace_with_retry(tmp, config.STATE_FILE)
+            state_file.write_jobs(config.STATE_FILE, snap, now_iso())
         except Exception:
             log.exception("Cannot save job state to %s", config.STATE_FILE)
 
@@ -82,19 +61,15 @@ def save_jobs():
 def restore_jobs():
     """At start: finished and failed jobs go back to the list (result links keep working),
     unfinished ones (queued / interrupted while running) go back to the queue. Returns the number resumed."""
-    if not config.STATE_FILE or not os.path.isfile(config.STATE_FILE):
+    if not config.STATE_FILE:
         return 0
     try:
-        with open(config.STATE_FILE, encoding="utf-8") as f:
-            saved = json.load(f).get("jobs", [])
-        if not isinstance(saved, list):
-            raise ValueError("jobs is not a list")
+        saved = state_file.read_jobs(config.STATE_FILE)
     except Exception:
         log.exception("Cannot read job state %s, renaming it to .bad", config.STATE_FILE)
-        try:
-            os.replace(config.STATE_FILE, config.STATE_FILE + ".bad")
-        except OSError:
-            pass
+        state_file.quarantine(config.STATE_FILE)
+        return 0
+    if saved is None:
         return 0
     resume, purge = [], []
     with JOBS_LOCK:
