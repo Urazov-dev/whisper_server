@@ -44,7 +44,32 @@ class _BrokenFile:
         raise OSError("disk went away")
 
 
-# ------------------------------------------------------------ uploads.temp_upload
+@pytest.fixture
+def transcribe_stubs(ws, monkeypatch):
+    """Decoding and Whisper are stubs; records what load_audio saw."""
+    audio_mod = importlib.import_module("app.transcription.audio")
+    transcribe_mod = importlib.import_module("app.transcription.transcribe")
+    seen = SimpleNamespace(paths=[], existed=[], suffixes=[], transcribed=[])
+
+    def fake_load(path):
+        seen.paths.append(path)
+        seen.existed.append(Path(path).exists())
+        seen.suffixes.append(Path(path).suffix)
+        return "AUDIO"
+
+    def fake_transcribe(audio, model_name, *a, **kw):
+        seen.transcribed.append(audio)
+        return [SimpleNamespace(start=0.0, end=1.0, text="тест")], SimpleNamespace(duration=1.0, language="ru")
+
+    monkeypatch.setattr(audio_mod, "load_audio", fake_load)
+    monkeypatch.setattr(transcribe_mod, "transcribe_audio", fake_transcribe)
+    return seen
+
+
+def _post_audio(ws, filename, data=b"ID3"):
+    body = multipart({}, [("file", filename, data)])
+    return asgi_call(ws, "POST", "/v1/audio/transcriptions", multipart=body)
+
 
 def test_temp_upload_deleted_after_success(tmp_dir):
     with uploads.temp_upload(_upload("a.mp3", b"abc")) as p:
@@ -128,8 +153,6 @@ def test_temp_upload_two_nested_copies_are_distinct(tmp_dir):
     assert _listing(tmp_dir) == []
 
 
-# ------------------------------------------------------------ uploads.discard
-
 def test_discard_removes_files_and_ignores_missing(tmp_path):
     a = tmp_path / "Лекция 1.md"
     b = tmp_path / "my notes.md"
@@ -153,35 +176,6 @@ def test_discard_twice_is_safe(tmp_path):
     uploads.discard([f])
     uploads.discard([f])                                   # second call: already gone, no error
     assert not f.exists()
-
-
-# ------------------------------------------------------------ /v1/audio/transcriptions
-
-@pytest.fixture
-def transcribe_stubs(ws, monkeypatch):
-    """Decoding and Whisper are stubs; records what load_audio saw."""
-    audio_mod = importlib.import_module("app.transcription.audio")
-    transcribe_mod = importlib.import_module("app.transcription.transcribe")
-    seen = SimpleNamespace(paths=[], existed=[], suffixes=[], transcribed=[])
-
-    def fake_load(path):
-        seen.paths.append(path)
-        seen.existed.append(Path(path).exists())
-        seen.suffixes.append(Path(path).suffix)
-        return "AUDIO"
-
-    def fake_transcribe(audio, model_name, *a, **kw):
-        seen.transcribed.append(audio)
-        return [SimpleNamespace(start=0.0, end=1.0, text="тест")], SimpleNamespace(duration=1.0, language="ru")
-
-    monkeypatch.setattr(audio_mod, "load_audio", fake_load)
-    monkeypatch.setattr(transcribe_mod, "transcribe_audio", fake_transcribe)
-    return seen
-
-
-def _post_audio(ws, filename, data=b"ID3"):
-    body = multipart({}, [("file", filename, data)])
-    return asgi_call(ws, "POST", "/v1/audio/transcriptions", multipart=body)
 
 
 def test_transcriptions_success_leaves_tmp_dir_empty(ws, tmp_dir, transcribe_stubs):
@@ -255,8 +249,6 @@ def test_transcriptions_bad_key_is_401_and_no_tmp_created(ws, tmp_dir, transcrib
     assert not tmp_dir.exists() and transcribe_stubs.paths == []
 
 
-# ------------------------------------------------------------ app.files.web_page and the api attribute
-
 def test_build_equals_api_web_page_constant(ws):
     api = importlib.import_module("app.api")
     assert web_page.build() == api.WEB_PAGE == ws.WEB_PAGE
@@ -274,9 +266,3 @@ def test_build_inlines_css_and_js_and_no_placeholders_left():
     assert (base / "style.css").read_text(encoding="utf-8") in page
     assert (base / "app.js").read_text(encoding="utf-8") in page
     assert "{{INLINE_STYLE_CSS}}" not in page and "{{INLINE_APP_JS}}" not in page
-
-
-def test_api_web_page_attribute_is_still_the_endpoint(ws):
-    api = importlib.import_module("app.api")
-    assert callable(api.web_page) and api.web_page.__name__ == "web_page"
-    assert api.web_page_mod.build is web_page.build

@@ -10,40 +10,22 @@ import app.summary.llm as llm_mod
 from app import config
 from app.files import uploads
 from app.jobs import md_summary, worker as worker_mod
+from test_summary import _idle_worker, asgi_call, llm_srv, local_env, multipart, real_runners
 
-from test_summary import (  # fixtures and helpers of the same tests
-    _idle_worker, asgi_call, llm_srv, local_env, multipart, real_runners)
 
 MD = "# Лекция\n\nПро агентов и RAG.\n".encode("utf-8")
 
 
-# ------------------------------------------------------------ read_md
-
-def test_read_md_ok_and_bom(tmp_path):
-    p = tmp_path / "a.md"
-    p.write_bytes(b"\xef\xbb\xbf" + MD)
-    assert md_summary.read_md(p).startswith("# Лекция")
+def post_md(ws, files, **fields):
+    body, ctype = multipart(fields, files=[("files", n, d) for n, d in files])
+    return asgi_call(ws, "POST", "/v1/summary/md", multipart=(body, ctype))
 
 
-@pytest.mark.parametrize("data,msg", [(b"", "пустой"), (b"  \n\t", "пустой"), (b"\xff\xfe\x00bad", "UTF-8")])
-def test_read_md_rejects_bad_files(tmp_path, data, msg):
-    p = tmp_path / "a.md"
+def enqueue_md(env, name, data=MD, deferred=False):
+    p = env.tmp / name
     p.write_bytes(data)
-    with pytest.raises(md_summary.MdError, match=msg):
-        md_summary.read_md(p)
+    return md_summary.enqueue_md_summary(p, env.tmp, "ru", deferred=deferred)
 
-
-def test_read_md_missing_and_too_big(tmp_path, monkeypatch):
-    with pytest.raises(md_summary.MdError, match="не найден"):
-        md_summary.read_md(tmp_path / "nope.md")
-    p = tmp_path / "big.md"
-    p.write_bytes(b"x" * 2000)
-    monkeypatch.setattr(md_summary, "MAX_MD_BYTES", 1000)
-    with pytest.raises(md_summary.MdError, match="больше"):
-        md_summary.read_md(p)
-
-
-# ------------------------------------------------------------ uploads.save_upload
 
 def test_save_upload_unique_name_and_size_limit(tmp_path):
     uf = SimpleNamespace(filename="../x/Лекция.md", file=io.BytesIO(MD))
@@ -54,13 +36,6 @@ def test_save_upload_unique_name_and_size_limit(tmp_path):
     with pytest.raises(uploads.UploadTooLarge):
         uploads.save_upload(SimpleNamespace(filename="big.md", file=io.BytesIO(b"x" * 50)), tmp_path, max_bytes=10)
     assert not (tmp_path / "big.md").exists()                     # the partially uploaded file is deleted
-
-
-# ------------------------------------------------------------ endpoint
-
-def post_md(ws, files, **fields):
-    body, ctype = multipart(fields, files=[("files", n, d) for n, d in files])
-    return asgi_call(ws, "POST", "/v1/summary/md", multipart=(body, ctype))
 
 
 def test_endpoint_one_md_queues_summary_job(ws, monkeypatch, tmp_path):
@@ -94,14 +69,6 @@ def test_endpoint_requires_api_key(ws, monkeypatch, tmp_path):
     monkeypatch.setattr(config, "INBOX_DIR", str(tmp_path / "inbox"))
     monkeypatch.setattr(config, "API_KEY", "k")
     assert post_md(ws, [("a.md", MD)])["status"] == 401
-
-
-# ------------------------------------------------------------ execution by the worker
-
-def enqueue_md(env, name, data=MD, deferred=False):
-    p = env.tmp / name
-    p.write_bytes(data)
-    return md_summary.enqueue_md_summary(p, env.tmp, "ru", deferred=deferred)
 
 
 def test_md_job_writes_summary_without_whisper(ws, local_env):

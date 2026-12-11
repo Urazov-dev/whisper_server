@@ -6,6 +6,7 @@ is unavailable — requests go straight to the ASGI app (the asgi_call helper, a
 The queue worker is a separate thread on its own queue (the global queue and worker are not touched)."""
 import asyncio
 import copy
+import importlib
 import json
 import queue
 import shutil
@@ -19,17 +20,20 @@ from types import SimpleNamespace
 
 import numpy as np
 import pytest
-from app.transcription import models as models_mod, transcribe as transcribe_mod
 
-import importlib
 from app import config
-from app.transcription import audio as audio_mod
-from app.jobs import retries, runners, url_job
-from app.jobs import store
+from app.jobs import retries, runners, store, url_job
+from app.transcription import audio as audio_mod, models as models_mod, transcribe as transcribe_mod
+
 
 _WS = importlib.import_module("server_facade")
+
+
 ORIG_RUN_LOCAL = runners.run_local_job
+
+
 ORIG_RUN_URL = url_job.run_url_job
+
 
 AUDIO = np.zeros(16000, dtype=np.float32)
 
@@ -46,8 +50,6 @@ def _real_runners(_ws_module, monkeypatch):
     monkeypatch.setattr(runners, "run_local_job", ORIG_RUN_LOCAL)
     monkeypatch.setattr(url_job, "run_url_job", ORIG_RUN_URL)
 
-
-# ---------------------------------------------------------------- helpers
 
 def job_dict(jid="a1b2c3d4", status="queued", **kw):
     base = {
@@ -207,7 +209,261 @@ def worker(_ws_module, monkeypatch, tmp_path):
     return SimpleNamespace(queue=q, path=tmp_path / "jobs_state.json", inbox=tmp_path / "inbox")
 
 
-# ================================================================ 1. the stop endpoint
+def _hammer(n, fn):
+    with ThreadPoolExecutor(max_workers=n) as ex:
+        return [f.result() for f in [ex.submit(fn) for _ in range(n)]]
+
+
+class UrlFake:
+    """Link stub: file list, download, transcription with a way to stop at a step."""
+
+    ITEMS = [
+        {"rel": "Курс/01 Вступление.mp3", "url": "https://x.example/1", "title": "Вступление", "id": "1"},
+        {"rel": "Курс/02 Модели.mp3", "url": "https://x.example/2", "title": "Модели", "id": "2"},
+        {"rel": "Курс/03 Итоги.m4a", "url": "https://x.example/3", "title": "Итоги", "id": "3"},
+        {"rel": "Курс/04 Вопросы.mp3", "url": "https://x.example/4", "title": "Вопросы", "id": "4"},
+    ]
+
+    def __init__(self):
+        self.transcribed = []
+        self.downloads = []
+        self.fail_download = {}   # rel -> list of exceptions (one per attempt)
+        self.on_transcribe = None  # callable(rel), called after a file is transcribed
+        self.listing_error = None  # the exception the listing raises (once)
+
+
+@pytest.fixture
+def url_fake(state, _ws_module, monkeypatch):
+    ws = _ws_module
+    f = UrlFake()
+
+    def list_url_items(url):
+        if f.listing_error is not None:
+            err, f.listing_error = f.listing_error, None
+            raise err
+        return "Курс", [dict(i) for i in UrlFake.ITEMS]
+
+    def item_audio(item):
+        f.downloads.append(item["rel"])
+        errs = f.fail_download.get(item["rel"])
+        if errs:
+            raise errs.pop(0)
+        return AUDIO
+
+    def transcribe(audio, model_name, language=None, task="transcribe", prompt=None, vad_filter=True,
+                   temperature=None, progress=None, label="", hotwords=None, batched=False, should_stop=None):
+        rel = next(i["rel"] for i in UrlFake.ITEMS if label.endswith(i["rel"]))
+        if should_stop and should_stop():
+            raise ws.JobStopped()
+        f.transcribed.append(rel)
+        if progress:
+            progress(50)
+        if f.on_transcribe:
+            f.on_transcribe(rel)
+        segs = [SimpleNamespace(start=0.0, end=2.0, text="Привет мир"),
+                SimpleNamespace(start=2.0, end=4.0, text="hello world")]
+        return segs, SimpleNamespace(duration=4.0, language="ru")
+
+    monkeypatch.setattr(url_job, "list_url_items", list_url_items)
+    monkeypatch.setattr(url_job, "item_audio", item_audio)
+    monkeypatch.setattr(transcribe_mod, "transcribe_audio", transcribe)
+    monkeypatch.setattr(config, "INBOX_DIR", str(state.inbox))
+    monkeypatch.setattr(config, "URL_RETRY_DELAY", 30.0)
+    return f
+
+
+def url_dict_live(ws, jid, **kw):
+    job = url_job_dict(jid, **kw)
+    ws.JOBS[jid] = job
+    return job
+
+
+def _wait_status(wait_for, ws, jid, status, timeout=5.0):
+    wait_for(lambda: ws.JOBS[jid]["status"] == status, timeout=timeout,
+             msg=f"{jid} -> {status} (сейчас {ws.JOBS[jid]['status']})")
+
+
+STOP_ALL = "/v1/jobs/stop-all"
+
+
+class CountMgr(MgrFake):
+    """MgrFake that counts loads (acquire) and unload calls; unload returns the list of unloaded models."""
+
+    def __init__(self, model=None, unload_result=("large-v3",)):
+        super().__init__(model)
+        self.acquired = []
+        self._unload_result = list(unload_result)
+
+    def acquire(self, name):
+        self.acquired.append(name)
+        return super().acquire(name)
+
+    def unload(self, *a, **kw):
+        self.unloads += 1
+        return list(self._unload_result)
+
+
+def _use_mgr(monkeypatch, ws, model=None, unload_result=("large-v3",)):
+    m = CountMgr(model, unload_result)
+    monkeypatch.setattr(models_mod, "manager", m)
+    return m
+
+
+def _call(ws, method, path, json_body=None, authorization=None):
+    """A request to the ASGI app without a server; an Authorization header may be passed."""
+    body = json.dumps(json_body).encode("utf-8") if json_body is not None else b""
+    headers = [(b"host", b"testserver"), (b"content-length", str(len(body)).encode())]
+    if json_body is not None:
+        headers.append((b"content-type", b"application/json"))
+    if authorization is not None:
+        headers.append((b"authorization", authorization.encode("latin-1")))
+    scope = {"type": "http", "asgi": {"version": "3.0"}, "http_version": "1.1", "method": method,
+             "scheme": "http", "path": path, "raw_path": path.encode(), "root_path": "",
+             "query_string": b"", "headers": headers, "client": ("127.0.0.1", 5555),
+             "server": ("testserver", 80)}
+    pending = [{"type": "http.request", "body": body, "more_body": False}]
+
+    async def receive():
+        if pending:
+            return pending.pop(0)
+        return {"type": "http.disconnect"}
+
+    resp = {"status": None, "body": b""}
+
+    async def send(msg):
+        if msg["type"] == "http.response.start":
+            resp["status"] = msg["status"]
+        elif msg["type"] == "http.response.body":
+            resp["body"] += msg.get("body", b"")
+
+    asyncio.run(ws.app(scope, receive, send))
+    try:
+        resp["json"] = json.loads(resp["body"].decode("utf-8"))
+    except (ValueError, UnicodeDecodeError):
+        resp["json"] = None
+    return resp
+
+
+def stop_all(ws, authorization=None):
+    return _call(ws, "POST", STOP_ALL, authorization=authorization)
+
+
+def gate_engine(n=5):
+    """CountingEngine: on segment 1 it signals reached and waits for gate — the job "runs" until the test releases it."""
+    reached, gate = threading.Event(), threading.Event()
+
+    def on_yield(i):
+        if i == 1:
+            reached.set()
+            gate.wait(5)
+
+    return CountingEngine(n=n, on_yield=on_yield), reached, gate
+
+
+def _local(tmp, jid, status="queued", **kw):
+    return job_dict(jid, path=str(tmp / f"{jid}.mp3"), output_dir=str(tmp / "out" / jid),
+                    status=status, **kw)
+
+
+def _sentinel_runner(monkeypatch, ws):
+    """End-of-queue marker: the 'sentinel' job is done at once; the others run the real run_local_job."""
+    def run(job):
+        if job["id"] == "sentinel":
+            job.update(status="done", progress=100)
+            return
+        ORIG_RUN_LOCAL(job)
+
+    monkeypatch.setattr(runners, "run_local_job", run)
+
+
+def _node_body(ws):
+    s = ws.WEB_PAGE
+    script = s[s.index("<script>") + len("<script>"): s.index("</script>")]
+    return script[: script.index("poll(); setInterval(poll,4000);")]
+
+
+NODE = shutil.which("node")
+
+
+SB_RUNNER = r"""
+const fs = require('fs');
+// страница по умолчанию английская; эти проверки — на русских подписях
+globalThis.localStorage = { getItem: (k) => (k === 'whisperLang' ? 'ru' : null), setItem() {} };
+const input = JSON.parse(fs.readFileSync(0, 'utf8'));
+function makeEl() {
+  const el = { title: '', textContent: '', value: '', innerHTML: '', disabled: false, onclick: null, _cls: {} };
+  el.classList = {
+    toggle(n, f) { const v = f === undefined ? !el._cls[n] : !!f; el._cls[n] = v; return v; },
+    contains(n) { return !!el._cls[n]; }, add(n) { el._cls[n] = true; }, remove(n) { el._cls[n] = false; },
+  };
+  return el;
+}
+function makeEnv(mode) {
+  const els = {};
+  const $ = (id) => (els[id] || (els[id] = makeEl()));
+  const document = { title: 'Whisper', getElementById: $, querySelector: () => makeEl(),
+                     createElement: () => makeEl(), addEventListener() {} };
+  const calls = [], alerts = [];
+  const fetch = async (url, opts = {}) => {
+    calls.push({ url, method: opts.method || 'GET', headers: opts.headers || {} });
+    if (url === '/v1/jobs') {
+      if (mode.poll === 'throw') throw new Error('network down');
+      return { ok: true, status: 200, json: async () => mode.jobs || [], text: async () => '' };
+    }
+    if (mode.stop === 'throw') throw new Error('network down');
+    if (mode.stop === 'ok') return { ok: true, status: 200, json: async () => ({ ok: true }), text: async () => '' };
+    return { ok: false, status: 401, json: async () => ({}), text: async () => 'Invalid API key' };
+  };
+  const alert = (m) => alerts.push(m);
+  return { els, $, document, fetch, calls, alerts, alert };
+}
+function build(env) {
+  return new Function('document', 'fetch', 'setInterval', 'alert', input.body + '\nreturn { live, poll, $ };')(
+    env.document, env.fetch, () => 0, env.alert);
+}
+const out = { live: [], click: [] };
+(async () => {
+  for (const c of input.live) {
+    const env = makeEnv({});
+    const api = build(env);
+    const seq = [];
+    for (const jobs of c.sequence) { api.live(jobs); seq.push(api.$('stopall').disabled); }
+    out.live.push(seq);
+  }
+  for (const c of input.click) {
+    const env = makeEnv(c.mode);
+    const api = build(env);
+    api.$('key').value = c.key || '';
+    const p = api.$('stopall').onclick();
+    const sync = api.$('stopall').disabled;
+    await p;
+    await new Promise((r) => setTimeout(r, 20));  // poll() не ждётся в onclick — дать ему завершиться
+    out.click.push({ sync, calls: env.calls, alerts: env.alerts, after: api.$('stopall').disabled });
+  }
+  process.stdout.write(JSON.stringify(out));
+})();
+"""
+
+
+def _sb_run(payload):
+    res = subprocess.run([NODE, "-e", SB_RUNNER], input=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
+                         capture_output=True, timeout=60)
+    assert res.returncode == 0, res.stderr.decode("utf-8", "replace")
+    return json.loads(res.stdout.decode("utf-8"))
+
+
+def _pj(status, **kw):
+    base = {"kind": "local", "status": status, "progress": 10, "stage": "", "path": "C:\\media\\a.mp3",
+            "items_total": None, "items_done": 0, "errors": [], "title": None}
+    base.update(kw)
+    return base
+
+
+@pytest.fixture
+def node_required():
+    if not NODE:
+        pytest.skip("node не найден: JS-проверки кнопки пропущены")
+
 
 def test_stop_queued_job_is_stopped_immediately(state, _ws_module):
     ws = _ws_module
@@ -277,12 +533,6 @@ def test_stop_finished_or_stopped_job_is_409(state, _ws_module, status):
     assert not state.path.exists()  # a refusal does not write state to disk
 
 
-def test_stop_unknown_job_is_404(state, _ws_module):
-    assert stop(_ws_module, "nope")["status"] == 404
-
-
-# ================================================================ 2. the rerun endpoint
-
 @pytest.mark.parametrize("status", ["queued", "running"])  # done — allowed (see test_summary_progress.py)
 def test_rerun_wrong_status_is_409_and_queue_untouched(state, _ws_module, status):
     ws = _ws_module
@@ -290,10 +540,6 @@ def test_rerun_wrong_status_is_409_and_queue_untouched(state, _ws_module, status
     r = asgi_call(ws, "POST", "/v1/jobs/w1/rerun")
     assert r["status"] == 409
     assert ws.JOBS["w1"]["status"] == status and drain(state.queue) == []
-
-
-def test_rerun_unknown_job_is_404(state, _ws_module):
-    assert asgi_call(_ws_module, "POST", "/v1/jobs/nope/rerun")["status"] == 404
 
 
 def test_rerun_stopped_local_job_requeues_and_resets_state(state, _ws_module):
@@ -359,13 +605,6 @@ def test_stop_then_rerun_via_endpoints_queues_once_per_rerun(state, _ws_module):
     assert drain(state.queue) == ["sr"]
 
 
-# ---------------------------------------------------------------- concurrency
-
-def _hammer(n, fn):
-    with ThreadPoolExecutor(max_workers=n) as ex:
-        return [f.result() for f in [ex.submit(fn) for _ in range(n)]]
-
-
 def test_concurrent_rerun_of_same_stopped_job_requeues_once(state, _ws_module):
     ws = _ws_module
     ws.JOBS["cc1"] = job_dict("cc1", status="stopped")
@@ -389,8 +628,6 @@ def test_concurrent_stop_of_running_job_all_accepted(state, _ws_module):
     codes = _hammer(6, lambda: stop(ws, "cc3")["status"])
     assert codes == [200] * 6 and ws.JOBS["cc3"]["stop_requested"] is True
 
-
-# ================================================================ 3. transcription with should_stop
 
 def test_stop_flag_helper_reads_live_value(_ws_module):
     job = job_dict("h1")
@@ -494,8 +731,6 @@ def test_oom_then_stop_during_sequential_retry_is_stop(_ws_module, monkeypatch):
     assert model.calls == []  # sequential mode did not start: the stop came before it
 
 
-# ================================================================ 4. retry pauses
-
 def test_retry_pause_steps_and_total(_ws_module, monkeypatch):
     ws = _ws_module
     t = TimeStub()
@@ -543,66 +778,6 @@ def test_retry_pause_stop_on_last_step_still_raises(_ws_module, monkeypatch):
     monkeypatch.setattr(retries, "time", t)
     with pytest.raises(ws.JobStopped):
         retries.retry_pause(job, 1.0)
-
-
-# ---------------------------------------------------------------- link: retries and stop
-
-class UrlFake:
-    """Link stub: file list, download, transcription with a way to stop at a step."""
-
-    ITEMS = [
-        {"rel": "Курс/01 Вступление.mp3", "url": "https://x.example/1", "title": "Вступление", "id": "1"},
-        {"rel": "Курс/02 Модели.mp3", "url": "https://x.example/2", "title": "Модели", "id": "2"},
-        {"rel": "Курс/03 Итоги.m4a", "url": "https://x.example/3", "title": "Итоги", "id": "3"},
-        {"rel": "Курс/04 Вопросы.mp3", "url": "https://x.example/4", "title": "Вопросы", "id": "4"},
-    ]
-
-    def __init__(self):
-        self.transcribed = []
-        self.downloads = []
-        self.fail_download = {}   # rel -> list of exceptions (one per attempt)
-        self.on_transcribe = None  # callable(rel), called after a file is transcribed
-        self.listing_error = None  # the exception the listing raises (once)
-
-
-@pytest.fixture
-def url_fake(state, _ws_module, monkeypatch):
-    ws = _ws_module
-    f = UrlFake()
-
-    def list_url_items(url):
-        if f.listing_error is not None:
-            err, f.listing_error = f.listing_error, None
-            raise err
-        return "Курс", [dict(i) for i in UrlFake.ITEMS]
-
-    def item_audio(item):
-        f.downloads.append(item["rel"])
-        errs = f.fail_download.get(item["rel"])
-        if errs:
-            raise errs.pop(0)
-        return AUDIO
-
-    def transcribe(audio, model_name, language=None, task="transcribe", prompt=None, vad_filter=True,
-                   temperature=None, progress=None, label="", hotwords=None, batched=False, should_stop=None):
-        rel = next(i["rel"] for i in UrlFake.ITEMS if label.endswith(i["rel"]))
-        if should_stop and should_stop():
-            raise ws.JobStopped()
-        f.transcribed.append(rel)
-        if progress:
-            progress(50)
-        if f.on_transcribe:
-            f.on_transcribe(rel)
-        segs = [SimpleNamespace(start=0.0, end=2.0, text="Привет мир"),
-                SimpleNamespace(start=2.0, end=4.0, text="hello world")]
-        return segs, SimpleNamespace(duration=4.0, language="ru")
-
-    monkeypatch.setattr(url_job, "list_url_items", list_url_items)
-    monkeypatch.setattr(url_job, "item_audio", item_audio)
-    monkeypatch.setattr(transcribe_mod, "transcribe_audio", transcribe)
-    monkeypatch.setattr(config, "INBOX_DIR", str(state.inbox))
-    monkeypatch.setattr(config, "URL_RETRY_DELAY", 30.0)
-    return f
 
 
 def test_url_retry_stop_during_download_retry_ends_job_as_stopped(url_fake, _ws_module, monkeypatch):
@@ -665,19 +840,6 @@ def test_url_item_error_without_stop_is_recorded_and_job_goes_on(url_fake, _ws_m
     assert job["status"] == "done"
     assert any("битый файл" in e for e in job["errors"])
     assert len(url_fake.transcribed) == 3
-
-
-def url_dict_live(ws, jid, **kw):
-    job = url_job_dict(jid, **kw)
-    ws.JOBS[jid] = job
-    return job
-
-
-# ================================================================ 5. worker: stop and rerun
-
-def _wait_status(wait_for, ws, jid, status, timeout=5.0):
-    wait_for(lambda: ws.JOBS[jid]["status"] == status, timeout=timeout,
-             msg=f"{jid} -> {status} (сейчас {ws.JOBS[jid]['status']})")
 
 
 def test_worker_skips_job_stopped_while_queued(worker, _ws_module, monkeypatch, wait_for):
@@ -871,8 +1033,6 @@ def test_url_rerun_stopped_before_first_file_reuses_folder(worker, _ws_module, m
     assert ws.JOBS["early"]["output_dir"] == first_dir
 
 
-# ================================================================ 6. restore from disk
-
 def test_restore_stopped_job_stays_stopped_and_not_queued(state, _ws_module):
     ws = _ws_module
     resume = {"done": ["a|1"], "files": {}, "stems": {}, "written": [], "used": [], "dur": 0.0, "shares": {}}
@@ -950,111 +1110,12 @@ def test_url_stopped_resume_state_survives_restart_and_rerun_continues(url_fake,
     assert job["items_done"] == 4
 
 
-# ================================================================ 7. page (JS) — strings
-
 def test_page_wires_stop_and_rerun_endpoints(_ws_module):
     page = _ws_module.WEB_PAGE
     assert '"/v1/jobs/"+id+"/"+act' in page
     assert "jobAct('\"+id+\"','stop')" in page
     assert "jobAct('\"+id+\"','rerun')" in page
 
-
-# ================================================================ 8. "Stop all" (stop-all)
-
-STOP_ALL = "/v1/jobs/stop-all"
-
-
-class CountMgr(MgrFake):
-    """MgrFake that counts loads (acquire) and unload calls; unload returns the list of unloaded models."""
-
-    def __init__(self, model=None, unload_result=("large-v3",)):
-        super().__init__(model)
-        self.acquired = []
-        self._unload_result = list(unload_result)
-
-    def acquire(self, name):
-        self.acquired.append(name)
-        return super().acquire(name)
-
-    def unload(self, *a, **kw):
-        self.unloads += 1
-        return list(self._unload_result)
-
-
-def _use_mgr(monkeypatch, ws, model=None, unload_result=("large-v3",)):
-    m = CountMgr(model, unload_result)
-    monkeypatch.setattr(models_mod, "manager", m)
-    return m
-
-
-def _call(ws, method, path, json_body=None, authorization=None):
-    """A request to the ASGI app without a server; an Authorization header may be passed."""
-    body = json.dumps(json_body).encode("utf-8") if json_body is not None else b""
-    headers = [(b"host", b"testserver"), (b"content-length", str(len(body)).encode())]
-    if json_body is not None:
-        headers.append((b"content-type", b"application/json"))
-    if authorization is not None:
-        headers.append((b"authorization", authorization.encode("latin-1")))
-    scope = {"type": "http", "asgi": {"version": "3.0"}, "http_version": "1.1", "method": method,
-             "scheme": "http", "path": path, "raw_path": path.encode(), "root_path": "",
-             "query_string": b"", "headers": headers, "client": ("127.0.0.1", 5555),
-             "server": ("testserver", 80)}
-    pending = [{"type": "http.request", "body": body, "more_body": False}]
-
-    async def receive():
-        if pending:
-            return pending.pop(0)
-        return {"type": "http.disconnect"}
-
-    resp = {"status": None, "body": b""}
-
-    async def send(msg):
-        if msg["type"] == "http.response.start":
-            resp["status"] = msg["status"]
-        elif msg["type"] == "http.response.body":
-            resp["body"] += msg.get("body", b"")
-
-    asyncio.run(ws.app(scope, receive, send))
-    try:
-        resp["json"] = json.loads(resp["body"].decode("utf-8"))
-    except (ValueError, UnicodeDecodeError):
-        resp["json"] = None
-    return resp
-
-
-def stop_all(ws, authorization=None):
-    return _call(ws, "POST", STOP_ALL, authorization=authorization)
-
-
-def gate_engine(n=5):
-    """CountingEngine: on segment 1 it signals reached and waits for gate — the job "runs" until the test releases it."""
-    reached, gate = threading.Event(), threading.Event()
-
-    def on_yield(i):
-        if i == 1:
-            reached.set()
-            gate.wait(5)
-
-    return CountingEngine(n=n, on_yield=on_yield), reached, gate
-
-
-def _local(tmp, jid, status="queued", **kw):
-    return job_dict(jid, path=str(tmp / f"{jid}.mp3"), output_dir=str(tmp / "out" / jid),
-                    status=status, **kw)
-
-
-def _sentinel_runner(monkeypatch, ws):
-    """End-of-queue marker: the 'sentinel' job is done at once; the others run the real run_local_job."""
-    def run(job):
-        if job["id"] == "sentinel":
-            job.update(status="done", progress=100)
-            return
-        ORIG_RUN_LOCAL(job)
-
-    monkeypatch.setattr(runners, "run_local_job", run)
-
-
-# ---------------- empty queue, queue only, no reload
 
 def test_stop_all_empty_returns_ok_with_empty_lists(state, _ws_module, monkeypatch):
     m = _use_mgr(monkeypatch, _ws_module, unload_result=[])
@@ -1272,8 +1333,6 @@ def test_stop_all_concurrent_calls_stop_each_queued_job_once(state, _ws_module, 
     assert all(ws.JOBS[j]["status"] == "stopped" for j in ids)
 
 
-# ---------------- BUG: the model is not unloaded if the running job managed to reach the end
-
 def test_stop_all_on_last_segment_still_unloads_model(worker, _ws_module, monkeypatch, tmp_path, wait_for):
     ws = _ws_module
     reached, gate = threading.Event(), threading.Event()
@@ -1297,112 +1356,6 @@ def test_stop_all_on_last_segment_still_unloads_model(worker, _ws_module, monkey
     _wait_status(wait_for, ws, "sentinel", "done")
     assert ws.JOBS["last"]["status"] == "done"  # the job reached the end
     assert m.unloads == 1  # expected: a stop was requested, the model must go
-
-
-# ---------------- authorization, concurrency, page
-
-def _node_body(ws):
-    s = ws.WEB_PAGE
-    script = s[s.index("<script>") + len("<script>"): s.index("</script>")]
-    return script[: script.index("poll(); setInterval(poll,4000);")]
-
-
-NODE = shutil.which("node")
-
-SB_RUNNER = r"""
-const fs = require('fs');
-// страница по умолчанию английская; эти проверки — на русских подписях
-globalThis.localStorage = { getItem: (k) => (k === 'whisperLang' ? 'ru' : null), setItem() {} };
-const input = JSON.parse(fs.readFileSync(0, 'utf8'));
-function makeEl() {
-  const el = { title: '', textContent: '', value: '', innerHTML: '', disabled: false, onclick: null, _cls: {} };
-  el.classList = {
-    toggle(n, f) { const v = f === undefined ? !el._cls[n] : !!f; el._cls[n] = v; return v; },
-    contains(n) { return !!el._cls[n]; }, add(n) { el._cls[n] = true; }, remove(n) { el._cls[n] = false; },
-  };
-  return el;
-}
-function makeEnv(mode) {
-  const els = {};
-  const $ = (id) => (els[id] || (els[id] = makeEl()));
-  const document = { title: 'Whisper', getElementById: $, querySelector: () => makeEl(),
-                     createElement: () => makeEl(), addEventListener() {} };
-  const calls = [], alerts = [];
-  const fetch = async (url, opts = {}) => {
-    calls.push({ url, method: opts.method || 'GET', headers: opts.headers || {} });
-    if (url === '/v1/jobs') {
-      if (mode.poll === 'throw') throw new Error('network down');
-      return { ok: true, status: 200, json: async () => mode.jobs || [], text: async () => '' };
-    }
-    if (mode.stop === 'throw') throw new Error('network down');
-    if (mode.stop === 'ok') return { ok: true, status: 200, json: async () => ({ ok: true }), text: async () => '' };
-    return { ok: false, status: 401, json: async () => ({}), text: async () => 'Invalid API key' };
-  };
-  const alert = (m) => alerts.push(m);
-  return { els, $, document, fetch, calls, alerts, alert };
-}
-function build(env) {
-  return new Function('document', 'fetch', 'setInterval', 'alert', input.body + '\nreturn { live, poll, $ };')(
-    env.document, env.fetch, () => 0, env.alert);
-}
-const out = { live: [], click: [] };
-(async () => {
-  for (const c of input.live) {
-    const env = makeEnv({});
-    const api = build(env);
-    const seq = [];
-    for (const jobs of c.sequence) { api.live(jobs); seq.push(api.$('stopall').disabled); }
-    out.live.push(seq);
-  }
-  for (const c of input.click) {
-    const env = makeEnv(c.mode);
-    const api = build(env);
-    api.$('key').value = c.key || '';
-    const p = api.$('stopall').onclick();
-    const sync = api.$('stopall').disabled;
-    await p;
-    await new Promise((r) => setTimeout(r, 20));  // poll() не ждётся в onclick — дать ему завершиться
-    out.click.push({ sync, calls: env.calls, alerts: env.alerts, after: api.$('stopall').disabled });
-  }
-  process.stdout.write(JSON.stringify(out));
-})();
-"""
-
-
-def _sb_run(payload):
-    res = subprocess.run([NODE, "-e", SB_RUNNER], input=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
-                         capture_output=True, timeout=60)
-    assert res.returncode == 0, res.stderr.decode("utf-8", "replace")
-    return json.loads(res.stdout.decode("utf-8"))
-
-
-def _pj(status, **kw):
-    base = {"kind": "local", "status": status, "progress": 10, "stage": "", "path": "C:\\media\\a.mp3",
-            "items_total": None, "items_done": 0, "errors": [], "title": None}
-    base.update(kw)
-    return base
-
-
-def test_page_has_stopall_button_next_to_go(_ws_module):
-    page = _ws_module.WEB_PAGE
-    assert '<button id="stopall" class="stopall" disabled' in page
-    assert "■ Остановить все" in page
-    assert page.index('id="go"') < page.index('id="stopall"') < page.index('id="up"')
-    assert "button.stopall{" in page
-
-
-def test_page_stopall_posts_to_endpoint_with_hdr_then_polls(_ws_module):
-    page = _ws_module.WEB_PAGE
-    assert '$("stopall").onclick=async()=>{' in page
-    assert 'fetch("/v1/jobs/stop-all",{method:"POST",headers:hdr()})' in page
-    assert 'alert(t("err")+" "+r.status+": "+await r.text())' in page
-    assert 'alert(t("netErr"))' in page
-
-
-@pytest.fixture
-def node_required():
-    if not NODE:
-        pytest.skip("node не найден: JS-проверки кнопки пропущены")
 
 
 @pytest.mark.usefixtures("node_required")

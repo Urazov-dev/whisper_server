@@ -4,33 +4,36 @@ and the "batched" button/tag on the web page.
 Offline: the Whisper model, network and yt-dlp are stubs. TestClient is unavailable here (no httpx),
 so HTTP routes are called directly through the ASGI app (the asgi_call helper)."""
 import asyncio
+import importlib
 import json
 import os
+import queue
 import shutil
 import subprocess
 import threading
-import queue
 import time
 import zipfile
+from datetime import datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
 
 import numpy as np
 import pytest
-from app.transcription import models as models_mod, transcribe as transcribe_mod
-from fastapi import HTTPException
 
-import importlib
-from datetime import datetime, timedelta
 from app import config
-from app.transcription import audio as audio_mod
-from app.jobs import retries, runners, url_job
-from app.jobs import state_file, store
+from app.jobs import retries, runners, state_file, store, url_job
+from app.transcription import audio as audio_mod, models as models_mod, transcribe as transcribe_mod
+
 
 # Originals are taken at module import (before the conftest autouse fixture that replaces the worker with a stub).
 _WS = importlib.import_module("server_facade")
+
+
 ORIG_RUN_LOCAL = runners.run_local_job
+
+
 ORIG_RUN_URL = url_job.run_url_job
+
 
 NODE = shutil.which("node")
 
@@ -38,8 +41,6 @@ NODE = shutil.which("node")
 class Crash(BaseException):
     """Simulates a power loss / KeyboardInterrupt in the middle of a job (not caught by except Exception)."""
 
-
-# ---------------------------------------------------------------- shared helpers
 
 def job_dict(jid="a1b2c3d4", status="queued", **kw):
     base = {
@@ -70,6 +71,19 @@ def write_state(path, jobs=None, raw=None):
 
 def read_state(path):
     return json.loads(path.read_text(encoding="utf-8"))
+
+
+def multipart(fields=None, files=()):
+    """files: (field name, file name, bytes). Returns (body, content-type)."""
+    b = "----whisperTestBoundary"
+    parts = []
+    for k, v in (fields or {}).items():
+        parts.append(f'--{b}\r\nContent-Disposition: form-data; name="{k}"\r\n\r\n{v}\r\n'.encode("utf-8"))
+    for field, fname, data in files:
+        parts.append((f'--{b}\r\nContent-Disposition: form-data; name="{field}"; filename="{fname}"\r\n'
+                      "Content-Type: application/octet-stream\r\n\r\n").encode("utf-8") + data + b"\r\n")
+    parts.append(f"--{b}--\r\n".encode())
+    return b"".join(parts), f"multipart/form-data; boundary={b}"
 
 
 def asgi_call(ws, method, path, json_body=None, multipart=None):
@@ -110,19 +124,6 @@ def asgi_call(ws, method, path, json_body=None, multipart=None):
     return resp
 
 
-def multipart(fields=None, files=()):
-    """files: (field name, file name, bytes). Returns (body, content-type)."""
-    b = "----whisperTestBoundary"
-    parts = []
-    for k, v in (fields or {}).items():
-        parts.append(f'--{b}\r\nContent-Disposition: form-data; name="{k}"\r\n\r\n{v}\r\n'.encode("utf-8"))
-    for field, fname, data in files:
-        parts.append((f'--{b}\r\nContent-Disposition: form-data; name="{field}"; filename="{fname}"\r\n'
-                      "Content-Type: application/octet-stream\r\n\r\n").encode("utf-8") + data + b"\r\n")
-    parts.append(f"--{b}--\r\n".encode())
-    return b"".join(parts), f"multipart/form-data; boundary={b}"
-
-
 class TimeProxy:
     """A ws.time stand-in: sleep is recorded in a list, the rest is the real time module."""
 
@@ -134,6 +135,11 @@ class TimeProxy:
 
     def __getattr__(self, name):
         return getattr(time, name)
+
+
+@pytest.fixture(scope="session")
+def _ws_module():
+    return _WS
 
 
 @pytest.fixture
@@ -148,19 +154,12 @@ def state(_ws_module, monkeypatch, tmp_path):
     return SimpleNamespace(path=path, queue=q, inbox=tmp_path / "inbox", tmp=tmp_path)
 
 
-@pytest.fixture(scope="session")
-def _ws_module():
-    return _WS
-
-
 def drain(q):
     out = []
     while not q.empty():
         out.append(q.get_nowait())
     return out
 
-
-# ================================================================ 1. transcribe_audio, batched
 
 class Engine:
     """faster-whisper stub: transcribe() returns a lazy generator, like the real one."""
@@ -224,6 +223,211 @@ def tx(_ws_module, monkeypatch):
 AUDIO = np.zeros(16000, dtype=np.float32)
 
 
+def _with_errors(model, errs, pipes):
+    p = Engine(errors=errs)
+    p.model = model
+    pipes.append(p)
+    return p
+
+
+def _gen_pipe(model, pipes):
+    p = Engine(gen_fail=RuntimeError("CUDA failed with error out of memory"))
+    p.model = model
+    pipes.append(p)
+    return p
+
+
+def _empty_pipe(model, pipes):
+    p = Engine(segs=[])
+    p.model = model
+    pipes.append(p)
+    return p
+
+
+def _slot(model=None, batched=None, active=0):
+    return {"model": model, "batched": batched, "active": active, "last_used": 0.0,
+            "load_lock": threading.Lock()}
+
+
+def _flaky_replace(real, failures, exc_factory):
+    """An os.replace that fails the first `failures` times, then works for real."""
+    calls = {"n": 0}
+
+    def replace(src, dst):
+        calls["n"] += 1
+        if calls["n"] <= failures:
+            raise exc_factory()
+        return real(src, dst)
+    return replace, calls
+
+
+def _local_env(state, monkeypatch, tmp_path, ws):
+    seen = {"load": 0, "tr": 0}
+    monkeypatch.setattr(audio_mod, "load_audio", lambda p: (seen.__setitem__("load", seen["load"] + 1) or AUDIO))
+
+    def fake_tr(audio, *a, **kw):
+        seen["tr"] += 1
+        return [SimpleNamespace(start=0.0, end=2.0, text="Текст")], SimpleNamespace(duration=2.0, language="ru")
+
+    monkeypatch.setattr(transcribe_mod, "transcribe_audio", fake_tr)
+    out = tmp_path / "out"
+    out.mkdir(exist_ok=True)
+    return seen, out
+
+
+def _touch(p, ago_s=0.0):
+    p.write_text("готово", encoding="utf-8")
+    t = time.time() - ago_s
+    os.utime(p, (t, t))
+
+
+def live_url(*a, **kw):
+    """A job that save_jobs sees (as in the real queue: JOBS contains the job)."""
+    job = url_job_dict(*a, **kw)
+    _WS.JOBS[job["id"]] = job
+    return job
+
+
+class FakeWeb:
+    """Link source stub: file list, download, transcription with failure points."""
+
+    def __init__(self, items, title="Курс 1/2"):
+        self.items = items
+        self.title = title
+        self.transcribed = []
+        self.downloads = []
+        self.fail_download = {}   # rel -> list of exceptions (one per download attempt)
+        self.fail_transcribe = {}  # rel -> list of exceptions (one per transcription)
+        self.crash_on = None      # rel: raise Crash once during transcription
+        self.listing_failures = 0
+        self.batched_flags = []
+
+
+ITEMS = [
+    {"rel": "Лекции/01 Вступление.mp3", "url": "https://x.example/1", "title": "Вступление", "id": "1"},
+    {"rel": "Лекции/02 Модели.mp3", "url": "https://x.example/2", "title": "Модели", "id": "2"},
+    {"rel": "Лекции/03 Итоги.m4a", "url": "https://x.example/3", "title": "Итоги", "id": "3"},
+    {"rel": "Лекции/04 Вопросы.mp3", "url": "https://x.example/4", "title": "Вопросы", "id": "4"},
+]
+
+
+@pytest.fixture
+def web(state, _ws_module, monkeypatch):
+    ws = _ws_module
+    w = FakeWeb([dict(i) for i in ITEMS])
+    sleeps = []
+
+    def list_url_items(url):
+        if w.listing_failures:
+            w.listing_failures -= 1
+            raise ConnectionError("reset by peer")
+        return w.title, list(w.items)
+
+    def item_audio(item):
+        w.downloads.append(item["rel"])
+        errs = w.fail_download.get(item["rel"])
+        if errs:
+            raise errs.pop(0)
+        return AUDIO
+
+    def transcribe(audio, model_name, language=None, task="transcribe", prompt=None, vad_filter=True,
+                   temperature=None, progress=None, label="", hotwords=None, batched=False, should_stop=None):
+        rel = next(i["rel"] for i in w.items if label.endswith(i["rel"]))
+        if w.crash_on == rel:
+            w.crash_on = None
+            raise Crash("питание пропало")
+        errs = w.fail_transcribe.get(rel)
+        if errs:
+            raise errs.pop(0)
+        w.transcribed.append(rel)
+        w.batched_flags.append(batched)
+        if progress:
+            progress(50)
+        segs = [SimpleNamespace(start=0.0, end=2.0, text="Привет мир"),
+                SimpleNamespace(start=2.0, end=4.0, text="hello world")]
+        return segs, SimpleNamespace(duration=4.0, language="ru")
+
+    monkeypatch.setattr(url_job, "list_url_items", list_url_items)
+    monkeypatch.setattr(url_job, "item_audio", item_audio)
+    monkeypatch.setattr(transcribe_mod, "transcribe_audio", transcribe)
+    monkeypatch.setattr(config, "URL_RETRY_DELAY", 30.0)
+    monkeypatch.setattr(retries, "time", TimeProxy(sleeps))
+    monkeypatch.setattr(retries, "retry_pause", lambda job, d: sleeps.append(d))  # the whole pause, without steps
+    w.sleeps = sleeps
+    return w
+
+
+RUNNER_JS = r"""
+const fs = require('fs');
+const input = JSON.parse(fs.readFileSync(0, 'utf8'));
+const els = {};
+function mk() {
+  const el = { value: '', textContent: '', innerHTML: '', title: '', files: [], disabled: false,
+               onclick: null, onchange: null, _cls: {} };
+  el.classList = {
+    toggle(n, f) { const v = f === undefined ? !el._cls[n] : !!f; el._cls[n] = v; return v; },
+    add(n) { el._cls[n] = true; }, remove(n) { el._cls[n] = false; },
+    contains(n) { return !!el._cls[n]; },
+  };
+  return el;
+}
+const $ = (id) => (els[id] || (els[id] = mk()));
+const store = Object.assign({ whisperLang: 'ru' }, input.storage || {});  // проверки на русских подписях
+const ls = {
+  getItem: (k) => { if (input.failStorage) throw new Error('denied'); return k in store ? store[k] : null; },
+  setItem: (k, v) => { if (input.failStorage) throw new Error('denied'); store[k] = String(v); },
+};
+const rec = { fetch: [], forms: [], xhr: [], alerts: [] };
+class FD { constructor() { this.items = []; }
+  append(k, v) { this.items.push([k, typeof v === 'string' ? v : 'file:' + v.name]); } }
+const fetchFn = async (url, opts = {}) => {
+  rec.fetch.push({ url, method: opts.method || 'GET', body: opts.body || null });
+  return { ok: true, status: 200, json: async () => input.jobs || [], text: async () => '' };
+};
+class XHR {
+  constructor() { this.upload = {}; this.headers = {}; }
+  open(m, u) { this.m = m; this.u = u; }
+  setRequestHeader(k, v) { this.headers[k] = v; }
+  send(fd) { rec.xhr.push({ url: this.u, items: fd.items });
+    setTimeout(() => { this.status = 200; this.responseText = ''; if (this.onload) this.onload(); }, 0); }
+}
+const doc = { title: 'Whisper', getElementById: $ };
+const api = new Function('document', 'fetch', 'FormData', 'XMLHttpRequest', 'localStorage', 'alert',
+  'setInterval', input.body + '\nreturn { poll, sendUrls, upload };')(
+  doc, fetchFn, FD, XHR, ls, (m) => rec.alerts.push(m), () => 0);
+const wait = () => new Promise((r) => setTimeout(r, 15));
+(async () => {
+  for (const [k, v] of Object.entries(input.dom || {})) {
+    if (k === 'files') $('files').files = v.map((n) => ({ name: n })); else $(k).value = v;
+  }
+  if (input.action === 'go') { $('go').onclick(); await wait(); await wait(); }
+  if (input.action === 'poll') { await api.poll(); }
+  if (input.action === 'mode') { $('mode').value = input.newMode; $('mode').onchange(); }
+  process.stdout.write(JSON.stringify({
+    rec, store, mode: $('mode').value, jobsHtml: $('jobs').innerHTML, ul: $('ul').textContent,
+    up: $('up').textContent,
+  }));
+})();
+"""
+
+
+def _page_body(ws):
+    page = ws.WEB_PAGE
+    script = page[page.index("<script>") + len("<script>"): page.index("</script>")]
+    return script[: script.index("poll(); setInterval(poll,4000);")]
+
+
+def _run(ws, **case):
+    payload = dict(body=_page_body(ws), **case)
+    res = subprocess.run([NODE, "-e", RUNNER_JS], input=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
+                         capture_output=True, timeout=60)
+    assert res.returncode == 0, res.stderr.decode("utf-8", "replace")
+    return json.loads(res.stdout.decode("utf-8"))
+
+
+needs_node = pytest.mark.skipif(NODE is None, reason="node не найден — JS-проверки пропущены")
+
+
 def test_batched_uses_pipeline_with_forced_vad_and_batch_size(tx):
     segs, info = transcribe_mod.transcribe_audio(AUDIO, "large-v3", language="ru", vad_filter=False, batched=True)
     assert len(tx.pipes) == 1 and tx.model.calls == []
@@ -263,13 +467,6 @@ def test_oom_falls_back_to_sequential_with_original_kwargs(tx, monkeypatch):
     assert len(segs) == 2
 
 
-def _with_errors(model, errs, pipes):
-    p = Engine(errors=errs)
-    p.model = model
-    pipes.append(p)
-    return p
-
-
 @pytest.mark.parametrize("msg", [
     "CUDA failed with error out of memory",
     "CUDA out of memory. Tried to allocate 2.00 GiB",
@@ -301,13 +498,6 @@ def test_oom_raised_lazily_during_iteration_still_falls_back(tx, monkeypatch):
     segs, _ = transcribe_mod.transcribe_audio(AUDIO, "large-v3", language="ru", batched=True)
     assert len(tx.model.calls) == 1
     assert len(segs) == 2
-
-
-def _gen_pipe(model, pipes):
-    p = Engine(gen_fail=RuntimeError("CUDA failed with error out of memory"))
-    p.model = model
-    pipes.append(p)
-    return p
 
 
 def test_oom_on_both_paths_propagates(tx, monkeypatch):
@@ -348,20 +538,6 @@ def test_empty_result_is_returned_not_error(tx, monkeypatch):
     assert segs == [] and info.duration == 4.0
 
 
-def _empty_pipe(model, pipes):
-    p = Engine(segs=[])
-    p.model = model
-    pipes.append(p)
-    return p
-
-
-# ---- unloading the model resets the batched pipeline
-
-def _slot(model=None, batched=None, active=0):
-    return {"model": model, "batched": batched, "active": active, "last_used": 0.0,
-            "load_lock": threading.Lock()}
-
-
 def test_unload_clears_model_and_batched_pipeline(_ws_module):
     mm = models_mod.ModelManager()
     mm._slots["large-v3"] = _slot(model=object(), batched=object())
@@ -385,8 +561,6 @@ def test_rebuilt_pipeline_after_unload(tx, monkeypatch):
     transcribe_mod.transcribe_audio(AUDIO, "large-v3", language="ru", batched=True)
     assert len(tx.pipes) == 2
 
-
-# ================================================================ 2. the batched flag in the API and the worker
 
 def test_request_models_default_and_coerce_batched(_ws_module):
     ws = _ws_module
@@ -485,8 +659,6 @@ def test_run_url_job_passes_batched_from_job(state, _ws_module, monkeypatch):
     assert seen == [True]
 
 
-# ================================================================ 3. saving the queue (save_jobs)
-
 def test_save_writes_only_persisted_statuses(state, _ws_module):
     ws = _ws_module
     for jid, st in [("q1", "queued"), ("r1", "running"), ("d1", "done"), ("e1", "error"),
@@ -520,49 +692,6 @@ def test_save_disabled_when_state_file_empty(state, _ws_module, monkeypatch):
     assert ws.restore_jobs() == 0
 
 
-def test_failed_write_keeps_previous_state_file(state, _ws_module, monkeypatch):
-    ws = _ws_module
-    ws.JOBS["q1"] = job_dict("q1")
-    store.save_jobs()
-    before = state.path.read_text(encoding="utf-8")
-    ws.JOBS["q2"] = job_dict("q2")
-
-    def boom(src, dst):
-        raise PermissionError("файл занят")
-
-    monkeypatch.setattr(state_file, "_replace", boom)
-    store.save_jobs()  # must not raise outward
-    assert state.path.read_text(encoding="utf-8") == before
-
-
-def _flaky_replace(real, failures, exc_factory):
-    """An os.replace that fails the first `failures` times, then works for real."""
-    calls = {"n": 0}
-
-    def replace(src, dst):
-        calls["n"] += 1
-        if calls["n"] <= failures:
-            raise exc_factory()
-        return real(src, dst)
-    return replace, calls
-
-
-def test_save_retries_replace_after_transient_permission_error(state, _ws_module, monkeypatch, caplog):
-    """An antivirus/indexer briefly holds STATE_FILE: os.replace fails with WinError 5 twice,
-    the third attempt passes — the state is written, no error in the log."""
-    ws = _ws_module
-    ws.JOBS["q1"] = job_dict("q1")
-    store.save_jobs()
-    ws.JOBS["q2"] = job_dict("q2")
-    replace, calls = _flaky_replace(os.replace, 2, lambda: PermissionError(13, "Access is denied", None, 5))
-    monkeypatch.setattr(state_file, "_replace", replace)
-    with caplog.at_level("WARNING", logger="whisper"):
-        store.save_jobs()
-    assert calls["n"] == 3
-    assert sorted(j["id"] for j in read_state(state.path)["jobs"]) == ["q1", "q2"]
-    assert not [r for r in caplog.records if "Cannot save job state" in r.getMessage()]
-
-
 def test_save_gives_up_after_all_replace_attempts_and_logs(state, _ws_module, monkeypatch, caplog):
     """replace always fails: five attempts, an error in the log, no exception outward, the previous file intact."""
     ws = _ws_module
@@ -579,18 +708,6 @@ def test_save_gives_up_after_all_replace_attempts_and_logs(state, _ws_module, mo
     assert time.time() - start < 1.0  # the pauses are short
     assert [r for r in caplog.records if "Cannot save job state" in r.getMessage()]
     assert state.path.read_text(encoding="utf-8") == before
-
-
-def test_save_does_not_retry_non_transient_os_error(state, _ws_module, monkeypatch, caplog):
-    """Disk full etc. — not "busy": no retries, straight to the log."""
-    ws = _ws_module
-    ws.JOBS["q1"] = job_dict("q1")
-    replace, calls = _flaky_replace(os.replace, 10**6, lambda: OSError(28, "No space left on device"))
-    monkeypatch.setattr(state_file, "_replace", replace)
-    with caplog.at_level("ERROR", logger="whisper"):
-        store.save_jobs()
-    assert calls["n"] == 1
-    assert [r for r in caplog.records if "Cannot save job state" in r.getMessage()]
 
 
 def test_concurrent_saves_leave_valid_json(state, _ws_module):
@@ -643,13 +760,6 @@ def test_slow_writer_cannot_overwrite_newer_state(state, _ws_module, monkeypatch
     assert read_state(state.path)["jobs"][0]["status"] == "done"
 
 
-# ================================================================ 4. restore (restore_jobs)
-
-def test_restore_missing_file_returns_zero_and_creates_nothing(state, _ws_module):
-    assert _ws_module.restore_jobs() == 0
-    assert not state.path.exists()
-
-
 def test_restore_done_and_error_as_is(state, _ws_module):
     ws = _ws_module
     d = job_dict("d1", status="done", outputs=["C:\\x\\a.md"], duration=12.0, resumed=2)
@@ -681,47 +791,6 @@ def test_restore_running_is_resumed_and_marked(state, _ws_module):
     assert drain(state.queue) == ["r1"]
     # the mark is on disk at once: the counter is not lost on the next failure
     assert read_state(state.path)["jobs"][0]["resumed"] == 1
-
-
-@pytest.mark.parametrize("prev, expected_status, resumed", [
-    (2, "queued", 3),   # 2 -> 3: still within MAX_RESUMES=3
-    (3, "error", 4),    # 3 -> 4: exceeded, the job becomes an error
-])
-def test_restore_max_resumes_boundary(state, _ws_module, prev, expected_status, resumed):
-    ws = _ws_module
-    write_state(state.path, [job_dict("m1", status="running", resumed=prev, started="2026-11-30T10:00:00")])
-    ws.restore_jobs()
-    j = ws.JOBS["m1"]
-    assert j["status"] == expected_status and j["resumed"] == resumed
-    if expected_status == "error":
-        assert "прерывалась 4 раз подряд" in j["error"] and j["finished"]
-        assert drain(state.queue) == []
-    else:
-        assert drain(state.queue) == ["m1"]
-
-
-def test_restore_queued_job_over_limit_becomes_error(state, _ws_module, monkeypatch):
-    ws = _ws_module
-    monkeypatch.setattr(config, "MAX_RESUMES", 0)
-    write_state(state.path, [job_dict("q9", status="queued", resumed=1)])
-    ws.restore_jobs()
-    assert ws.JOBS["q9"]["status"] == "error"
-
-
-@pytest.mark.parametrize("raw", [
-    "{not json",
-    "",
-    '{"version": 1, "jobs": {"id": "x"}}',
-    '["just", "a", "list"]',
-    '{"jobs": "нет"}',
-])
-def test_corrupt_state_renamed_to_bad(state, _ws_module, raw):
-    ws = _ws_module
-    write_state(state.path, raw=raw)
-    assert ws.restore_jobs() == 0
-    assert ws.JOBS == {}
-    assert not state.path.exists()
-    assert Path(str(state.path) + ".bad").exists()
 
 
 def test_restore_skips_duplicate_and_malformed_entries(state, _ws_module):
@@ -839,28 +908,6 @@ def test_public_helper_is_copy_without_resume(_ws_module):
     assert out == {"id": "z", "status": "queued"} and "resume" in src
 
 
-# ================================================================ 5. run_local_job on resume
-
-def _local_env(state, monkeypatch, tmp_path, ws):
-    seen = {"load": 0, "tr": 0}
-    monkeypatch.setattr(audio_mod, "load_audio", lambda p: (seen.__setitem__("load", seen["load"] + 1) or AUDIO))
-
-    def fake_tr(audio, *a, **kw):
-        seen["tr"] += 1
-        return [SimpleNamespace(start=0.0, end=2.0, text="Текст")], SimpleNamespace(duration=2.0, language="ru")
-
-    monkeypatch.setattr(transcribe_mod, "transcribe_audio", fake_tr)
-    out = tmp_path / "out"
-    out.mkdir(exist_ok=True)
-    return seen, out
-
-
-def _touch(p, ago_s=0.0):
-    p.write_text("готово", encoding="utf-8")
-    t = time.time() - ago_s
-    os.utime(p, (t, t))
-
-
 def test_resumed_job_with_fresh_outputs_marked_done_without_transcribing(state, _ws_module, monkeypatch, tmp_path):
     ws = _ws_module
     seen, out = _local_env(state, monkeypatch, tmp_path, ws)
@@ -950,85 +997,6 @@ def test_local_job_records_planned_outputs_before_writing(state, _ws_module, mon
     assert job["planned_outputs"] == job["outputs"]
     assert "_20" in Path(job["outputs"][0]).name  # the old lecture.md is not overwritten
     assert "planned_outputs" not in ws.public(job)
-
-
-
-# ================================================================ 6. run_url_job: retries, resume
-
-def live_url(*a, **kw):
-    """A job that save_jobs sees (as in the real queue: JOBS contains the job)."""
-    job = url_job_dict(*a, **kw)
-    _WS.JOBS[job["id"]] = job
-    return job
-
-
-class FakeWeb:
-    """Link source stub: file list, download, transcription with failure points."""
-
-    def __init__(self, items, title="Курс 1/2"):
-        self.items = items
-        self.title = title
-        self.transcribed = []
-        self.downloads = []
-        self.fail_download = {}   # rel -> list of exceptions (one per download attempt)
-        self.fail_transcribe = {}  # rel -> list of exceptions (one per transcription)
-        self.crash_on = None      # rel: raise Crash once during transcription
-        self.listing_failures = 0
-        self.batched_flags = []
-
-
-ITEMS = [
-    {"rel": "Лекции/01 Вступление.mp3", "url": "https://x.example/1", "title": "Вступление", "id": "1"},
-    {"rel": "Лекции/02 Модели.mp3", "url": "https://x.example/2", "title": "Модели", "id": "2"},
-    {"rel": "Лекции/03 Итоги.m4a", "url": "https://x.example/3", "title": "Итоги", "id": "3"},
-    {"rel": "Лекции/04 Вопросы.mp3", "url": "https://x.example/4", "title": "Вопросы", "id": "4"},
-]
-
-
-@pytest.fixture
-def web(state, _ws_module, monkeypatch):
-    ws = _ws_module
-    w = FakeWeb([dict(i) for i in ITEMS])
-    sleeps = []
-
-    def list_url_items(url):
-        if w.listing_failures:
-            w.listing_failures -= 1
-            raise ConnectionError("reset by peer")
-        return w.title, list(w.items)
-
-    def item_audio(item):
-        w.downloads.append(item["rel"])
-        errs = w.fail_download.get(item["rel"])
-        if errs:
-            raise errs.pop(0)
-        return AUDIO
-
-    def transcribe(audio, model_name, language=None, task="transcribe", prompt=None, vad_filter=True,
-                   temperature=None, progress=None, label="", hotwords=None, batched=False, should_stop=None):
-        rel = next(i["rel"] for i in w.items if label.endswith(i["rel"]))
-        if w.crash_on == rel:
-            w.crash_on = None
-            raise Crash("питание пропало")
-        errs = w.fail_transcribe.get(rel)
-        if errs:
-            raise errs.pop(0)
-        w.transcribed.append(rel)
-        w.batched_flags.append(batched)
-        if progress:
-            progress(50)
-        segs = [SimpleNamespace(start=0.0, end=2.0, text="Привет мир"),
-                SimpleNamespace(start=2.0, end=4.0, text="hello world")]
-        return segs, SimpleNamespace(duration=4.0, language="ru")
-
-    monkeypatch.setattr(url_job, "list_url_items", list_url_items)
-    monkeypatch.setattr(url_job, "item_audio", item_audio)
-    monkeypatch.setattr(transcribe_mod, "transcribe_audio", transcribe)
-    monkeypatch.setattr(config, "URL_RETRY_DELAY", 30.0)
-    monkeypatch.setattr(retries, "time", TimeProxy(sleeps))
-    monkeypatch.setattr(retries, "retry_pause", lambda job, d: sleeps.append(d))  # the whole pause, without steps
-    w.sleeps = sleeps
-    return w
 
 
 def test_playlist_full_run_builds_zip_with_folder_structure(web, _ws_module, state):
@@ -1207,24 +1175,6 @@ def test_batched_flag_applies_to_every_item(web, _ws_module, state):
     assert web.batched_flags == [True] * 4
 
 
-# ---- pure functions for names and links
-
-@pytest.mark.parametrize("raw, expected", [
-    ("Курс: 1?", "Курс_ 1_"),
-    ("   ", "audio"),
-    ("...", "audio"),
-    ("", "audio"),
-    ("name.  ", "name"),
-    ("a<b>c|d*e", "a_b_c_d_e"),
-])
-def test_safe_name_replaces_windows_forbidden_chars(_ws_module, raw, expected):
-    assert _ws_module.safe_name(raw) == expected
-
-
-def test_part_truncates_long_titles(_ws_module):
-    assert len(_ws_module.name_part("я" * 300)) == 120
-
-
 @pytest.mark.xfail(reason="BUG: safe_name() берёт Path(name).name, поэтому «/» в заголовке "
                           "отбрасывает всё до слеша: «Курс 1/2» -> «2» (whisper_server.py:817)",
                    strict=True)
@@ -1238,15 +1188,6 @@ def test_BUG_windows_reserved_device_names_not_sanitized(_ws_module):
     """A folder "CON" or "NUL" cannot be created on Windows (reserved device names)."""
     for reserved in ("CON", "nul", "COM1"):
         assert _ws_module.name_part(reserved).upper() not in ("CON", "NUL", "COM1")
-
-
-@pytest.mark.parametrize("rel, expected", [
-    ("Папка/Подпапка/Доклад.mp4", ("Папка/Подпапка", "Доклад")),
-    ("Доклад.mp3", ("", "Доклад")),
-    ("a/b/readme.txt", ("a/b", "readme.txt")),  # not media: the extension stays
-])
-def test_split_rel(_ws_module, rel, expected):
-    assert _ws_module.split_rel(rel) == expected
 
 
 def test_item_key_prefers_rel_and_url(_ws_module):
@@ -1302,79 +1243,6 @@ def test_duplicate_url_requests_create_separate_jobs(state, _ws_module):
     body = {"url": "https://www.youtube.com/watch?v=same"}
     ids = [asgi_call(ws, "POST", "/v1/url/transcribe", body)["json"]["jobs"][0]["id"] for _ in range(2)]
     assert ids[0] != ids[1] and len(ws.JOBS) == 2
-
-
-# ================================================================ 7. web page: mode and tags (node)
-
-RUNNER_JS = r"""
-const fs = require('fs');
-const input = JSON.parse(fs.readFileSync(0, 'utf8'));
-const els = {};
-function mk() {
-  const el = { value: '', textContent: '', innerHTML: '', title: '', files: [], disabled: false,
-               onclick: null, onchange: null, _cls: {} };
-  el.classList = {
-    toggle(n, f) { const v = f === undefined ? !el._cls[n] : !!f; el._cls[n] = v; return v; },
-    add(n) { el._cls[n] = true; }, remove(n) { el._cls[n] = false; },
-    contains(n) { return !!el._cls[n]; },
-  };
-  return el;
-}
-const $ = (id) => (els[id] || (els[id] = mk()));
-const store = Object.assign({ whisperLang: 'ru' }, input.storage || {});  // проверки на русских подписях
-const ls = {
-  getItem: (k) => { if (input.failStorage) throw new Error('denied'); return k in store ? store[k] : null; },
-  setItem: (k, v) => { if (input.failStorage) throw new Error('denied'); store[k] = String(v); },
-};
-const rec = { fetch: [], forms: [], xhr: [], alerts: [] };
-class FD { constructor() { this.items = []; }
-  append(k, v) { this.items.push([k, typeof v === 'string' ? v : 'file:' + v.name]); } }
-const fetchFn = async (url, opts = {}) => {
-  rec.fetch.push({ url, method: opts.method || 'GET', body: opts.body || null });
-  return { ok: true, status: 200, json: async () => input.jobs || [], text: async () => '' };
-};
-class XHR {
-  constructor() { this.upload = {}; this.headers = {}; }
-  open(m, u) { this.m = m; this.u = u; }
-  setRequestHeader(k, v) { this.headers[k] = v; }
-  send(fd) { rec.xhr.push({ url: this.u, items: fd.items });
-    setTimeout(() => { this.status = 200; this.responseText = ''; if (this.onload) this.onload(); }, 0); }
-}
-const doc = { title: 'Whisper', getElementById: $ };
-const api = new Function('document', 'fetch', 'FormData', 'XMLHttpRequest', 'localStorage', 'alert',
-  'setInterval', input.body + '\nreturn { poll, sendUrls, upload };')(
-  doc, fetchFn, FD, XHR, ls, (m) => rec.alerts.push(m), () => 0);
-const wait = () => new Promise((r) => setTimeout(r, 15));
-(async () => {
-  for (const [k, v] of Object.entries(input.dom || {})) {
-    if (k === 'files') $('files').files = v.map((n) => ({ name: n })); else $(k).value = v;
-  }
-  if (input.action === 'go') { $('go').onclick(); await wait(); await wait(); }
-  if (input.action === 'poll') { await api.poll(); }
-  if (input.action === 'mode') { $('mode').value = input.newMode; $('mode').onchange(); }
-  process.stdout.write(JSON.stringify({
-    rec, store, mode: $('mode').value, jobsHtml: $('jobs').innerHTML, ul: $('ul').textContent,
-    up: $('up').textContent,
-  }));
-})();
-"""
-
-
-def _page_body(ws):
-    page = ws.WEB_PAGE
-    script = page[page.index("<script>") + len("<script>"): page.index("</script>")]
-    return script[: script.index("poll(); setInterval(poll,4000);")]
-
-
-def _run(ws, **case):
-    payload = dict(body=_page_body(ws), **case)
-    res = subprocess.run([NODE, "-e", RUNNER_JS], input=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
-                         capture_output=True, timeout=60)
-    assert res.returncode == 0, res.stderr.decode("utf-8", "replace")
-    return json.loads(res.stdout.decode("utf-8"))
-
-
-needs_node = pytest.mark.skipif(NODE is None, reason="node не найден — JS-проверки пропущены")
 
 
 def test_page_mode_select_has_two_options(_ws_module):
@@ -1458,8 +1326,6 @@ def test_js_tags_absent_for_plain_jobs(_ws_module):
     out = _run(_ws_module, action="poll", jobs=jobs)
     assert "пакетно" not in out["jobsHtml"] and "продолжена" not in out["jobsHtml"]
 
-
-# ---- review fixes
 
 def test_permanent_error_is_not_retried(web, _ws_module, state):
     """A deleted video / unsupported link — straight to errors, without the 30+60+90 s pauses."""

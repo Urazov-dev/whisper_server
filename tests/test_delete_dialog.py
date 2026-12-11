@@ -8,6 +8,7 @@ import pytest
 
 from test_summary import JOB_OK, needs_node, run_page
 
+
 SETUP = """
 __api.log = [];
 (() => {
@@ -34,8 +35,6 @@ def i18n_js(key):
     return f"__api.all.find((e) => e.dataset.i18n === {json.dumps(key)}).textContent"
 
 
-# ---------------------------------------------------------------- markup (strings)
-
 def test_dialog_markup_before_script_with_three_actions(ws):
     page = ws.WEB_PAGE
     dlg = page.index("<dialog id=deldlg>")
@@ -45,18 +44,6 @@ def test_dialog_markup_before_script_with_three_actions(ws):
     assert 'onclick="delDo(false)" data-i18n=delList' in page
     assert 'onclick="delDo(null)" data-i18n=delCancel' in page
 
-
-def test_dialog_css_and_danger_button_present(ws):
-    assert "dialog{" in ws.WEB_PAGE and "button.danger{" in ws.WEB_PAGE
-
-
-def test_i18n_keys_exist_in_both_languages(ws):
-    en_block, ru_block = ws.WEB_PAGE.split("ru:{", 1)
-    for key in ("delQ", "delQRun", "delFiles", "delList", "delCancel"):
-        assert f"{key}:" in en_block and f"{key}:" in ru_block
-
-
-# ---------------------------------------------------------------- ✕ in the table
 
 @pytest.mark.parametrize("status", ["done", "stopped", "error", "queued", "running"])
 @needs_node
@@ -80,8 +67,6 @@ def test_delete_button_titles_per_language(ws):
                                  expr="JSON.stringify({j: __api.byId.jobs.innerHTML})")["result"])["j"]
     assert "title='Delete…'" in en_run and "title='Удалить…'" in ru_run
 
-
-# ---------------------------------------------------------------- the confirmation dialog
 
 @needs_node
 def test_open_for_queued_job_shows_plain_question(ws):

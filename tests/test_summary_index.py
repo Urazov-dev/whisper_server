@@ -11,13 +11,18 @@ import time
 import unicodedata
 
 import pytest
+
 import app.summary.llm as llm_mod
 import app.summary.summarize as summ
 
+
 ws = importlib.import_module("server_facade")
+
 
 ROW = re.compile(r"^\| \[(?P<h>.+?)\]\(#(?P<a>[^)]+)\) \| (?P<s>\d+)–(?P<e>\d+) \| (?P<about>.*) \| "
                  r"\[\[#(?P<o>.+)\]\] \|$")
+
+
 FENCE = re.compile(r"^\s*(```|~~~)")
 
 
@@ -80,7 +85,36 @@ def sec(*heads_bodies):
     return "\n".join(f"## {h}\n{b}" for h, b in heads_bodies)
 
 
-# ---------------------------------------------------------------- index structure
+SEPARATORS = ["\u2028", "\x0c", "\x85", "\x1c", "\x0b", "\u2029"]
+
+
+@pytest.fixture
+def out_dir(tmp_path):
+    d = tmp_path / "папка с пробелами"
+    d.mkdir()
+    return d
+
+
+class _FakeLLM:
+    """Text model stub: answers in call order; no network and no llama-server."""
+
+    def __init__(self, answers):
+        self.answers = list(answers)
+        self.calls = []
+
+    def ensure(self):
+        pass
+
+    def n_ctx(self):
+        return 0
+
+    def using(self):
+        return contextlib.nullcontext()
+
+    def chat(self, messages, should_stop=None, progress=None):
+        self.calls.append(messages)
+        return self.answers.pop(0)
+
 
 def test_basic_index_table_and_labels():
     out = run("## Overview\n> about the talk\nbody one\n\n## Key points\n- [00:01:00] point\n")
@@ -148,8 +182,6 @@ def test_large_summary_many_sections_fast_and_consistent():
     check_index(out, expect_rows=400)
 
 
-# ---------------------------------------------------------------- code blocks
-
 def test_heading_inside_backtick_fence_is_hidden():
     out = run("## A\nx\n```\n## fake\n```\n## B\ny")
     rows = check_index(out, expect_rows=2)
@@ -211,8 +243,6 @@ def test_four_space_indented_fence_is_not_a_fence():
     assert [r["h"] for r in parse_rows(out)] == ["A", "B"]
 
 
-# ---------------------------------------------------------------- slug (as on GitHub)
-
 @pytest.mark.parametrize("heading, anchor", [
     ("Hello World", "hello-world"),
     ("Общие выводы", "общие-выводы"),
@@ -247,8 +277,6 @@ def test_hebrew_niqqud_heading_text_is_preserved():
     out = run("## שָׁלוֹם\nbody\n## Other\nbody")
     assert "## שָׁלוֹם" in out.split("\n")
 
-
-# ---------------------------------------------------------------- duplicates
 
 def test_duplicate_headings_get_numbered_and_stay_linkable():
     out = run(sec(("Overview", "a"), ("Overview", "b"), ("Overview", "c")))
@@ -295,8 +323,6 @@ def test_repeated_overview_from_summary_parts_is_deduplicated():
     assert len({r["a"] for r in rows}) == 4
 
 
-# ---------------------------------------------------------------- heading cleanup
-
 @pytest.mark.parametrize("raw", [
     "A | B [c] #d: `e` *f* _g_",
     "Pipe | in table",
@@ -331,8 +357,6 @@ def test_heading_emoji_is_removed_from_file_heading():
     out = run(sec(("🚀 Start here", "a"), ("Other", "b")))
     assert "## Start here" in out.split("\n")
 
-
-# ---------------------------------------------------------------- descriptions
 
 def test_missing_description_gives_empty_cell():
     out = run(sec(("A", "plain text"), ("B", "> desc")))
@@ -377,8 +401,6 @@ def test_description_with_u2028_does_not_leak_into_the_file():
     assert "\u2028" not in out
 
 
-# ---------------------------------------------------------------- line breaks
-
 def test_crlf_text_is_normalised():
     out = run("## A\r\n> d\r\nx\r\n\r\n## B\r\ny\r\n")
     assert "\r" not in out
@@ -389,9 +411,6 @@ def test_bare_cr_separators_are_normalised():
     out = run("## A\r> d\rx\r## B\rz")
     assert "\r" not in out
     check_index(out, expect_rows=2)
-
-
-SEPARATORS = ["\u2028", "\x0c", "\x85", "\x1c", "\x0b", "\u2029"]
 
 
 @pytest.mark.parametrize("sep", SEPARATORS)
@@ -407,8 +426,6 @@ def test_unusual_separators_do_not_merge_sections(sep):
     assert [r["h"] for r in parse_rows(out)] == ["A", "B"]
 
 
-# ---------------------------------------------------------------- report title
-
 def test_title_with_special_characters_is_not_in_index_rows():
     out = run("## A\na\n## B\nb", title="Summary: a | b [c] #d `e` *f*")
     check_index(out, expect_rows=2)
@@ -419,8 +436,6 @@ def test_title_with_newline_keeps_line_ranges_exact():
     out = run("## A\na\n## B\nb", title="Summary: line1\nline2")
     check_index(out, expect_rows=2)
 
-
-# ---------------------------------------------------------------- languages
 
 def test_ru_labels_and_note():
     out = run("## Тезисы\nx\n## Выводы\ny", title="Саммари: лекция", lang="ru")
@@ -444,15 +459,6 @@ def test_unknown_or_missing_language_uses_english(lang):
 def test_ru_index_on_en_text_still_links():
     out = run("## Overview\na\n## Key points\nb", lang="ru")
     check_index(out, expect_rows=2)
-
-
-# ---------------------------------------------------------------- write_summary
-
-@pytest.fixture
-def out_dir(tmp_path):
-    d = tmp_path / "папка с пробелами"
-    d.mkdir()
-    return d
 
 
 def test_write_summary_md_has_index_txt_and_json_do_not(out_dir):
@@ -534,29 +540,6 @@ def test_concurrent_add_index_calls_are_independent():
         t.join(10)
     assert not errors
     assert results and all(r == expected for r in results)
-
-
-# ---------------------------------------------------------------- parts + merge
-
-class _FakeLLM:
-    """Text model stub: answers in call order; no network and no llama-server."""
-
-    def __init__(self, answers):
-        self.answers = list(answers)
-        self.calls = []
-
-    def ensure(self):
-        pass
-
-    def n_ctx(self):
-        return 0
-
-    def using(self):
-        return contextlib.nullcontext()
-
-    def chat(self, messages, should_stop=None, progress=None):
-        self.calls.append(messages)
-        return self.answers.pop(0)
 
 
 def test_parts_then_merge_produce_one_consistent_index(out_dir, monkeypatch):

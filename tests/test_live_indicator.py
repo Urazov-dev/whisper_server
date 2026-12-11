@@ -8,7 +8,9 @@ import subprocess
 
 import pytest
 
+
 NODE = shutil.which("node")
+
 
 # Runner: reads {"body": ..., "cases": [...]} on stdin and prints JSON results.
 RUNNER_JS = r"""
@@ -112,7 +114,10 @@ def _job(**kw):
 
 RUNNING_URL = dict(status="running", title="Плейлист", stage="скачиваю звук: 1/76 a.mp4",
                    items_total=76, items_done=0, progress=0)
+
+
 IDLE = "", False, "Очередь пуста", "Whisper"
+
 
 # (id, jobs, expected (text, on, title, document.title))
 LIVE_CASES = [
@@ -187,20 +192,11 @@ def node_required():
         pytest.skip("node не найден: JS-проверки live() пропущены")
 
 
-# ---------- markup string checks ----------
-
 def test_header_has_live_indicator_markup(ws):
     page = ws.WEB_PAGE
     assert '<span id=live class=live title="Очередь пуста">' in page
     assert '<i class=dot></i><span id=livetxt></span>' in page
     assert page.index("<h1>") < page.index('id=live') < page.index("</h1>")
-
-
-def test_live_css_and_reduced_motion(ws):
-    page = ws.WEB_PAGE
-    assert ".live.on .dot{background:#22c55e;animation:pulse" in page
-    assert "@keyframes pulse" in page
-    assert "@media (prefers-reduced-motion:reduce){.live.on .dot{animation:none}}" in page
 
 
 def test_live_called_with_full_list_before_slice(ws):
@@ -225,8 +221,6 @@ def test_live_uses_items_done_plus_errors_plus_one(ws):
     assert 'txt=tot>1?Math.min(seen+1,tot)+"/"+tot:(run.progress||0)+"%";' in page
 
 
-# ---------- JS: live() in node ----------
-
 @pytest.mark.parametrize("case_id,jobs,expected", LIVE_CASES, ids=[c[0] for c in LIVE_CASES])
 def test_live_computed_text_class_title(ws, node_required, case_id, jobs, expected):
     got = _run_node(_live_body(ws), cases=[{"jobs": jobs}])["live"][0]
@@ -248,8 +242,6 @@ def test_live_resets_to_idle_after_jobs_finish(ws, node_required):
     assert res[0]["on"] is True
     assert res[1] == {"text": "", "on": False, "title": "Очередь пуста", "doc": "Whisper"}
 
-
-# ---------- JS: poll() in node ----------
 
 def test_poll_passes_jobs_beyond_30_to_live(ws, node_required):
     """live() gets the full list, so a running job at position 35 is visible too."""

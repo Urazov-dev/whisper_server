@@ -15,6 +15,7 @@ from app import api as api_mod, config
 from app.files import local_files
 from app.jobs import local_submit, store, worker
 
+
 FORMATS = ["md"]
 
 
@@ -52,7 +53,9 @@ def touch(path, data=b"x"):
     return path
 
 
-# ---------- path_kind ----------
+def call_endpoint(path, **kw):
+    return api_mod.local_transcribe(api_mod.LocalRequest(path=path, formats="md", **kw), authorization=None)
+
 
 def test_path_kind_dir_file_missing(tmp_path):
     f = touch(tmp_path / "a.mp3")
@@ -68,8 +71,6 @@ def test_path_kind_unicode_and_spaces(tmp_path):
     assert local_files.path_kind(d) == "dir"
     assert local_files.path_kind(f) == "file"
 
-
-# ---------- audio_files ----------
 
 def test_audio_files_non_recursive_skips_subfolders(tmp_path):
     top = touch(tmp_path / "top.mp3")
@@ -104,8 +105,6 @@ def test_audio_files_sorted_and_unicode_names(tmp_path):
 def test_audio_files_empty_folder(tmp_path):
     assert local_files.audio_files(tmp_path, True, config.AUDIO_EXTS) == []
 
-
-# ---------- submit_local: skipping ----------
 
 def test_folder_skips_files_with_existing_results(tmp_path, fake):
     done = touch(tmp_path / "done.mp3")
@@ -154,8 +153,6 @@ def test_overwrite_wins_over_skip_existing_true(tmp_path, fake):
     assert fake.calls[0]["overwrite"] is True
 
 
-# ---------- submit_local: output_dir and errors ----------
-
 def test_output_dir_mirrors_subfolders_below_src(tmp_path, fake):
     src, out = tmp_path / "src", tmp_path / "out"
     touch(src / "top.mp3")
@@ -197,8 +194,6 @@ def test_prune_jobs_called_after_successful_submit(tmp_path, fake):
     submit(tmp_path)
     assert fake.prunes == [1]
 
-
-# ---------- submit_local: hints ----------
 
 def test_request_prompt_and_hotwords_win_over_hint_files(tmp_path, fake):
     touch(tmp_path / "a.mp3")
@@ -261,12 +256,6 @@ def test_empty_hint_file_gives_no_prompt(tmp_path, fake):
     (tmp_path / config.PROMPT_FILE).write_text("  \r\n \t ", encoding="utf-8")
     submit(tmp_path)
     assert fake.calls[0]["prompt"] is None
-
-
-# ---------- endpoint POST /v1/local/transcribe: error texts ----------
-
-def call_endpoint(path, **kw):
-    return api_mod.local_transcribe(api_mod.LocalRequest(path=path, formats="md", **kw), authorization=None)
 
 
 def test_endpoint_missing_path_returns_404_with_text(tmp_path, fake):

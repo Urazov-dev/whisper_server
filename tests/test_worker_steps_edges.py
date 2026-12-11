@@ -11,7 +11,7 @@ import pytest
 from app import config
 from app.errors.job_errors import JobStopped, YtBlocked
 from app.jobs import md_summary, runners, store, url_job, worker
-from app.jobs.store import JOB_EVENTS, JOBS, JOBS_LOCK
+from app.jobs.store import JOBS, JOBS_LOCK, JOB_EVENTS
 
 
 @pytest.fixture
@@ -59,8 +59,6 @@ def recorder(monkeypatch, status=None, extra=None, raise_exc=None):
     return seen
 
 
-# --- _take_job ---------------------------------------------------------------------------------------
-
 def test_take_job_missing_id_returns_none():
     assert worker._take_job("nope") is None
 
@@ -94,8 +92,6 @@ def test_take_job_retry_at_zero_is_taken(env):
     assert worker._take_job("t4") is j
 
 
-# --- _run_job: dispatch by kind -------------------------------------------------------------------
-
 @pytest.mark.parametrize("kind, target", [
     ("url", "url_job"), ("md", "md_summary"), ("local", "runners"), (None, "runners"), ("unknown", "runners"),
 ])
@@ -116,8 +112,6 @@ def test_run_job_dispatches_by_kind(monkeypatch, env, kind, target):
     assert worker._run_job("d1", j) == (False, False)
     assert seen == [target]
 
-
-# --- _run_job: return values per outcome ----------------------------------------------------------
 
 def test_run_job_done_returns_not_stopped_not_deferred_and_drops_replaced(monkeypatch, env):
     recorder(monkeypatch, status="done")
@@ -180,8 +174,6 @@ def test_run_job_does_not_swallow_base_exceptions(monkeypatch, env):
         worker._run_job("r8", job("r8"))
 
 
-# --- _on_yt_block -------------------------------------------------------------------------------
-
 def test_yt_block_with_retries_left_requeues_with_delay(monkeypatch, env):
     monkeypatch.setattr(config, "YT_BLOCK_DELAYS", [30.0, 60.0])
     j = job("y1", block_retries=1)
@@ -239,8 +231,6 @@ def test_run_job_yt_block_requeue_is_not_deferred(monkeypatch, env):
     assert worker._run_job("y7", j) == (False, False)
     assert j["status"] == "queued" and "summary_deferred" not in j
 
-
-# --- _finish_job ------------------------------------------------------------------------------
 
 def test_finish_deferred_job_is_requeued_and_event_kept(env):
     ev = put_live(job("f1", status="queued", summary_deferred=True))
@@ -352,8 +342,6 @@ def test_finish_saves_state_before_unloading(monkeypatch, env):
     worker._finish_job("u5", j, True, False)
     assert order == ["save", "unload"]
 
-
-# --- job_worker: the loop around the three steps ---------------------------------------------------
 
 def test_job_worker_skips_stale_id_and_keeps_going(monkeypatch, env):
     q = queue.Queue()

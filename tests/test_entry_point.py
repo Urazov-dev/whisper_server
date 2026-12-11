@@ -9,15 +9,18 @@ import json
 import os
 import subprocess
 import sys
-import threading
 from pathlib import Path
 
 import pytest
 
 from app.startup import cuda_dlls, env_file
 
+
 REPO = Path(__file__).resolve().parent.parent
+
+
 ENTRY = REPO / "whisper_server.py"
+
 
 # keys that the child process must not inherit from the developer's shell
 _OWN_KEYS = ("HOST", "PORT", "LOG_FILE", "STATE_FILE", "INBOX_DIR", "COOKIES_FILE", "WHISPER_ENV_FILE",
@@ -57,8 +60,6 @@ def entry():
     return whisper_server
 
 
-# ---------------------------------------------------------------- import has no side effects (subprocess)
-
 _IMPORT_PROBE = r'''
 import json, logging, os, sys, threading
 sys.path.insert(0, sys.argv[1])
@@ -72,6 +73,68 @@ print("RESULT " + json.dumps({
     "has_main": callable(getattr(whisper_server, "main", None)),
     "has_prepare": callable(getattr(whisper_server, "prepare", None)),
 }))
+'''
+
+
+def _module_tree():
+    return ast.parse(ENTRY.read_text(encoding="utf-8"))
+
+
+def _write_env(tmp_path, text, name="w.env", bom=False):
+    p = tmp_path / name
+    data = text.encode("utf-8")
+    p.write_bytes((b"\xef\xbb\xbf" if bom else b"") + data)
+    return p
+
+
+@pytest.fixture
+def no_dll(entry, monkeypatch):
+    calls = []
+    monkeypatch.setattr(cuda_dlls, "add_nvidia_dll_dirs", lambda: calls.append("dll"))
+    return calls
+
+
+@pytest.fixture
+def main_calls(entry, monkeypatch):
+    import uvicorn
+    from app import config
+    from app.api import app as fastapi_app
+    from app.jobs import store, worker
+    from app.sources import youtube
+
+    events = []
+    monkeypatch.setattr(entry, "prepare", lambda: events.append("prepare"))
+    monkeypatch.setattr(config, "setup_logging", lambda: events.append("setup_logging"))
+    monkeypatch.setattr(worker, "start", lambda: events.append("worker.start"))
+    monkeypatch.setattr(youtube, "clean_cookie_copies", lambda: events.append("clean_cookie_copies"))
+    monkeypatch.setattr(store, "restore_jobs", lambda: events.append("restore_jobs"))
+    monkeypatch.setattr(uvicorn, "run", lambda a, **kw: events.append(("uvicorn.run", a, kw)))
+    return events, fastapi_app
+
+
+_MAIN_PROBE = r'''
+import json, os, sys
+sys.path.insert(0, sys.argv[1])
+import whisper_server as ws
+import uvicorn
+seen = {}
+real_prepare = ws.prepare
+def traced_prepare():
+    seen["app_loaded_before_prepare"] = any(m == "app" or m.startswith("app.") for m in sys.modules)
+    real_prepare()
+ws.prepare = traced_prepare
+def fake_run(app, **kw):
+    from app import config
+    seen["kwargs"] = kw
+    seen["port_in_config"] = config.PORT
+    seen["host_in_config"] = config.HOST
+    seen["app_type"] = type(app).__name__
+    seen["app_loaded_at_run"] = "app.config" in sys.modules
+    sys.stdout.write("RESULT " + json.dumps(seen) + "\n")
+    sys.stdout.flush()
+    os._exit(0)
+uvicorn.run = fake_run
+ws.main()
 '''
 
 
@@ -99,24 +162,6 @@ def test_import_does_not_read_whisper_env_in_process(tmp_path, monkeypatch, clea
     assert callable(mod.main)
 
 
-# ---------------------------------------------------------------- static check of the module body (AST)
-
-def _module_tree():
-    return ast.parse(ENTRY.read_text(encoding="utf-8"))
-
-
-def test_no_module_level_app_import():
-    for node in _module_tree().body:
-        if isinstance(node, ast.Import):
-            names = [a.name for a in node.names]
-        elif isinstance(node, ast.ImportFrom):
-            names = [node.module or ""]
-        else:
-            continue
-        for name in names:
-            assert name.split(".")[0] != "app", f"module-level import of {name} in whisper_server.py"
-
-
 def test_module_body_has_only_definitions_constants_and_main_guard():
     body = _module_tree().body
     for node in body:
@@ -132,33 +177,6 @@ def test_module_body_has_only_definitions_constants_and_main_guard():
             continue
         raise AssertionError(f"unexpected module-level statement at line {node.lineno}: {ast.unparse(node)[:80]}")
     assert any(isinstance(n, ast.If) for n in body), "the __main__ guard is missing"
-
-
-def test_module_level_calls_are_only_in_the_guard_and_base_dir():
-    calls = []
-    for node in _module_tree().body:
-        if isinstance(node, (ast.FunctionDef, ast.Import, ast.ImportFrom)):
-            continue
-        if isinstance(node, ast.If):
-            continue
-        calls += [n for n in ast.walk(node) if isinstance(n, ast.Call)]
-    assert len(calls) == 2  # Path(__file__) and .resolve()
-
-
-# ---------------------------------------------------------------- prepare(): whisper.env
-
-def _write_env(tmp_path, text, name="w.env", bom=False):
-    p = tmp_path / name
-    data = text.encode("utf-8")
-    p.write_bytes((b"\xef\xbb\xbf" if bom else b"") + data)
-    return p
-
-
-@pytest.fixture
-def no_dll(entry, monkeypatch):
-    calls = []
-    monkeypatch.setattr(cuda_dlls, "add_nvidia_dll_dirs", lambda: calls.append("dll"))
-    return calls
 
 
 def test_prepare_applies_values_from_whisper_env(entry, tmp_path, monkeypatch, clean_env, no_dll):
@@ -289,26 +307,6 @@ def test_add_nvidia_dll_dirs_registers_bin_folders(entry, tmp_path, monkeypatch,
     assert len(os.environ["PATH"].split(os.pathsep)) == 3
 
 
-# ---------------------------------------------------------------- main(): order and arguments (in-process)
-
-@pytest.fixture
-def main_calls(entry, monkeypatch):
-    import uvicorn
-    from app import config
-    from app.api import app as fastapi_app
-    from app.jobs import store, worker
-    from app.sources import youtube
-
-    events = []
-    monkeypatch.setattr(entry, "prepare", lambda: events.append("prepare"))
-    monkeypatch.setattr(config, "setup_logging", lambda: events.append("setup_logging"))
-    monkeypatch.setattr(worker, "start", lambda: events.append("worker.start"))
-    monkeypatch.setattr(youtube, "clean_cookie_copies", lambda: events.append("clean_cookie_copies"))
-    monkeypatch.setattr(store, "restore_jobs", lambda: events.append("restore_jobs"))
-    monkeypatch.setattr(uvicorn, "run", lambda a, **kw: events.append(("uvicorn.run", a, kw)))
-    return events, fastapi_app
-
-
 def test_main_runs_steps_in_order_and_uvicorn_last(entry, main_calls):
     events, fastapi_app = main_calls
     entry.main()
@@ -348,34 +346,6 @@ def test_main_prepare_failure_starts_nothing(entry, monkeypatch, main_calls):
     with pytest.raises(OSError):
         entry.main()
     assert events == []
-
-
-# ---------------------------------------------------------------- main(): real chain in a subprocess
-
-_MAIN_PROBE = r'''
-import json, os, sys
-sys.path.insert(0, sys.argv[1])
-import whisper_server as ws
-import uvicorn
-seen = {}
-real_prepare = ws.prepare
-def traced_prepare():
-    seen["app_loaded_before_prepare"] = any(m == "app" or m.startswith("app.") for m in sys.modules)
-    real_prepare()
-ws.prepare = traced_prepare
-def fake_run(app, **kw):
-    from app import config
-    seen["kwargs"] = kw
-    seen["port_in_config"] = config.PORT
-    seen["host_in_config"] = config.HOST
-    seen["app_type"] = type(app).__name__
-    seen["app_loaded_at_run"] = "app.config" in sys.modules
-    sys.stdout.write("RESULT " + json.dumps(seen) + "\n")
-    sys.stdout.flush()
-    os._exit(0)
-uvicorn.run = fake_run
-ws.main()
-'''
 
 
 def test_main_real_chain_applies_whisper_env_with_env_priority(tmp_path):

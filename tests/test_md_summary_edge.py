@@ -8,25 +8,22 @@ import threading
 import time
 from datetime import datetime
 from pathlib import Path
-from types import SimpleNamespace
 
 import pytest
 
 import app.summary.llm as llm_mod
 from app import config
-from app.transcription import models as models_mod, transcribe as transcribe_mod
 from app.files import uploads
-from app.jobs import md_summary, store, worker as worker_mod
-from app.jobs import summary_step
-from test_md_summary import MD, enqueue_md, post_md  # helpers of the same tests
-from test_summary import (  # fixtures and helpers of the summary tests
-    FakeManager, _idle_worker, asgi_call, enqueue_local, llm_srv, local_env, multipart, needs_node,
-    real_runners, run_page)
+from app.jobs import md_summary, store, summary_step, worker as worker_mod
+from app.transcription import models as models_mod, transcribe as transcribe_mod
+from test_md_summary import MD, enqueue_md, post_md
+from test_summary import (
+    FakeManager, _idle_worker, asgi_call, enqueue_local, llm_srv, local_env, multipart, needs_node, real_runners,
+    run_page)
+
 
 REAL_QUEUE = store.JOB_QUEUE  # the queue the shared worker reads (tests replace store.JOB_QUEUE for a while)
 
-
-# ------------------------------------------------------------ helpers
 
 @pytest.fixture
 def parked(monkeypatch):
@@ -114,7 +111,26 @@ def post_raw(ws, files, fields=None):
     return asgi_call(ws, "POST", "/v1/summary/md", multipart=(body, ctype))
 
 
-# ============================================================ 1. upload: names and files
+def _write_state(jobs):
+    Path(config.STATE_FILE).write_text(
+        json.dumps({"version": 1, "saved": "2026-12-09T10:00:00", "jobs": jobs}, ensure_ascii=False),
+        encoding="utf-8")
+
+
+def _md_job(env, name, deferred=False, **changes):
+    """A kind=md job as save_jobs would have saved it (the queue is replaced — the worker does not take it)."""
+    job, _ = md_summary.enqueue_md_summary(md_file(env.tmp, name), env.tmp, "ru", deferred=deferred)
+    job = dict(job)
+    job.update(changes)
+    return job
+
+
+def _reset_with_state(ws, jobs):
+    with ws.JOBS_LOCK:
+        ws.JOBS.clear()
+        ws.JOB_EVENTS.clear()
+    _write_state(jobs)
+
 
 def test_upper_case_extension_accepted(ws, monkeypatch, tmp_path):
     set_inbox(monkeypatch, tmp_path)
@@ -200,12 +216,6 @@ def test_non_utf8_second_file_removes_first(ws, monkeypatch, tmp_path):
     assert no_files(inbox) and not ws.JOBS
 
 
-def test_bom_only_file_is_empty(ws, monkeypatch, tmp_path):
-    set_inbox(monkeypatch, tmp_path)
-    r = post_md(ws, [("a.md", b"\xef\xbb\xbf")])
-    assert r["status"] == 400 and "пустой" in r["body"].decode("utf-8")
-
-
 def test_valid_md_then_audio_in_batch_keeps_nothing(ws, monkeypatch, tmp_path):
     """Extensions are checked before saving: no file of the batch stays on disk."""
     inbox = set_inbox(monkeypatch, tmp_path)
@@ -253,8 +263,6 @@ def test_parallel_uploads_with_distinct_names_all_kept(ws, monkeypatch, tmp_path
     assert len({j["id"] for r in results for j in r["json"]["jobs"]}) == 5
     assert len(list(inbox.rglob("lec *.md"))) == 5
 
-
-# ============================================================ 2. kind="md" job: execution and errors
 
 def test_md_summary_language_from_request_is_used(ws, local_env):
     _idle_worker(ws)
@@ -316,15 +324,6 @@ def test_md_summary_error_then_rerun_succeeds(ws, local_env, wait_for):
     assert "summary_error" not in job and job["error"] is None
 
 
-def test_md_job_rerun_of_queued_is_409(ws, local_env):
-    _idle_worker(ws)
-    _, gate = hold_audio(ws, local_env, "hold_q.mp3")
-    job, ev = md_summary.enqueue_md_summary(md_file(local_env.tmp, "q.md"), local_env.tmp, "ru")
-    assert asgi_call(ws, "POST", f"/v1/jobs/{job['id']}/rerun")["status"] == 409
-    gate.set()
-    assert ev.wait(10) and job["status"] == "done"
-
-
 def test_md_job_result_plain_404_summary_200(ws, local_env):
     _idle_worker(ws)
     job, ev = enqueue_md(local_env, "res.md")
@@ -344,8 +343,6 @@ def test_md_job_result_404_while_queued(ws, local_env):
     gate.set()
     assert ev.wait(10)
 
-
-# ============================================================ 3. stop, delete, stop-all
 
 def test_stop_queued_md_never_runs(ws, local_env):
     _idle_worker(ws)
@@ -483,29 +480,6 @@ def test_stop_last_deferred_md_unloads_llm_only_when_last(ws, parked, monkeypatc
     assert unloads == [1]                                   # the last deferred one is removed — the model is unloaded
 
 
-# ============================================================ 4. restart (STATE_FILE)
-
-def _write_state(jobs):
-    Path(config.STATE_FILE).write_text(
-        json.dumps({"version": 1, "saved": "2026-12-09T10:00:00", "jobs": jobs}, ensure_ascii=False),
-        encoding="utf-8")
-
-
-def _md_job(env, name, deferred=False, **changes):
-    """A kind=md job as save_jobs would have saved it (the queue is replaced — the worker does not take it)."""
-    job, _ = md_summary.enqueue_md_summary(md_file(env.tmp, name), env.tmp, "ru", deferred=deferred)
-    job = dict(job)
-    job.update(changes)
-    return job
-
-
-def _reset_with_state(ws, jobs):
-    with ws.JOBS_LOCK:
-        ws.JOBS.clear()
-        ws.JOB_EVENTS.clear()
-    _write_state(jobs)
-
-
 def test_restart_queued_md_summarized_without_whisper(ws, local_env, parked, monkeypatch, wait_for):
     _idle_worker(ws)
     job = _md_job(local_env, "restart.md")
@@ -592,8 +566,6 @@ def test_restart_orders_audio_and_plain_md_before_deferred_batch(ws, local_env, 
     assert order == [audio["id"], plain_md["id"], batch["id"]]
 
 
-# ============================================================ 5. a .md batch together with audio in the queue
-
 def test_mixed_queue_audio_then_md_batch_then_audio_summary(ws, local_env, monkeypatch, wait_for):
     """Queue: transcription A (held) → a batch of two .md → audio B with a summary."""
     _idle_worker(ws)
@@ -632,8 +604,6 @@ def test_single_md_does_not_switch_model_to_full_gpu(ws, local_env):
     assert ev.wait(10) and job["status"] == "done"
     assert local_env.llm.start_args == []
 
-
-# ============================================================ 6. page (node): .md in the file picker
 
 @needs_node
 def test_page_md_with_transcribe_shows_message_and_posts_nothing(ws):

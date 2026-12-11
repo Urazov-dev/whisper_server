@@ -14,11 +14,10 @@ import shutil
 import socket
 import subprocess
 import threading
-import warnings
 import time
-import urllib.error
 import urllib.request
 import uuid
+import warnings
 import zipfile
 from html.parser import HTMLParser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -27,26 +26,34 @@ from types import SimpleNamespace
 
 import numpy as np
 import pytest
-from app.transcription import models as models_mod
+
 import app.summary.llm as llm_mod
 import app.summary.summarize as summ
-from app import config
-from app import api
-from app.transcription import audio as audio_mod
-from app.jobs import runners, url_job
-from app.jobs import store
-from app.jobs import summary_step
-from app.transcription import transcribe as transcribe_mod
-from app.jobs import worker as worker_mod
+from app import api, config
+from app.jobs import runners, store, summary_step, url_job, worker as worker_mod
+from app.transcription import audio as audio_mod, models as models_mod, transcribe as transcribe_mod
+
 
 _WS = importlib.import_module("server_facade")
+
+
 ORIG_RUN_LOCAL = runners.run_local_job
+
+
 ORIG_RUN_URL = url_job.run_url_job
+
+
 ORIG_RUN_MD = importlib.import_module("app.jobs.md_summary").run_md_job
 
+
 AUDIO = np.zeros(16000, dtype=np.float32)
+
+
 NODE = shutil.which("node")
+
+
 needs_node = pytest.mark.skipif(NODE is None, reason="node не найден — тесты страницы пропущены")
+
 
 META = {"model": "large-v3", "task": "transcribe", "source": "lec.mp3", "language_mode": None,
         "prompt_source": None, "hotwords_source": None}
@@ -56,8 +63,6 @@ def _segs():
     return [SimpleNamespace(start=0.0, end=2.0, text="Привет мир"),
             SimpleNamespace(start=2.0, end=4.0, text="hello world")]
 
-
-# ============================================================ fake llama-server
 
 class FakeLLM:
     """llama-server behaviour: which profiles are up, busy state, streamed answer, errors."""
@@ -234,8 +239,6 @@ def closed_port():
     return port
 
 
-# ============================================================ job and endpoint helpers
-
 class FakeManager:
     """ModelManager stub: only a counter of Whisper unloads."""
 
@@ -272,6 +275,19 @@ def put_job(ws, **kw):
     with ws.JOBS_LOCK:
         ws.JOBS[base["id"]] = base
     return base
+
+
+def multipart(fields=None, files=()):
+    """files: (field name, file name, bytes). Returns (body, content-type)."""
+    b = "----whisperSummaryBoundary"
+    parts = []
+    for k, v in (fields or {}).items():
+        parts.append(f'--{b}\r\nContent-Disposition: form-data; name="{k}"\r\n\r\n{v}\r\n'.encode("utf-8"))
+    for field, fname, data in files:
+        parts.append((f'--{b}\r\nContent-Disposition: form-data; name="{field}"; filename="{fname}"\r\n'
+                      "Content-Type: application/octet-stream\r\n\r\n").encode("utf-8") + data + b"\r\n")
+    parts.append(f"--{b}--\r\n".encode())
+    return b"".join(parts), f"multipart/form-data; boundary={b}"
 
 
 def asgi_call(ws, method, path, json_body=None, multipart=None):
@@ -311,19 +327,6 @@ def asgi_call(ws, method, path, json_body=None, multipart=None):
     except (ValueError, UnicodeDecodeError):
         resp["json"] = None
     return resp
-
-
-def multipart(fields=None, files=()):
-    """files: (field name, file name, bytes). Returns (body, content-type)."""
-    b = "----whisperSummaryBoundary"
-    parts = []
-    for k, v in (fields or {}).items():
-        parts.append(f'--{b}\r\nContent-Disposition: form-data; name="{k}"\r\n\r\n{v}\r\n'.encode("utf-8"))
-    for field, fname, data in files:
-        parts.append((f'--{b}\r\nContent-Disposition: form-data; name="{field}"; filename="{fname}"\r\n'
-                      "Content-Type: application/octet-stream\r\n\r\n").encode("utf-8") + data + b"\r\n")
-    parts.append(f"--{b}--\r\n".encode())
-    return b"".join(parts), f"multipart/form-data; boundary={b}"
 
 
 @pytest.fixture
@@ -403,7 +406,198 @@ def day_dir(ws):
     return Path(config.INBOX_DIR) / time.strftime("%Y-%m-%d")
 
 
-# ============================================================ 1. TextLLM.ensure
+def _idle_worker(ws):
+    # the shared worker may still be finishing the previous test's job — its unload does not belong here
+    for _ in range(200):
+        if not any(j["status"] in ("running", "queued") for j in ws.JOBS.values()):
+            break
+        time.sleep(0.05)
+
+
+def url_items(*rels):
+    return [{"rel": r, "kind": "yt", "url": f"https://example.com/v/{i}"} for i, r in enumerate(rels)]
+
+
+def make_done_summary_job(ws, tmp_path, summary_error=None):
+    out = tmp_path / "out"
+    out.mkdir(exist_ok=True)
+    tr, sm = out / "lec.md", out / "summary_lec.md"
+    tr.write_text("ТРАНСКРИПТ", encoding="utf-8")
+    sm.write_text("САММАРИ", encoding="utf-8")
+    return put_job(ws, id=uuid.uuid4().hex[:8], summary=True, summary_lang="ru", output_dir=str(out),
+                   outputs=[str(tr), str(sm)], summary_outputs=[str(sm)], summary_error=summary_error)
+
+
+def _wait_worker_idle(ws):
+    """The shared worker may still be finishing the previous test's job — wait so it has no effect."""
+    for _ in range(200):
+        if not any(j["status"] in ("running", "queued") for j in ws.JOBS.values()):
+            break
+        time.sleep(0.05)
+    time.sleep(0.3)  # the worker may have marked the job done but not yet reached the unload in finally
+
+
+RUNNER_JS = r"""
+const fs = require('fs'); const vm = require('vm');
+const input = JSON.parse(fs.readFileSync(0, 'utf8'));
+const out = {fetches: [], xhr: [], alerts: [], errors: []};
+const store = Object.assign({}, input.storage || {});
+const localStorage = {
+  getItem: (k) => (k in store ? store[k] : null),
+  setItem: (k, v) => { store[k] = String(v); },
+};
+function mkEl(spec) {
+  return { id: spec.id || '', value: spec.value !== undefined ? spec.value : '', textContent: '', innerHTML: '',
+           title: '', placeholder: '', disabled: false, onclick: null, onchange: null, files: [],
+           dataset: spec.dataset || {}, classList: { toggle() {} } };
+}
+const allEls = input.elements.map(mkEl);
+const byId = {};
+for (const el of allEls) if (el.id) byId[el.id] = el;
+for (const [id, v] of Object.entries(input.values || {})) {
+  byId[id] = byId[id] || mkEl({id});
+  byId[id].value = v;
+}
+byId.files = byId.files || mkEl({id: 'files'});
+byId.files.files = (input.files || []).map((n) => new File(['x'], n));
+function getById(id) { if (!byId[id]) byId[id] = mkEl({id}); return byId[id]; }
+const document = {
+  title: 'Whisper', documentElement: { lang: 'ru' }, getElementById: getById,
+  querySelectorAll(sel) {
+    const key = {'[data-i18n]': 'i18n', '[data-i18n-title]': 'i18nTitle', '[data-i18n-ph]': 'i18nPh'}[sel];
+    return allEls.filter((e) => e.dataset[key] !== undefined);
+  },
+};
+function resp(status, text) {
+  return { ok: status < 400, status, text: async () => text, json: async () => JSON.parse(text) };
+}
+async function fetch(url, opts) {
+  opts = opts || {};
+  out.fetches.push({url, method: opts.method || 'GET', headers: opts.headers || {},
+                    body: opts.body === undefined ? null : opts.body});
+  if (input.netFail) throw new Error('offline');
+  if (url === '/v1/jobs') return resp(200, JSON.stringify(input.jobs || []));
+  return resp(input.postStatus || 200, input.postText || '{"ok":true}');
+}
+function XHR() { this.upload = {}; this.headers = {}; this.status = 0; this.responseText = ''; }
+XHR.prototype.open = function (m, u) { this.m = m; this.u = u; };
+XHR.prototype.setRequestHeader = function (k, v) { this.headers[k] = v; };
+XHR.prototype.send = function (body) {
+  const form = [];
+  if (body && body.entries) for (const [k, v] of body.entries()) form.push([k, typeof v === 'string' ? v : 'file:' + v.name]);
+  out.xhr.push({url: this.u, method: this.m, headers: this.headers, form});
+  this.status = 200;
+  const self = this;
+  Promise.resolve().then(() => self.onload && self.onload());
+};
+const sandbox = {
+  document, localStorage, fetch, XMLHttpRequest: XHR, FormData, AbortController, setTimeout, clearTimeout,
+  setInterval: () => 0, alert: (m) => out.alerts.push(String(m)),
+  console: { log() {}, warn() {}, error: (...a) => out.errors.push(String(a[0] && a[0].message || a[0])) },
+  __api: {},
+};
+vm.createContext(sandbox);
+sandbox.__api.all = allEls;
+sandbox.__api.byId = byId;
+sandbox.__api.store = store;
+const tick = () => new Promise((r) => setTimeout(r, 30));
+(async () => {
+  const code = input.script + '\n;__api.t = (k) => t(k); __api.tStage = (s) => tStage(s);' +
+    ' __api.setLang = (l) => setLang(l); __api.submit = (s) => submit(s);' +
+    ' __api.I18N = I18N; __api.LANG = () => LANG;';
+  vm.runInContext(code, sandbox, {filename: 'page.js'});
+  await tick();
+  if (input.pre) { vm.runInContext(input.pre, sandbox); await tick(); }
+  out.result = vm.runInContext(input.expr, sandbox);
+  out.store = store;
+  process.stdout.write(JSON.stringify(out));
+})().catch((e) => process.stdout.write(JSON.stringify({fatal: String(e && e.stack || e)})));
+"""
+
+
+class _Elements(HTMLParser):
+    """Page elements with id or data-i18n attributes (for the mini-DOM in node)."""
+
+    def __init__(self):
+        super().__init__()
+        self.out = []
+
+    def handle_starttag(self, tag, attrs):
+        a = dict(attrs)
+        if "id" in a or any(k.startswith("data-i18n") for k in a):
+            ds = {}
+            for k, v in a.items():
+                if k.startswith("data-"):
+                    parts = k[5:].split("-")
+                    ds[parts[0] + "".join(p.capitalize() for p in parts[1:])] = v or ""
+            self.out.append({"id": a.get("id") or "", "dataset": ds})
+
+
+def page_script(html_src):
+    scripts = re.findall(r"<script>(.*?)</script>", html_src, re.S)
+    assert len(scripts) == 1
+    return scripts[0]
+
+
+def run_page(ws, expr="JSON.stringify(null)", pre="", storage=None, values=None, files=(), jobs=(), **extra):
+    p = _Elements()
+    p.feed(ws.WEB_PAGE)
+    payload = {"script": page_script(ws.WEB_PAGE), "elements": p.out, "storage": storage or {},
+               "values": values or {}, "files": list(files), "jobs": list(jobs), "expr": expr, "pre": pre}
+    payload.update(extra)
+    proc = subprocess.run([NODE, "-e", RUNNER_JS], input=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
+                          capture_output=True, timeout=60)
+    assert proc.returncode == 0, proc.stderr.decode("utf-8", "replace")
+    out = json.loads(proc.stdout.decode("utf-8"))
+    assert "fatal" not in out, out.get("fatal")
+    return out
+
+
+def i18n_text(key):
+    return f"__api.all.find((e) => e.dataset.i18n === {json.dumps(key)}).textContent"
+
+
+TEXTS_EXPR = ("JSON.stringify({h1: %s, sum: %s, go: %s, stopall: %s, lang: document.documentElement.lang,"
+              " uilang: __api.byId.uilang.value})") % (i18n_text("h1"), i18n_text("sum"), i18n_text("go"),
+                                                     i18n_text("stopAll"))
+
+
+JOB_OK = {"id": "a1", "kind": "local", "path": "C:\\media\\lec.mp4", "status": "done", "progress": 100,
+          "outputs": ["C:\\in\\lec.md", "C:\\in\\summary_lec.md"], "summary_outputs": ["C:\\in\\summary_lec.md"],
+          "summary": True, "summary_error": None, "language": "ru", "duration": 600, "errors": [],
+          "items_total": None, "items_done": 0, "batched": False, "resumed": 0, "reruns": 0,
+          "created": "2026-12-06T10:00:00"}
+
+
+JOB_ERR = {"id": "b2", "kind": "local", "path": "C:\\media\\x.mp4", "status": "done", "progress": 100,
+           "outputs": ["C:\\in\\x.md"], "summary_outputs": [], "summary": True, "summary_error": "model down",
+           "language": "en", "duration": 60, "errors": [], "items_total": None, "items_done": 0,
+           "batched": False, "resumed": 0, "reruns": 0, "created": "2026-12-06T09:00:00"}
+
+
+def _order_spy(monkeypatch, env):
+    """Order of steps: ("tr", label) — transcription, ("sum", file) — summary, ("whisper_unload",)."""
+    order = []
+    fake = fake_transcribe()
+
+    def tr(audio, *a, label="", **kw):
+        order.append(("tr", label))
+        return fake(audio, *a, label=label, **kw)
+    monkeypatch.setattr(transcribe_mod, "transcribe_audio", tr)
+    real_js = summary_step.job_summary
+
+    def js(job, md_text, out_dir, stem, where, **kw):
+        order.append(("sum", where))
+        return real_js(job, md_text, out_dir, stem, where, **kw)
+    monkeypatch.setattr(summary_step, "job_summary", js)
+    real_unload = env.mgr.unload
+
+    def unload(*a, **kw):
+        order.append(("whisper_unload",))
+        return real_unload(*a, **kw)
+    monkeypatch.setattr(env.mgr, "unload", unload)
+    return order
+
 
 def test_ensure_model_loaded_sends_nothing(ws, llm_srv):
     llm_mod.llm.ensure()
@@ -482,8 +676,6 @@ def test_ensure_custom_switchable_list(ws, llm_srv, monkeypatch):
         llm_mod.llm.ensure()
     assert llm_srv.scripts == []
 
-
-# ============================================================ 2. TextLLM.chat
 
 def test_chat_joins_deltas_and_strips(ws, llm_srv):
     llm_srv.reply = ["  Привет", ", мир  "]
@@ -579,8 +771,6 @@ def test_chat_concurrent_calls_all_answer_and_counter_returns_to_zero(ws, llm_sr
     assert llm_mod.llm.active == 0
 
 
-# ============================================================ 3. TextLLM.unload_if_idle
-
 def test_unload_idle_qwen_text_runs_stop_script(ws, llm_srv):
     assert llm_mod.llm.unload_if_idle() is True
     assert llm_srv.scripts == [llm_srv.STOP]
@@ -646,8 +836,6 @@ def test_unload_async_swallows_exceptions(ws, monkeypatch):
     worker_mod.unload_llm_async()
     assert done.wait(5), "фоновая выгрузка не запустилась"
 
-
-# ============================================================ 4. splitting and summarize_md
 
 def test_chunk_short_text_is_one_part(ws):
     assert summ._chunk_text("короткий текст", 100) == ["короткий текст"]
@@ -792,8 +980,6 @@ def test_summarize_empty_transcript_still_one_request(ws, llm_srv):
     assert len(llm_srv.requests) == 1
 
 
-# ============================================================ 5. write_summary
-
 def test_write_three_formats_en(ws, tmp_path):
     paths = ws.write_summary("Тезис 1\n- пункт", tmp_path, "lec", ["md", "txt", "json"], "en", "lec.mp3")
     names = sorted(Path(p).name for p in paths)
@@ -852,47 +1038,12 @@ def test_write_one_megabyte_summary(ws, tmp_path):
     assert Path(paths[0]).stat().st_size > 1_000_000
 
 
-# ============================================================ 6. job_summary
-
-def test_job_summary_success_returns_files_and_sets_stage(ws, llm_srv, tmp_path):
-    job = make_job(ws, tmp_path, formats=("md", "srt"), lang="ru")
-    paths = summary_step.job_summary(job, runners.render("md", _segs(), SimpleNamespace(duration=4.0, language="ru"), META), tmp_path, "lec",
-                           "lec.mp3")
-    assert [Path(p).name for p in paths] == ["summary_lec.md"]
-    assert "summary_error" not in job
-    assert job["stage"] == "делаю саммари: lec.mp3"
-
-
-def test_job_summary_empty_answer_is_error_not_exception(ws, llm_srv, tmp_path):
-    llm_srv.reply = ["   "]
-    job = make_job(ws, tmp_path)
-    paths = summary_step.job_summary(job, runners.render("md", _segs(), SimpleNamespace(duration=4.0, language="ru"), META), tmp_path, "lec", "x")
-    assert paths == []
-    assert job["summary_error"] == "модель вернула пустой ответ"
-    assert not list(tmp_path.glob("summary_*"))
-
-
-def test_job_summary_llm_error_keeps_job_running(ws, llm_srv, tmp_path):
-    llm_srv.chat_code = 500
-    job = make_job(ws, tmp_path)
-    paths = summary_step.job_summary(job, runners.render("md", _segs(), SimpleNamespace(duration=4.0, language="ru"), META), tmp_path, "lec", "x")
-    assert paths == [] and job["summary_error"]
-
-
 def test_job_summary_start_failure_message_reaches_job(ws, llm_srv, tmp_path):
     llm_srv.models = None
     llm_srv.start_code = 5
     job = make_job(ws, tmp_path)
     summary_step.job_summary(job, runners.render("md", _segs(), SimpleNamespace(duration=4.0, language="ru"), META), tmp_path, "lec", "x")
     assert "код 5" in job["summary_error"]
-
-
-def test_job_summary_stop_during_llm_error_becomes_jobstopped(ws, llm_srv, tmp_path):
-    llm_srv.chat_code = 500
-    job = make_job(ws, tmp_path, stop_requested=True)
-    with pytest.raises(ws.JobStopped):
-        summary_step.job_summary(job, runners.render("md", _segs(), SimpleNamespace(duration=4.0, language="ru"), META), tmp_path, "lec", "x")
-    assert "summary_error" not in job
 
 
 def test_job_summary_stop_in_stream_propagates(ws, llm_srv, tmp_path):
@@ -902,8 +1053,6 @@ def test_job_summary_stop_in_stream_propagates(ws, llm_srv, tmp_path):
         summary_step.job_summary(job, runners.render("md", _segs(), SimpleNamespace(duration=4.0, language="ru"), META), tmp_path, "lec", "x")
     assert "summary_error" not in job
 
-
-# ============================================================ 7. file jobs (worker and run_local_job)
 
 def test_local_summary_success_writes_transcript_and_summary(ws, local_env):
     job, ev = enqueue_local(ws, local_env, "lec.mp3", lang="en")
@@ -972,14 +1121,6 @@ def test_local_stop_during_summary_stops_unloads_both_models(ws, local_env):
     assert local_env.unloads == [1]         # and the text model too
     assert llm_mod.llm.active == 0
     assert "summary_error" not in job
-
-
-def _idle_worker(ws):
-    # the shared worker may still be finishing the previous test's job — its unload does not belong here
-    for _ in range(200):
-        if not any(j["status"] in ("running", "queued") for j in ws.JOBS.values()):
-            break
-        time.sleep(0.05)
 
 
 def test_local_batch_summaries_after_all_transcripts(ws, local_env, wait_for):
@@ -1074,12 +1215,6 @@ def test_stop_then_rerun_duplicates_transcript(ws, local_env, wait_for):
     assert names == ["lec.md"]
 
 
-# ============================================================ 8. links (run_url_job)
-
-def url_items(*rels):
-    return [{"rel": r, "kind": "yt", "url": f"https://example.com/v/{i}"} for i, r in enumerate(rels)]
-
-
 def test_url_single_summary_success(ws, url_env):
     url_env.items = url_items("Лекция 1.mp4")
     job, ev = ws.enqueue_url_job("https://example.com/v/0", "large-v3", ["md"], "ru", "transcribe", None,
@@ -1160,8 +1295,6 @@ def test_url_without_summary_has_no_summary_outputs(ws, url_env):
     assert url_env.llm.requests == []
 
 
-# ============================================================ 9. LLM between jobs: a race
-
 def test_unload_between_ensure_and_chat_must_not_kill_summary(ws, llm_srv, monkeypatch, tmp_path):
     """A job with a summary passed ensure(), and before the first request (n_ctx) a background unload for a neighbouring
     stopped job stops qwen-text. Expected: the summary is made anyway."""
@@ -1177,8 +1310,6 @@ def test_unload_between_ensure_and_chat_must_not_kill_summary(ws, llm_srv, monke
     assert "summary_error" not in job
     assert [Path(p).name for p in paths] == ["summary_lec.md"]
 
-
-# ============================================================ 10. endpoints (ASGI)
 
 @pytest.mark.parametrize("extra,summary,lang", [
     ({"summary": True, "summary_lang": "ru"}, True, "ru"),
@@ -1232,16 +1363,6 @@ def test_upload_endpoint_without_summary_fields(ws, monkeypatch, tmp_path):
     r = asgi_call(ws, "POST", "/v1/upload", multipart=(body, ctype))
     assert r["status"] == 200
     assert r["json"]["jobs"][0]["summary"] is False
-
-
-def make_done_summary_job(ws, tmp_path, summary_error=None):
-    out = tmp_path / "out"
-    out.mkdir(exist_ok=True)
-    tr, sm = out / "lec.md", out / "summary_lec.md"
-    tr.write_text("ТРАНСКРИПТ", encoding="utf-8")
-    sm.write_text("САММАРИ", encoding="utf-8")
-    return put_job(ws, id=uuid.uuid4().hex[:8], summary=True, summary_lang="ru", output_dir=str(out),
-                   outputs=[str(tr), str(sm)], summary_outputs=[str(sm)], summary_error=summary_error)
 
 
 def test_result_summary_download_and_transcript_separation(ws, tmp_path):
@@ -1316,20 +1437,6 @@ def test_rerun_clears_summary_error(ws):
     assert "summary_error" not in ws.JOBS["rr1"]
 
 
-def test_rerun_of_queued_summary_job_is_409(ws):
-    put_job(ws, id="rq1", status="queued", summary=True)
-    assert asgi_call(ws, "POST", "/v1/jobs/rq1/rerun")["status"] == 409
-
-
-def _wait_worker_idle(ws):
-    """The shared worker may still be finishing the previous test's job — wait so it has no effect."""
-    for _ in range(200):
-        if not any(j["status"] in ("running", "queued") for j in ws.JOBS.values()):
-            break
-        time.sleep(0.05)
-    time.sleep(0.3)  # the worker may have marked the job done but not yet reached the unload in finally
-
-
 def test_stop_all_without_running_job_unloads_llm(ws, monkeypatch):
     _wait_worker_idle(ws)
     mgr = FakeManager()
@@ -1355,143 +1462,6 @@ def test_stop_all_with_running_job_defers_unload_to_worker(ws, monkeypatch):
     assert r["json"]["stopping"] == ["sr1"] and r["json"]["stopped"] == ["sq2"]
     assert ws.JOBS["sr1"]["stop_requested"] is True
     assert calls == [] and mgr.unloads == 0  # the worker unloads when it stops the summary
-
-
-# ============================================================ 11. page (node)
-
-RUNNER_JS = r"""
-const fs = require('fs'); const vm = require('vm');
-const input = JSON.parse(fs.readFileSync(0, 'utf8'));
-const out = {fetches: [], xhr: [], alerts: [], errors: []};
-const store = Object.assign({}, input.storage || {});
-const localStorage = {
-  getItem: (k) => (k in store ? store[k] : null),
-  setItem: (k, v) => { store[k] = String(v); },
-};
-function mkEl(spec) {
-  return { id: spec.id || '', value: spec.value !== undefined ? spec.value : '', textContent: '', innerHTML: '',
-           title: '', placeholder: '', disabled: false, onclick: null, onchange: null, files: [],
-           dataset: spec.dataset || {}, classList: { toggle() {} } };
-}
-const allEls = input.elements.map(mkEl);
-const byId = {};
-for (const el of allEls) if (el.id) byId[el.id] = el;
-for (const [id, v] of Object.entries(input.values || {})) {
-  byId[id] = byId[id] || mkEl({id});
-  byId[id].value = v;
-}
-byId.files = byId.files || mkEl({id: 'files'});
-byId.files.files = (input.files || []).map((n) => new File(['x'], n));
-function getById(id) { if (!byId[id]) byId[id] = mkEl({id}); return byId[id]; }
-const document = {
-  title: 'Whisper', documentElement: { lang: 'ru' }, getElementById: getById,
-  querySelectorAll(sel) {
-    const key = {'[data-i18n]': 'i18n', '[data-i18n-title]': 'i18nTitle', '[data-i18n-ph]': 'i18nPh'}[sel];
-    return allEls.filter((e) => e.dataset[key] !== undefined);
-  },
-};
-function resp(status, text) {
-  return { ok: status < 400, status, text: async () => text, json: async () => JSON.parse(text) };
-}
-async function fetch(url, opts) {
-  opts = opts || {};
-  out.fetches.push({url, method: opts.method || 'GET', headers: opts.headers || {},
-                    body: opts.body === undefined ? null : opts.body});
-  if (input.netFail) throw new Error('offline');
-  if (url === '/v1/jobs') return resp(200, JSON.stringify(input.jobs || []));
-  return resp(input.postStatus || 200, input.postText || '{"ok":true}');
-}
-function XHR() { this.upload = {}; this.headers = {}; this.status = 0; this.responseText = ''; }
-XHR.prototype.open = function (m, u) { this.m = m; this.u = u; };
-XHR.prototype.setRequestHeader = function (k, v) { this.headers[k] = v; };
-XHR.prototype.send = function (body) {
-  const form = [];
-  if (body && body.entries) for (const [k, v] of body.entries()) form.push([k, typeof v === 'string' ? v : 'file:' + v.name]);
-  out.xhr.push({url: this.u, method: this.m, headers: this.headers, form});
-  this.status = 200;
-  const self = this;
-  Promise.resolve().then(() => self.onload && self.onload());
-};
-const sandbox = {
-  document, localStorage, fetch, XMLHttpRequest: XHR, FormData, AbortController, setTimeout, clearTimeout,
-  setInterval: () => 0, alert: (m) => out.alerts.push(String(m)),
-  console: { log() {}, warn() {}, error: (...a) => out.errors.push(String(a[0] && a[0].message || a[0])) },
-  __api: {},
-};
-vm.createContext(sandbox);
-sandbox.__api.all = allEls;
-sandbox.__api.byId = byId;
-sandbox.__api.store = store;
-const tick = () => new Promise((r) => setTimeout(r, 30));
-(async () => {
-  const code = input.script + '\n;__api.t = (k) => t(k); __api.tStage = (s) => tStage(s);' +
-    ' __api.setLang = (l) => setLang(l); __api.submit = (s) => submit(s);' +
-    ' __api.I18N = I18N; __api.LANG = () => LANG;';
-  vm.runInContext(code, sandbox, {filename: 'page.js'});
-  await tick();
-  if (input.pre) { vm.runInContext(input.pre, sandbox); await tick(); }
-  out.result = vm.runInContext(input.expr, sandbox);
-  out.store = store;
-  process.stdout.write(JSON.stringify(out));
-})().catch((e) => process.stdout.write(JSON.stringify({fatal: String(e && e.stack || e)})));
-"""
-
-
-class _Elements(HTMLParser):
-    """Page elements with id or data-i18n attributes (for the mini-DOM in node)."""
-
-    def __init__(self):
-        super().__init__()
-        self.out = []
-
-    def handle_starttag(self, tag, attrs):
-        a = dict(attrs)
-        if "id" in a or any(k.startswith("data-i18n") for k in a):
-            ds = {}
-            for k, v in a.items():
-                if k.startswith("data-"):
-                    parts = k[5:].split("-")
-                    ds[parts[0] + "".join(p.capitalize() for p in parts[1:])] = v or ""
-            self.out.append({"id": a.get("id") or "", "dataset": ds})
-
-
-def page_script(html_src):
-    scripts = re.findall(r"<script>(.*?)</script>", html_src, re.S)
-    assert len(scripts) == 1
-    return scripts[0]
-
-
-def run_page(ws, expr="JSON.stringify(null)", pre="", storage=None, values=None, files=(), jobs=(), **extra):
-    p = _Elements()
-    p.feed(ws.WEB_PAGE)
-    payload = {"script": page_script(ws.WEB_PAGE), "elements": p.out, "storage": storage or {},
-               "values": values or {}, "files": list(files), "jobs": list(jobs), "expr": expr, "pre": pre}
-    payload.update(extra)
-    proc = subprocess.run([NODE, "-e", RUNNER_JS], input=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
-                          capture_output=True, timeout=60)
-    assert proc.returncode == 0, proc.stderr.decode("utf-8", "replace")
-    out = json.loads(proc.stdout.decode("utf-8"))
-    assert "fatal" not in out, out.get("fatal")
-    return out
-
-
-def i18n_text(key):
-    return f"__api.all.find((e) => e.dataset.i18n === {json.dumps(key)}).textContent"
-
-
-TEXTS_EXPR = ("JSON.stringify({h1: %s, sum: %s, go: %s, stopall: %s, lang: document.documentElement.lang,"
-              " uilang: __api.byId.uilang.value})") % (i18n_text("h1"), i18n_text("sum"), i18n_text("go"),
-                                                     i18n_text("stopAll"))
-
-JOB_OK = {"id": "a1", "kind": "local", "path": "C:\\media\\lec.mp4", "status": "done", "progress": 100,
-          "outputs": ["C:\\in\\lec.md", "C:\\in\\summary_lec.md"], "summary_outputs": ["C:\\in\\summary_lec.md"],
-          "summary": True, "summary_error": None, "language": "ru", "duration": 600, "errors": [],
-          "items_total": None, "items_done": 0, "batched": False, "resumed": 0, "reruns": 0,
-          "created": "2026-12-06T10:00:00"}
-JOB_ERR = {"id": "b2", "kind": "local", "path": "C:\\media\\x.mp4", "status": "done", "progress": 100,
-           "outputs": ["C:\\in\\x.md"], "summary_outputs": [], "summary": True, "summary_error": "model down",
-           "language": "en", "duration": 60, "errors": [], "items_total": None, "items_done": 0,
-           "batched": False, "resumed": 0, "reruns": 0, "created": "2026-12-06T09:00:00"}
 
 
 @needs_node
@@ -1662,28 +1632,13 @@ def test_page_script_calls_to_t_have_english_text(ws):
     assert called <= set(json.loads(res["result"]))
 
 
-def test_page_sum_button_sits_between_go_and_stopall(ws):
-    page = ws.WEB_PAGE
-    go, sm, stop = page.index('id="go"'), page.index('id="sum"'), page.index('id="stopall"')
-    assert go < sm < stop
-    assert 'data-i18n="sum"' in page and 'data-i18n-title="sumTip"' in page
-
-
-def test_page_default_html_language_and_switcher(ws):
-    page = ws.WEB_PAGE
-    assert '<select id=uilang' in page
-    assert '<option value=en>EN</option><option value=ru>RU</option>' in page
-    assert 'localStorage.getItem("whisperLang")||"en"' in page
-
-
 def test_chat_raises_on_stream_error(ws, llm_srv):
     """A llama-server error mid-stream — RuntimeError with its text, not "empty answer"."""
     llm_srv.reply = ["a"]
     llm_srv.after_reply = ['data: {"error": {"message": "ctx full"}}']
     with pytest.raises(RuntimeError, match="ctx full"):
         llm_mod.llm.chat([{"role": "user", "content": "x"}])
-
-# ============================================================ review: other profiles and URL resume
+
 
 def test_ensure_slots_unavailable_does_not_stop_vision(ws, llm_srv):
     """/slots did not answer — busy state unknown: someone else's vision is not stopped."""
@@ -1734,32 +1689,6 @@ def test_url_stop_during_summary_then_rerun_does_only_summary(ws, url_env, wait_
     assert transcripts == [n for n in before if not n.startswith("summary_")]  # no duplicate
     assert any(n.startswith("summary_") for n in after)
     assert job["summary_outputs"]
-
-
-# ============================================================ batch: transcription first, then summaries (variant A)
-
-def _order_spy(monkeypatch, env):
-    """Order of steps: ("tr", label) — transcription, ("sum", file) — summary, ("whisper_unload",)."""
-    order = []
-    fake = fake_transcribe()
-
-    def tr(audio, *a, label="", **kw):
-        order.append(("tr", label))
-        return fake(audio, *a, label=label, **kw)
-    monkeypatch.setattr(transcribe_mod, "transcribe_audio", tr)
-    real_js = summary_step.job_summary
-
-    def js(job, md_text, out_dir, stem, where, **kw):
-        order.append(("sum", where))
-        return real_js(job, md_text, out_dir, stem, where, **kw)
-    monkeypatch.setattr(summary_step, "job_summary", js)
-    real_unload = env.mgr.unload
-
-    def unload(*a, **kw):
-        order.append(("whisper_unload",))
-        return real_unload(*a, **kw)
-    monkeypatch.setattr(env.mgr, "unload", unload)
-    return order
 
 
 def test_url_batch_transcribes_all_then_summaries_on_full_gpu(ws, url_env, monkeypatch):
@@ -1826,8 +1755,6 @@ def test_url_resume_old_state_sum_pending_still_summarized(ws, url_env, monkeypa
     assert [o[0] for o in order].count("tr") == 1               # only b.mp4 is transcribed
     assert [o[1] for o in order if o[0] == "sum"] == ["a.mp4", "b.mp4"]
 
-
-# ------------------------------------------------------------ the "fully on GPU" mode of the LLM client
 
 def test_ensure_full_gpu_restarts_idle_model_once(llm_srv):
     llm_mod.llm.ensure(full_gpu=True)

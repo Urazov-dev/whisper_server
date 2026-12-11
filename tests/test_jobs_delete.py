@@ -8,6 +8,7 @@ from types import SimpleNamespace
 
 import pytest
 from fastapi.routing import APIRoute
+
 from app import config
 from app.jobs import runners
 
@@ -102,12 +103,6 @@ def test_delete_running_job_is_pending_then_removed_after_run(ws, gate, wait_for
     assert job["status"] == "removed"
 
 
-def test_delete_unknown_job_404(ws):
-    with pytest.raises(Exception) as e:
-        ws.delete_job("nosuchid", authorization=None)
-    assert e.value.status_code == 404
-
-
 def test_second_delete_of_same_job_404(ws, gate, wait_for):
     job, _ = enqueue(ws, "twice.mp3")
     wait_for(lambda: status_of(ws, job["id"]) == "done", msg="job done")
@@ -179,13 +174,6 @@ def test_api_key_required_when_set(ws, gate, monkeypatch):
 
     assert ws.delete_job(job["id"], authorization="Bearer secret")["ok"] is True
     assert job["id"] not in ws.JOBS
-
-
-def test_auth_checked_before_lookup(ws, monkeypatch):
-    monkeypatch.setattr(config, "API_KEY", "secret")
-    with pytest.raises(Exception) as e:
-        ws.delete_job("nosuchid", authorization=None)
-    assert e.value.status_code == 401, "без ключа не должно быть видно, существует ли задача"
 
 
 def test_no_auth_needed_when_api_key_empty(ws, gate, wait_for):

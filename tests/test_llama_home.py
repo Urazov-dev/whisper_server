@@ -10,10 +10,19 @@ import os
 
 import pytest
 
+
 MODULE = "app.summary.llm"
+
+
 ENV_NAMES = ("LLAMA_HOME", "LLM_START_SCRIPT", "LLM_STOP_SCRIPT")
+
+
 START_NAME = "start-text-qwen4.ps1"
+
+
 STOP_NAME = "stop-llama.ps1"
+
+
 DEFAULT_HOME = r"C:\Projects\llama"
 
 
@@ -90,6 +99,7 @@ def test_empty_llama_home_falls_back_to_default_folder(reload_llm):
 
     assert mod.LLM_START_SCRIPT == os.path.join(DEFAULT_HOME, "scripts", START_NAME)
     assert mod.LLM_STOP_SCRIPT == os.path.join(DEFAULT_HOME, "scripts", STOP_NAME)
+
 
 def test_blank_llama_home_falls_back_to_default_folder(reload_llm):
     mod = reload_llm(LLAMA_HOME="   ")

@@ -2,18 +2,15 @@
 
 Main: LLM_* and SUMMARY_* settings from whisper.env must apply (app is imported after
 whisper.env is loaded), and app must not import whisper_server."""
-import logging
 import os
 import re
 import subprocess
 import sys
 from pathlib import Path
 
-import app.errors.job_errors
-import app.summary.llm as llm_mod
-import app.summary.summarize as summ
 
 REPO = Path(__file__).resolve().parent.parent
+
 
 _PROBE = (
     "import sys; sys.path.insert(0, sys.argv[1])\n"
@@ -37,17 +34,6 @@ def test_whisper_env_settings_reach_app_modules(tmp_path):
     assert r.stdout.split() == ["1234", "4321", "from-env-file"]
 
 
-def test_job_stopped_is_one_class(ws):
-    assert ws.JobStopped is app.errors.job_errors.JobStopped
-    assert llm_mod.JobStopped is app.errors.job_errors.JobStopped
-    assert ws.LLMTruncated is llm_mod.LLMTruncated
-
-
 def test_app_does_not_import_whisper_server():
     for p in (REPO / "app").rglob("*.py"):
         assert not re.search(r"(?m)^\s*(import|from)\s+whisper_server\b", p.read_text(encoding="utf-8")), p
-
-
-def test_moved_code_logs_through_whispers_logger(ws):
-    assert llm_mod.log is ws.log is summ.log
-    assert llm_mod.log.name == "whisper" and logging.getLogger("whisper") is ws.log

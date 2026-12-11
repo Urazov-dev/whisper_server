@@ -11,6 +11,7 @@ from app import config
 from app.results import render as render_mod
 from app.results.render import _md_body, _md_head, _md_index_rows, _md_paragraphs, render_md
 
+
 ROW = re.compile(r"^\| (\d+)–(\d+) \| (.+) \|$")
 
 
@@ -52,7 +53,9 @@ def assert_rows_point_at_real_lines(text):
             assert end == len(lines) - 1  # the file ends with "\n" and a blank body line
 
 
-# --- index rows point at the real lines of the file -----------------------------------------------
+def _texts(paras):
+    return [[s.text for s in p] for p in paras]
+
 
 def test_index_rows_start_on_heading_lines_for_three_blocks():
     segs = [seg(0, 5, "первая фраза"), seg(300, 305, "вторая фраза"),
@@ -105,12 +108,6 @@ def test_index_rows_with_custom_block_length(monkeypatch):
     text = render_md(segs, info(300), meta())
     assert [r[2] for r in index_rows(text)] == ["00:00:00–00:02:00", "00:02:00–00:04:00", "00:04:00–00:05:00"]
     assert_rows_point_at_real_lines(text)
-
-
-# --- _md_paragraphs: when a new paragraph starts -------------------------------------------------
-
-def _texts(paras):
-    return [[s.text for s in p] for p in paras]
 
 
 def test_paragraphs_empty_input_gives_empty_list():
@@ -168,8 +165,6 @@ def test_empty_text_segment_is_kept_in_paragraph():
     assert _texts(_md_paragraphs(segs, 600)) == [["a", "", "b"]]
 
 
-# --- _md_body: block headings and paragraph tags ------------------------------------------------
-
 def test_md_body_inserts_blank_line_before_each_new_block_heading():
     paras = _md_paragraphs([seg(0, 1, "a"), seg(700, 701, "b")], 600)
     body, heads = _md_body(paras, 600, 800, "en")
@@ -192,8 +187,6 @@ def test_md_body_timestamp_uses_first_segment_start_of_paragraph():
     assert body[0] == "## 00:00:00–00:01:40"
     assert body[2] == "**[00:01:05]** раз два"
 
-
-# --- _md_head: header lines that depend on metadata --------------------------------------------
 
 def test_md_head_uses_source_url_instead_of_source_path():
     head = _md_head([seg(0, 1, "x")], info(1), meta(source_url="https://example.invalid/a"), {"ru": 1.0})

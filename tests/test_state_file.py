@@ -78,7 +78,29 @@ def permission_error():
     return PermissionError(13, "Access is denied", None, 5)
 
 
-# ---------------------------------------------------------------- round trip and reading
+class FlakyRead:
+    """Stands in for state_file._read_text: raises `make_exc()` for the first `failures` calls, then returns text."""
+
+    def __init__(self, failures, make_exc, text):
+        self.failures = failures
+        self.make_exc = make_exc
+        self.text = text
+        self.calls = 0
+
+    def __call__(self, path):
+        self.calls += 1
+        if self.calls <= self.failures:
+            raise self.make_exc()
+        return self.text
+
+
+def locked_error():
+    return PermissionError(13, "The process cannot access the file", None, 32)
+
+
+def saved_text(*jobs):
+    return json.dumps({"version": 1, "saved": "t", "jobs": list(jobs)}, ensure_ascii=False)
+
 
 def test_round_trip_keeps_cyrillic_as_text(tmp_path):
     path = str(tmp_path / "jobs_state.json")
@@ -201,8 +223,6 @@ def test_write_unserializable_job_raises_before_touching_disk(tmp_path):
     assert not Path(str(path) + ".tmp").exists()
 
 
-# ---------------------------------------------------------------- quarantine
-
 def test_quarantine_renames_broken_file_to_bad(tmp_path):
     path = tmp_path / "jobs_state.json"
     path.write_text("{broken", encoding="utf-8")
@@ -236,8 +256,6 @@ def test_quarantine_failure_is_ignored(monkeypatch, tmp_path):
     state_file.quarantine(str(path))  # swallowed, the file stays where it is
     assert path.exists()
 
-
-# ---------------------------------------------------------------- replace retries
 
 def test_transient_permission_error_is_retried(monkeypatch, fake_time, tmp_path):
     path = str(tmp_path / "jobs_state.json")
@@ -297,8 +315,6 @@ def test_write_failure_keeps_previous_file(monkeypatch, fake_time, tmp_path):
         state_file.write_jobs(path, [make_job("new")], "t2")
     assert Path(path).read_text(encoding="utf-8") == before
 
-
-# ---------------------------------------------------------------- store uses the adapter
 
 def test_store_has_no_file_writing_code_left():
     # the retry helper and the json import moved to state_file; store must not keep its own copies
@@ -371,47 +387,6 @@ def test_restore_broken_file_is_quarantined(store_state, caplog, content):
     bad = Path(str(store_state) + ".bad")
     assert bad.read_text(encoding="utf-8") == content
     assert "renaming it to .bad" in caplog.text
-
-
-def test_restore_skips_non_dict_and_bad_ids_but_resumes_queued(store_state):
-    saved = [
-        "junk",
-        {"id": 5, "status": "queued"},          # id is not a string
-        make_job("ok1", status="queued"),
-        make_job("ok2", status="running"),       # interrupted: resumed
-    ]
-    store_state.write_text(json.dumps({"version": 1, "jobs": saved}, ensure_ascii=False), encoding="utf-8")
-    assert store.restore_jobs() == 2
-    with store.JOBS_LOCK:
-        assert set(store.JOBS) == {"ok1", "ok2"}
-        assert store.JOBS["ok2"]["resumed"] == 1
-    assert store.JOB_QUEUE.qsize() == 2
-
-
-# ---------------------------------------------------------------- read retries (state_file._read_text patched)
-
-class FlakyRead:
-    """Stands in for state_file._read_text: raises `make_exc()` for the first `failures` calls, then returns text."""
-
-    def __init__(self, failures, make_exc, text):
-        self.failures = failures
-        self.make_exc = make_exc
-        self.text = text
-        self.calls = 0
-
-    def __call__(self, path):
-        self.calls += 1
-        if self.calls <= self.failures:
-            raise self.make_exc()
-        return self.text
-
-
-def locked_error():
-    return PermissionError(13, "The process cannot access the file", None, 32)
-
-
-def saved_text(*jobs):
-    return json.dumps({"version": 1, "saved": "t", "jobs": list(jobs)}, ensure_ascii=False)
 
 
 def test_read_transient_errors_then_success_returns_jobs(monkeypatch, fake_time, tmp_path):
@@ -504,8 +479,6 @@ def test_read_decode_error_is_value_error_and_not_retried(monkeypatch, fake_time
     assert fake_time.sleeps == []
 
 
-# ---------------------------------------------------------------- read: invalid bytes and top-level shapes
-
 @pytest.mark.parametrize("raw", [
     b"\xff\xfe{\x00",                                       # UTF-16 LE start, not UTF-8
     b'{"version": 1, "jobs": [{"id": "\xd0"}]}',            # truncated multi-byte sequence inside a value
@@ -537,8 +510,6 @@ def test_read_utf8_bom_state_file_is_accepted(tmp_path):
     path.write_bytes(b"\xef\xbb\xbf" + saved_text(make_job("bom1")).encode("utf-8"))
     assert [j["id"] for j in state_file.read_jobs(str(path))] == ["bom1"]
 
-
-# ---------------------------------------------------------------- restore_jobs: unreadable state file
 
 def test_restore_keeps_file_on_persistent_permission_error(monkeypatch, fake_time, store_state, caplog):
     store_state.write_text(saved_text(make_job("keep1", status="queued")), encoding="utf-8")

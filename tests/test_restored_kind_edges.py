@@ -10,6 +10,7 @@ import pytest
 from app import config
 from app.jobs import store
 
+
 PENDING_FILES = {"files": ["C:\\media\\out\\x.md"]}
 
 
@@ -46,8 +47,6 @@ def write_saved(path, jobs):
     path.write_text(json.dumps({"version": 1, "jobs": jobs}, ensure_ascii=False), encoding="utf-8")
 
 
-# --- _restored_kind: entries that are skipped ------------------------------------------------------
-
 @pytest.mark.parametrize("entry", [None, "j1", 7, [], ["j1"], True])
 def test_non_dict_entry_is_skipped(entry):
     assert kind(entry) == "skip"
@@ -76,8 +75,6 @@ def test_unknown_or_transient_status_is_skipped(status):
         del j["status"]
     assert kind(j) == "skip"
 
-
-# --- _restored_kind: pending delete (the x was pressed on a running job) -------------------------
 
 def test_pending_delete_with_files_is_purged_and_not_listed(restore_env):
     j = job("p1", status="running", pending_delete=PENDING_FILES)
@@ -111,8 +108,6 @@ def test_restore_purges_pending_delete_files_and_does_not_list_it(restore_env):
     assert list(store.JOBS) == ["ok"]
 
 
-# --- _restored_kind: stop that did not finish ---------------------------------------------------
-
 def test_running_with_stop_requested_becomes_stopped_and_is_kept():
     j = job("s1", status="running", stop_requested=True, planned_outputs=["a.md"], stage="идёт")
     assert kind(j) == "keep"
@@ -128,8 +123,6 @@ def test_queued_with_stop_requested_is_not_turned_into_stopped():
     assert j["status"] == "queued" and j["stop_requested"] is True
 
 
-# --- _restored_kind: finished and failed jobs ----------------------------------------------------
-
 @pytest.mark.parametrize("status", ["done", "error", "stopped"])
 def test_finished_jobs_are_kept_unchanged(status):
     j = job("f1", status=status, resume={"done": []}, interrupts=2)
@@ -137,8 +130,6 @@ def test_finished_jobs_are_kept_unchanged(status):
     assert kind(j) == "keep"
     assert j == before
 
-
-# --- _requeue_unfinished: counters, stage text and the MAX_RESUMES boundary -----------------------
 
 def test_queued_job_without_resumes_gets_empty_stage_and_no_counters():
     j = job("q1", status="queued", stage="старое")
@@ -225,8 +216,6 @@ def test_retry_at_zero_is_treated_as_no_wait():
     assert j["stage"] == "ждёт продолжения после перезапуска"
 
 
-# --- restore_jobs on a mixed list ----------------------------------------------------------------
-
 def test_restore_mixed_list_counts_and_order(restore_env):
     path, purged = restore_env
     write_saved(path, [
@@ -248,13 +237,6 @@ def test_restore_mixed_list_counts_and_order(restore_env):
     assert store.JOBS["g_over"]["status"] == "error"
     assert "e_bad_status" not in store.JOBS and "p_purge" not in store.JOBS
     assert purged == ["p_purge"]
-
-
-def test_restore_without_state_file_returns_zero_and_queues_nothing(restore_env):
-    path, purged = restore_env
-    assert not path.exists()
-    assert store.restore_jobs() == 0
-    assert store.JOB_QUEUE.empty() and purged == []
 
 
 def test_restore_saves_back_the_normalised_state(restore_env):

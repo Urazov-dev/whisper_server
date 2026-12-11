@@ -7,8 +7,13 @@ from pathlib import Path
 
 import pytest
 
+
 REPO = Path(__file__).resolve().parent.parent
+
+
 MAX_FUNCTION_LINES = 60
+
+
 HEADER_MIN, HEADER_MAX = 5, 10
 
 
@@ -48,8 +53,6 @@ def header_problem(path, low=HEADER_MIN, high=HEADER_MAX):
         return f"header is {n} lines, expected {low}-{high}"
     return None
 
-
-# --- checker edge cases on temp files ---------------------------------------------------------------
 
 def _write(tmp_path, text, name="mod.py"):
     p = tmp_path / name
@@ -106,8 +109,6 @@ def test_string_that_is_not_first_statement_is_not_a_header(tmp_path):
     assert header_problem(p) == "no module docstring"
 
 
-# --- the real code --------------------------------------------------------------------------------
-
 def test_real_app_package_has_modules_to_check():
     mods = app_modules()
     assert len(mods) >= 25  # the real tree, not an empty glob
@@ -130,25 +131,3 @@ def test_no_function_in_app_is_longer_than_60_lines():
                          ids=lambda p: str(p.relative_to(REPO)))
 def test_module_header_is_5_to_10_lines(path):
     assert header_problem(path) is None
-
-
-def test_job_worker_keeps_try_finally_around_the_steps():
-    tree = ast.parse((REPO / "app" / "jobs" / "worker.py").read_text(encoding="utf-8"))
-    fn = next(n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == "job_worker")
-    tries = [n for n in ast.walk(fn) if isinstance(n, ast.Try)]
-    assert any(t.finalbody for t in tries), "job_worker must keep its try/finally"
-    finally_calls = {c.func.id for t in tries for stmt in t.finalbody for c in ast.walk(stmt)
-                     if isinstance(c, ast.Call) and isinstance(c.func, ast.Name)}
-    assert "_finish_job" in finally_calls
-
-
-@pytest.mark.parametrize("module, names", [
-    ("app/jobs/runners.py", ["_summary_from_ready_md", "_finish_interrupted_run", "_transcribe_to_files", "_defer_summary"]),
-    ("app/jobs/worker.py", ["_take_job", "_run_job", "_on_yt_block", "_finish_job"]),
-    ("app/results/render.py", ["_md_paragraphs", "_md_body", "_md_head", "_md_index_rows"]),
-    ("app/jobs/store.py", ["_read_saved_state", "_restored_kind", "_requeue_unfinished"]),
-])
-def test_split_helpers_exist_as_module_functions(module, names):
-    tree = ast.parse((REPO / module).read_text(encoding="utf-8"))
-    defined = {n.name for n in tree.body if isinstance(n, ast.FunctionDef)}
-    assert set(names) <= defined

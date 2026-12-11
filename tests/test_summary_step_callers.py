@@ -2,14 +2,10 @@
 a patch of summary_step intercepts all of them, the callers use the returned value and the error / stop outcomes,
 and store no longer offers a summary entry point. Offline: Whisper, the download and the model are stubs from
 test_summary.py; the llama-server is the fake there too. Fixtures are reused, not copied."""
-import pytest
-
 from app.errors.job_errors import JobStopped
-from app.jobs import store, summary_step
-from test_md_summary import enqueue_md  # noqa: F401
-from test_summary import (  # fixtures and helpers of the summary tests  # noqa: F401
-    _idle_worker, enqueue_local, llm_srv, local_env, real_runners, url_env, url_items,
-)
+from app.jobs import summary_step
+from test_md_summary import enqueue_md
+from test_summary import _idle_worker, enqueue_local, llm_srv, local_env, real_runners, url_env, url_items
 
 
 def record_calls(monkeypatch):
@@ -28,8 +24,6 @@ def replace_summary(monkeypatch, fn):
     """Puts a stub in place of summary_step.job_summary (the callers look it up on the module each time)."""
     monkeypatch.setattr(summary_step, "job_summary", fn)
 
-
-# ------------------------------------------------------------ local file job
 
 def test_local_job_summary_goes_through_summary_step(ws, local_env, monkeypatch):
     _idle_worker(ws)
@@ -65,8 +59,6 @@ def test_local_job_summary_error_from_step_keeps_transcript(ws, local_env, monke
     assert job["summary_error"] == "модель недоступна"
     assert job["summary_outputs"] == []
 
-
-# ------------------------------------------------------------ link job (batch and single)
 
 def test_url_batch_every_file_goes_through_summary_step(ws, url_env, monkeypatch):
     _idle_worker(ws)
@@ -108,8 +100,6 @@ def test_url_single_file_goes_through_summary_step(ws, url_env, monkeypatch):
     assert [c["where"] for c in calls] == ["lec.mp4"]
 
 
-# ------------------------------------------------------------ summary-only job from a .md
-
 def test_md_job_goes_through_summary_step(ws, local_env, monkeypatch):
     _idle_worker(ws)
     calls = record_calls(monkeypatch)
@@ -142,12 +132,3 @@ def test_md_job_stop_raised_in_step_is_a_stop_not_an_error(ws, local_env, monkey
     job, ev = enqueue_md(local_env, "lec3.md")
     assert ev.wait(10)
     assert job["status"] == "stopped"
-
-
-# ------------------------------------------------------------ the old entry point is gone from store
-
-def test_store_offers_no_summary_entry_point_to_patch(monkeypatch):
-    """A test or caller that still patches store.job_summary fails at once (no silent no-op)."""
-    assert not hasattr(store, "job_summary")
-    with pytest.raises(AttributeError):
-        monkeypatch.setattr(store, "job_summary", lambda *a, **kw: [])

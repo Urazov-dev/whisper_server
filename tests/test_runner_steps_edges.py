@@ -15,6 +15,7 @@ from app.errors.job_errors import JobStopped
 from app.jobs import runners, store
 from app.jobs.store import JOBS, JOBS_LOCK
 
+
 # conftest replaces runners.run_local_job with a no-op for every test; keep the real function from import time.
 run_local_job = runners.run_local_job
 
@@ -62,7 +63,11 @@ def set_mtime(path, when):
     os.utime(path, (ts, ts))
 
 
-# --- run_local_job end to end: the transcript-only path and the summary path -----------------------
+def _run(outputs=("a.md",), stem="a"):
+    segs = [SimpleNamespace(start=0.0, end=3.0, text="hello world")]
+    return {"segs": segs, "info": SimpleNamespace(language="en", duration=3.0), "outputs": list(outputs),
+            "stem": stem, "res": {"language": "en", "languages": {"en": 1.0}, "duration": 3.0}}
+
 
 def test_transcript_only_job_is_done_and_keeps_no_transcript_done(env, tmp_path):
     j = local_job(tmp_path)
@@ -124,8 +129,6 @@ def test_deferred_summary_runs_only_the_summary_from_ready_md(env, tmp_path):
     assert j["status"] == "done" and j["outputs"][0] == str(md)
 
 
-# --- _summary_from_ready_md ---------------------------------------------------------------------
-
 def test_ready_md_without_md_in_outputs_returns_false_and_leaves_job(env, tmp_path):
     j = local_job(tmp_path, status="running")
     td = {"outputs": [str(tmp_path / "a.txt")], "stem": "a"}
@@ -162,8 +165,6 @@ def test_ready_md_keeps_unicode_path_and_text(env, tmp_path):
     assert env["summary"][0]["md"] == "Привет, 🙂 и ✓"
     assert env["summary"][0]["stem"] == "Лекция №1 — 100%"
 
-
-# --- _finish_interrupted_run -------------------------------------------------------------------
 
 def test_interrupted_run_with_all_planned_files_written_finishes_job(env, tmp_path):
     out = tmp_path / "out"
@@ -270,8 +271,6 @@ def test_interrupted_run_existing_summary_is_not_redone(env, tmp_path):
     assert env["summary"] == [] and j["outputs"] == [str(md), "kept.summary.md"]
 
 
-# --- _transcribe_to_files -----------------------------------------------------------------------
-
 def test_transcribe_writes_each_format_in_order_and_plans_outputs(env, tmp_path):
     j = local_job(tmp_path, formats=["txt", "srt", "md"])
     run = runners._transcribe_to_files(j, tmp_path / "урок 1 (часть).mp3", None)
@@ -340,14 +339,6 @@ def test_transcribe_meta_marks_multi_language_mode(env, tmp_path):
     assert run["meta"]["language_mode"] == "multi"
     assert run["meta"]["prompt_source"] == "whisper_prompt.txt"
     assert "language_mode: multi" in open(run["outputs"][0], encoding="utf-8").read()
-
-
-# --- _defer_summary ----------------------------------------------------------------------------
-
-def _run(outputs=("a.md",), stem="a"):
-    segs = [SimpleNamespace(start=0.0, end=3.0, text="hello world")]
-    return {"segs": segs, "info": SimpleNamespace(language="en", duration=3.0), "outputs": list(outputs),
-            "stem": stem, "res": {"language": "en", "languages": {"en": 1.0}, "duration": 3.0}}
 
 
 def test_defer_remembers_transcript_even_when_not_deferred(env, tmp_path):

@@ -5,7 +5,10 @@ import pytest
 
 from test_summary import JOB_OK, needs_node, run_page
 
+
 pytestmark = needs_node
+
+
 EXPR = "JSON.stringify({rows: __api.byId.jobs.innerHTML, pages: __api.byId.pages.innerHTML})"
 
 

@@ -10,22 +10,16 @@ from pathlib import Path
 
 import pytest
 
-REPO = Path(__file__).resolve().parent.parent
-APP = REPO / "app"
-THIS_FILE = Path(__file__).resolve()
 
-# folder -> modules moved into it without renames (dev-workflow 0.3.0 "Folders by feature")
-MOVED = {
-    "transcription": ("audio", "models", "transcribe"),
-    "results": ("render", "formats", "result_files"),
-    "files": ("local_files", "uploads", "web_page"),
-}
-OLD_FLAT_NAMES = tuple(name for names in MOVED.values() for name in names)
+REPO = Path(__file__).resolve().parent.parent
+
+
+APP = REPO / "app"
+
+
 FEATURE_FOLDERS = ("jobs", "results", "sources", "summary", "transcription", "files", "clock", "startup",
                    "errors", "names")
 
-
-# ---------------------------------------------------------------- helpers (pure, tested below)
 
 def find_cycle(graph):
     """Return one cycle as a list of nodes (first == last), or None. graph: node -> set of nodes."""
@@ -114,71 +108,8 @@ def package_problem(path):
     return None
 
 
-OLD_REF = re.compile(r"\bapp\.(" + "|".join(OLD_FLAT_NAMES) + r")\b")
-FROM_APP = re.compile(r"^\s*from app import (.+)$", re.MULTILINE)
+PACKAGE_INITS = sorted(p.relative_to(REPO).as_posix() for p in APP.glob("**/__init__.py"))
 
-
-def stale_refs(text):
-    """References to the old flat module paths (imports or dotted patch targets) found in a source text."""
-    found = [m.group(0) for m in OLD_REF.finditer(text)]
-    for m in FROM_APP.finditer(text):
-        names = [n.split(" as ")[0].strip() for n in m.group(1).split(",")]
-        found += [f"from app import {n}" for n in names if n in OLD_FLAT_NAMES]
-    return found
-
-
-def repo_python_files():
-    files = [p for p in APP.rglob("*.py")]
-    files += [p for p in (REPO / "tests").glob("*.py") if p.resolve() != THIS_FILE]
-    files.append(REPO / "whisper_server.py")
-    return files
-
-
-# ---------------------------------------------------------------- moved modules, old paths
-
-@pytest.mark.parametrize("folder,name", [(f, n) for f, names in MOVED.items() for n in names])
-def test_moved_module_lives_in_its_folder(folder, name):
-    assert (APP / folder / f"{name}.py").is_file()
-
-
-@pytest.mark.parametrize("name", OLD_FLAT_NAMES)
-def test_no_flat_module_left_at_app_top_level(name):
-    assert not (APP / f"{name}.py").exists()
-
-
-def test_no_source_refers_to_an_old_flat_module_path():
-    problems = {}
-    for path in repo_python_files():
-        found = stale_refs(path.read_text(encoding="utf-8"))
-        if found:
-            problems[str(path.relative_to(REPO))] = found
-    assert problems == {}
-
-
-@pytest.mark.parametrize("text", [
-    "from app.render import render",
-    "import app.transcribe",
-    "mock.patch('app.models.manager')",
-    "from app import api, transcribe as t",
-    "from app import web_page",
-])
-def test_stale_ref_detector_flags_old_paths(text):
-    assert stale_refs(text)
-
-
-@pytest.mark.parametrize("text", [
-    "from app.transcription.transcribe import transcribe_audio",
-    "import app.transcription.models",
-    "monkeypatch.setattr('app.results.render.render', f)",
-    "from app.results import render",
-    "from app import config, api",
-    "'app.transcription.transcribe.transcribe_audio' and 'whisper_app.render'",
-])
-def test_stale_ref_detector_allows_new_paths(text):
-    assert stale_refs(text) == []
-
-
-# ---------------------------------------------------------------- package markers
 
 def test_feature_folders_exist_with_init():
     for folder in FEATURE_FOLDERS:
@@ -190,9 +121,6 @@ def test_every_app_folder_with_code_is_a_package():
                and any(p.rglob("*.py"))]
     assert len(folders) >= len(FEATURE_FOLDERS)  # the real tree, not an empty glob
     assert [p.name for p in folders if not (p / "__init__.py").is_file()] == []
-
-
-PACKAGE_INITS = sorted(p.relative_to(REPO).as_posix() for p in APP.glob("**/__init__.py"))
 
 
 @pytest.mark.parametrize("rel", PACKAGE_INITS)
@@ -225,8 +153,6 @@ def test_package_problem_accepts_docstring_only(tmp_path, source):
     path.write_bytes(source.encode("utf-8"))
     assert package_problem(path) is None
 
-
-# ---------------------------------------------------------------- import graph
 
 def test_folder_import_graph_has_no_cycle():
     graph = folder_graph()

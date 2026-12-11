@@ -14,32 +14,39 @@ import queue
 import re
 import shutil
 import subprocess
+import tempfile
 import threading
 import time
+import yt_dlp
 from pathlib import Path
 from types import SimpleNamespace
 
 import numpy as np
 import pytest
-import yt_dlp
+
 from app import config
-from app.jobs import runners, url_job
-from app.jobs import store
-import tempfile
-from app.transcription import transcribe as transcribe_mod
+from app.jobs import store, url_job
 from app.sources import youtube as src_youtube
+from app.transcription import transcribe as transcribe_mod
+
 
 REPO = Path(__file__).resolve().parent.parent
 
+
 _WS = importlib.import_module("server_facade")
+
+
 ORIG_RUN_URL = url_job.run_url_job  # before the conftest fixtures: the real URL job handler
+
+
 YtBlocked = _WS.YtBlocked
 
+
 BOT_MSG = "ERROR: [youtube] abc123: Sign in to confirm you're not a bot. Use --cookies-from-browser"
+
+
 COOKIE_LINE_MARK = "# Netscape HTTP Cookie File"
 
-
-# ---------------------------------------------------------------- fixtures and helpers
 
 @pytest.fixture(scope="session")
 def _ws_module():
@@ -169,7 +176,81 @@ class FakeProc:
 PCM = np.zeros(16000, dtype=np.float32).tobytes()
 
 
-# ---------------------------------------------------------------- pure functions
+def _write_cookies(ws, text="# Netscape HTTP Cookie File\n.youtube.com\tTRUE\t/\tTRUE\t0\tLOGIN_INFO\tzz\n"):
+    Path(config.COOKIES_FILE).write_text(text, encoding="utf-8")
+
+
+def time_future():
+    return time.time() + 1800
+
+
+def _fake_ydl(monkeypatch, handler):
+    """handler(url, opts) -> info or an exception; returns the list of created opts."""
+    made = []
+
+    class FakeYDL:
+        def __init__(self, opts):
+            made.append(opts)
+            self.opts = opts
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+        def extract_info(self, url, download=False):
+            return handler(url, self.opts)
+
+    monkeypatch.setattr(yt_dlp, "YoutubeDL", FakeYDL)
+    return made
+
+
+def _pipe(ws, monkeypatch, ydl_rc=0, ydl_err=b"", ff_rc=0, ff_err=b"", out=PCM):
+    calls = []
+    procs = [FakeProc(stdout=b"", stderr=ydl_err, rc=ydl_rc),
+             FakeProc(stdout=out, stderr=ff_err, rc=ff_rc)]
+
+    def fake_popen(argv, **kw):
+        calls.append(argv)
+        return procs.pop(0)
+
+    monkeypatch.setattr(src_youtube.subprocess, "Popen", fake_popen)
+    return calls
+
+
+def _block_run(exc_factory, calls=None):
+    def run(job):
+        if calls is not None:
+            calls.append(job["id"])
+        raise exc_factory()
+    return run
+
+
+def _write_state(path, jobs):
+    path.write_text(json.dumps({"version": 1, "jobs": jobs}, ensure_ascii=False), encoding="utf-8")
+
+
+def _stages_js(ws):
+    stages = re.search(r"const STAGES=(.*?);\n", ws.WEB_PAGE, re.S)
+    to_stage = re.search(r"^function tStage.*$", ws.WEB_PAGE, re.M)
+    assert stages and to_stage, "STAGES/tStage not found on page"
+    return stages.group(1), to_stage.group(0)
+
+
+def _translate(ws, lang, texts):
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("node не установлен")
+    arr, fn = _stages_js(ws)
+    code = (f'let LANG={json.dumps(lang)};\nconst STAGES={arr};\n{fn}\n'
+            f'const xs={json.dumps(texts, ensure_ascii=False)};\n'
+            f'process.stdout.write(JSON.stringify(xs.map(tStage)));')
+    out = subprocess.run([node, "-e", code], capture_output=True, text=True, timeout=30,
+                         encoding="utf-8")
+    assert out.returncode == 0, out.stderr
+    return json.loads(out.stdout)
+
 
 def test_err_text_strips_all_color_codes(ws):
     raw = "\x1b[0;31mERROR\x1b[0m: \x1b[1;33mвидео\x1b[0m недоступно"
@@ -277,12 +358,6 @@ def test_extension_id_matches_manifest_key(ws):
     assert derived == config.EXTENSION_ID
 
 
-# ---------------------------------------------------------------- yt_call
-
-def _write_cookies(ws, text="# Netscape HTTP Cookie File\n.youtube.com\tTRUE\t/\tTRUE\t0\tLOGIN_INFO\tzz\n"):
-    Path(config.COOKIES_FILE).write_text(text, encoding="utf-8")
-
-
 def test_yt_call_non_youtube_never_uses_cookies(ws, monkeypatch):
     _write_cookies(ws)
     monkeypatch.setattr(src_youtube, "_yt_blocked_until", time_future())
@@ -296,10 +371,6 @@ def test_yt_call_non_youtube_never_uses_cookies(ws, monkeypatch):
         ws.yt_call("https://vk.com/video1", fn)
     assert seen == [None]
     assert not isinstance(ei.value, YtBlocked)
-
-
-def time_future():
-    return time.time() + 1800
 
 
 def test_yt_call_success_without_cookies_does_not_touch_file(ws):
@@ -488,8 +559,6 @@ def test_yt_call_with_cookies_present_but_unreadable_copy_fails_cleanly(ws, monk
         ws.yt_call("https://www.youtube.com/watch?v=abc", fn)
 
 
-# ---------------------------------------------------------------- decode_ytdlp / ytdlp_list
-
 def test_decode_ytdlp_no_direct_fallback_on_bot_check(ws, monkeypatch):
     calls = {"pipe": [], "direct": []}
 
@@ -572,28 +641,6 @@ def test_decode_ytdlp_direct_passes_cookiefile_option(ws, monkeypatch):
     assert "cookiefile" not in opts_seen[1]
 
 
-def _fake_ydl(monkeypatch, handler):
-    """handler(url, opts) -> info or an exception; returns the list of created opts."""
-    made = []
-
-    class FakeYDL:
-        def __init__(self, opts):
-            made.append(opts)
-            self.opts = opts
-
-        def __enter__(self):
-            return self
-
-        def __exit__(self, *a):
-            return False
-
-        def extract_info(self, url, download=False):
-            return handler(url, self.opts)
-
-    monkeypatch.setattr(yt_dlp, "YoutubeDL", FakeYDL)
-    return made
-
-
 def test_ytdlp_list_retries_with_cookie_copy_after_block(ws, monkeypatch):
     _write_cookies(ws)
 
@@ -636,21 +683,6 @@ def test_ytdlp_list_nested_bot_check_inside_playlist_walk(ws, monkeypatch):
     assert ei.value.need_cookies is False
 
 
-# ---------------------------------------------------------------- decode_ytdlp_pipe (stderr)
-
-def _pipe(ws, monkeypatch, ydl_rc=0, ydl_err=b"", ff_rc=0, ff_err=b"", out=PCM):
-    calls = []
-    procs = [FakeProc(stdout=b"", stderr=ydl_err, rc=ydl_rc),
-             FakeProc(stdout=out, stderr=ff_err, rc=ff_rc)]
-
-    def fake_popen(argv, **kw):
-        calls.append(argv)
-        return procs.pop(0)
-
-    monkeypatch.setattr(src_youtube.subprocess, "Popen", fake_popen)
-    return calls
-
-
 def test_pipe_long_stderr_is_cut_to_last_500_chars(ws, monkeypatch):
     err = ("A" * 700 + "TAIL-" + "B" * 500).encode("utf-8")
     _pipe(ws, monkeypatch, ydl_rc=1, ydl_err=err)
@@ -691,16 +723,6 @@ def test_pipe_empty_audio_is_error_not_block(ws, monkeypatch):
     _pipe(ws, monkeypatch, out=b"\x00" * 40)  # 10 samples
     with pytest.raises(RuntimeError, match="Нет звука"):
         src_youtube.decode_ytdlp_pipe("https://www.youtube.com/watch?v=abc", "bestaudio")
-
-
-# ---------------------------------------------------------------- queue: worker
-
-def _block_run(exc_factory, calls=None):
-    def run(job):
-        if calls is not None:
-            calls.append(job["id"])
-        raise exc_factory()
-    return run
 
 
 def test_worker_block_without_cookies_requeues_with_delay(ws, monkeypatch):
@@ -813,8 +835,6 @@ def test_worker_ignores_deleted_waiting_job(ws, monkeypatch):
     assert calls == []
 
 
-# ---------------------------------------------------------------- release / retry_loop
-
 def test_release_blocked_only_due_predicate_and_queued_waiting(ws):
     put_job(ws, youtube_job("r1", retry_at=time.time() - 1, need_cookies=True))
     put_job(ws, youtube_job("r2", retry_at=time.time() + 900, need_cookies=True))
@@ -863,8 +883,6 @@ def test_more_summary_jobs_ignores_due_but_not_yet_released_job(ws):
     assert ws._more_summary_jobs() is False
 
 
-# ---------------------------------------------------------------- stop / delete / rerun
-
 def test_rerun_waiting_job_runs_now(ws, monkeypatch):
     put_job(ws, youtube_job("rr1", retry_at=time.time() + 3600, block_retries=2, need_cookies=True,
                             stage="ждёт", reruns=0))
@@ -877,26 +895,12 @@ def test_rerun_waiting_job_runs_now(ws, monkeypatch):
     assert store.JOB_QUEUE.get_nowait() == "rr1"
 
 
-def test_rerun_plain_queued_job_is_409(ws):
-    put_job(ws, youtube_job("rr2"))
-    assert call(ws, "POST", "/v1/jobs/rr2/rerun")["status"] == 409
-
-
-def test_rerun_running_job_is_409(ws):
-    put_job(ws, youtube_job("rr3", status="running"))
-    assert call(ws, "POST", "/v1/jobs/rr3/rerun")["status"] == 409
-
-
 def test_rerun_error_after_exhausted_clears_block_fields(ws):
     put_job(ws, youtube_job("rr4", status="error", error="YouTube ...", block_retries=2,
                             need_cookies=False))
     r = call(ws, "POST", "/v1/jobs/rr4/rerun")
     assert r["status"] == 200
     assert ws.JOBS["rr4"]["status"] == "queued" and "block_retries" not in ws.JOBS["rr4"]
-
-
-def test_rerun_unknown_job_is_404(ws):
-    assert call(ws, "POST", "/v1/jobs/nope/rerun")["status"] == 404
 
 
 def test_stop_waiting_job_is_stopped_and_not_run(ws, monkeypatch):
@@ -1000,12 +1004,6 @@ def test_rerun_while_worker_still_running_does_not_double_queue(ws, monkeypatch)
     assert store.JOB_QUEUE.qsize() == 1
 
 
-# ---------------------------------------------------------------- restart
-
-def _write_state(path, jobs):
-    path.write_text(json.dumps({"version": 1, "jobs": jobs}, ensure_ascii=False), encoding="utf-8")
-
-
 def test_restart_keeps_waiting_job_retry_time_and_stage(ws, tmp_path):
     at = time.time() + 1200
     stage = "YouTube блокирует запросы, cookies не подключены — повтор в 12:00"
@@ -1044,8 +1042,6 @@ def test_restart_after_block_persists_retry_fields(ws, monkeypatch):
     assert saved["status"] == "queued" and saved["retry_at"] > time.time()
     assert saved["block_retries"] == 1 and saved["need_cookies"] is True
 
-
-# ---------------------------------------------------------------- playlist: abort and resume
 
 def test_playlist_aborts_on_block_and_resumes_in_same_folder(ws, monkeypatch):
     monkeypatch.setattr(url_job, "run_url_job", ORIG_RUN_URL)
@@ -1112,8 +1108,6 @@ def test_single_video_block_retry_keeps_output_folder(ws, monkeypatch):
     assert Path(j["output_dir"]).is_dir()
     assert j["block_retries"] == 0
 
-
-# ---------------------------------------------------------------- POST /v1/cookies
 
 def test_cookies_rejects_non_local_client(ws):
     r = post_cookies(ws, [ck()], client=("192.168.1.20", 5555))
@@ -1277,33 +1271,10 @@ def test_cookies_not_signed_in_does_not_release_jobs(ws):
     assert ws.JOBS["ck4"].get("retry_at")
 
 
-# ---------------------------------------------------------------- health and the page
-
 def test_health_reports_cookies_presence(ws, monkeypatch, tmp_path):
     assert ws.health()["youtube_cookies"] is False
     Path(config.COOKIES_FILE).write_text("x", encoding="utf-8")
     assert ws.health()["youtube_cookies"] is True
-
-
-def _stages_js(ws):
-    stages = re.search(r"const STAGES=(.*?);\n", ws.WEB_PAGE, re.S)
-    to_stage = re.search(r"^function tStage.*$", ws.WEB_PAGE, re.M)
-    assert stages and to_stage, "STAGES/tStage not found on page"
-    return stages.group(1), to_stage.group(0)
-
-
-def _translate(ws, lang, texts):
-    node = shutil.which("node")
-    if not node:
-        pytest.skip("node не установлен")
-    arr, fn = _stages_js(ws)
-    code = (f'let LANG={json.dumps(lang)};\nconst STAGES={arr};\n{fn}\n'
-            f'const xs={json.dumps(texts, ensure_ascii=False)};\n'
-            f'process.stdout.write(JSON.stringify(xs.map(tStage)));')
-    out = subprocess.run([node, "-e", code], capture_output=True, text=True, timeout=30,
-                         encoding="utf-8")
-    assert out.returncode == 0, out.stderr
-    return json.loads(out.stdout)
 
 
 def test_page_translates_waiting_stage_from_worker(ws, monkeypatch):

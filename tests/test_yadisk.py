@@ -3,12 +3,16 @@ import json
 from urllib.parse import quote
 
 import pytest
-from app import config
 import requests
-from app.jobs import runners, url_job
+
+from app import config
+from app.jobs import url_job
 from app.sources import cloud
 
+
 KEY = "https://disk.yandex.ru/d/KEY"
+
+
 KEY360 = "https://disk.360.yandex.ru/d/KEY"
 
 
@@ -60,7 +64,6 @@ def install_disk(monkeypatch, ws, public_key, nodes, page=2):
     return calls
 
 
-# ---------------- _ya_split ----------------
 def test_split_plain_folder(ws):
     assert cloud._ya_split(KEY) == (KEY, None)
 
@@ -135,7 +138,6 @@ def test_yadisk_re_routes_only_yandex_links(ws):
     assert not cloud.YADISK_RE.match("https://example.com/disk.yandex.ru/d/KEY")
 
 
-# ---------------- yadisk_list ----------------
 def test_list_plain_folder_sends_public_key_and_no_path(ws, monkeypatch):
     calls = install_disk(monkeypatch, ws, KEY, {
         "/": {"type": "dir", "name": "Курс", "children": [F("a.mp3", "/a.mp3", media="audio")]},

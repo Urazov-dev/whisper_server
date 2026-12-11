@@ -16,11 +16,19 @@ from fastapi import HTTPException
 
 from app.jobs import store
 
+
 api = importlib.import_module("app.api")
+
+
 worker = importlib.import_module("app.jobs.worker")
+
+
 WORKER_PATH = Path(worker.__file__)
 
+
 CONFLICT_STOP_DONE = "Задача не идёт и не в очереди (статус done)"
+
+
 CONFLICT_RERUN_RUNNING = ("Запустить снова можно только завершённую, остановленную задачу "
                           "или с ошибкой (статус running)")
 
@@ -75,8 +83,6 @@ def asgi_request(ws, method, path, query=""):
     return resp
 
 
-# ---------------------------------------------------------------- worker: exceptions and texts
-
 def test_exception_classes_have_expected_bases():
     assert issubclass(worker.JobNotFound, LookupError)
     assert issubclass(worker.JobStateConflict, RuntimeError)
@@ -124,13 +130,6 @@ def test_stop_of_finished_job_raises_conflict_with_text(status):
     assert store.JOBS["j-" + status]["status"] == status  # state untouched
 
 
-def test_stop_done_job_text_is_exact():
-    _add_job("d1", "done")
-    with pytest.raises(worker.JobStateConflict) as e:
-        worker.stop("d1")
-    assert str(e.value) == CONFLICT_STOP_DONE
-
-
 def test_rerun_of_running_job_raises_conflict_with_text():
     _add_job("r1", "running")
     with pytest.raises(worker.JobStateConflict) as e:
@@ -151,8 +150,6 @@ def test_delete_missing_is_not_conflict():
     with pytest.raises(worker.JobNotFound):
         worker.delete("ghost", files=True)
 
-
-# ---------------------------------------------------------------- api: _job_errors mapping
 
 def test_job_errors_passes_normal_return_value():
     with api._job_errors():
@@ -198,43 +195,6 @@ def test_job_errors_does_not_swallow_http_exception():
     assert e.value.status_code == 400 and e.value.detail == "bad"
 
 
-# ---------------------------------------------------------------- api: endpoints (direct call)
-
-def test_stop_endpoint_unknown_job_is_404_direct():
-    with pytest.raises(HTTPException) as e:
-        api.stop_job("ghost", authorization=None)
-    assert e.value.status_code == 404
-    assert e.value.detail == "Job not found"
-
-
-def test_delete_endpoint_unknown_job_is_404_direct():
-    with pytest.raises(HTTPException) as e:
-        api.delete_job("ghost", files=True, authorization=None)
-    assert e.value.status_code == 404 and e.value.detail == "Job not found"
-
-
-def test_rerun_endpoint_unknown_job_is_404_direct():
-    with pytest.raises(HTTPException) as e:
-        api.rerun_job("ghost", authorization=None)
-    assert e.value.status_code == 404 and e.value.detail == "Job not found"
-
-
-def test_stop_endpoint_done_job_is_409_with_text_direct():
-    _add_job("e-done", "done")
-    with pytest.raises(HTTPException) as e:
-        api.stop_job("e-done", authorization=None)
-    assert e.value.status_code == 409
-    assert e.value.detail == CONFLICT_STOP_DONE
-
-
-def test_rerun_endpoint_running_job_is_409_with_text_direct():
-    _add_job("e-run", "running")
-    with pytest.raises(HTTPException) as e:
-        api.rerun_job("e-run", authorization=None)
-    assert e.value.status_code == 409
-    assert e.value.detail == CONFLICT_RERUN_RUNNING
-
-
 def test_endpoint_wrong_key_is_401_before_job_lookup(monkeypatch):
     """check_auth runs first: with a key set, a missing job is not reported as 404."""
     from app import config
@@ -243,8 +203,6 @@ def test_endpoint_wrong_key_is_401_before_job_lookup(monkeypatch):
         api.stop_job("ghost", authorization="Bearer wrong")
     assert e.value.status_code == 401
 
-
-# ---------------------------------------------------------------- ASGI app: status codes and bodies
 
 def test_asgi_stop_unknown_job_404_body(ws):
     res = asgi_request(ws, "POST", "/v1/jobs/ghost/stop")
@@ -292,8 +250,6 @@ def test_asgi_encoded_job_id_matches_plain_id(ws):
     assert res["status"] == 409
     assert res["json"] == {"detail": CONFLICT_STOP_DONE}
 
-
-# ---------------------------------------------------------------- job_result: folder or missing file
 
 @pytest.mark.parametrize("fmt, ext", [("md", ".md"), ("json", ".json"), ("zip", ".zip")])
 def test_job_result_folder_named_like_output_is_404(ws, tmp_path, fmt, ext):

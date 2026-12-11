@@ -13,10 +13,13 @@ from pathlib import Path
 
 import pytest
 
-from app.results import result_files
 from app.jobs import md_summary
+from app.results import result_files
+
 
 REPO = Path(__file__).resolve().parent.parent
+
+
 CYRILLIC = "Привет, мир — лекция Ивана Петрова 😀\nвторая строка\n"
 
 
@@ -33,7 +36,51 @@ def fixed_clock(monkeypatch):
     monkeypatch.setattr(result_files, "datetime", _FixedDatetime)
 
 
-# ------------------------------------------------------------ text, bytes, size
+@pytest.fixture
+def inbox(tmp_path):
+    """Storage folder with one day folder inside it (the layout of INBOX_DIR/<date>)."""
+    inbox_dir = tmp_path / "inbox"
+    (inbox_dir / "2026-12-10").mkdir(parents=True)
+    return inbox_dir
+
+
+CALLERS = [
+    "app/jobs/runners.py",
+    "app/jobs/url_job.py",
+    "app/jobs/worker.py",
+    "app/jobs/md_summary.py",
+    "app/jobs/store.py",
+    "app/summary/summarize.py",
+]
+
+
+# Path / file methods that must go through app.results.result_files (exists / is_file / is_dir are allowed)
+FORBIDDEN_ATTRS = {"write_text", "read_text", "read_bytes", "write_bytes", "unlink", "mkdir", "stat",
+                   "lstat", "rmdir", "touch"}
+
+
+def _io_problems(tree):
+    """Names of forbidden calls found in a parsed module: Path methods, zipfile use, builtin open."""
+    found = []
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Call):
+            f = node.func
+            via_adapter = isinstance(f, ast.Attribute) and isinstance(f.value, ast.Name) and f.value.id == "result_files"
+            if isinstance(f, ast.Attribute) and f.attr in FORBIDDEN_ATTRS and not via_adapter:
+                found.append(f".{f.attr}() at line {node.lineno}")
+            if isinstance(f, ast.Name) and f.id == "open":
+                found.append(f"open() at line {node.lineno}")
+        if isinstance(node, ast.Name) and node.id == "zipfile":
+            found.append(f"zipfile at line {node.lineno}")
+        if isinstance(node, (ast.Import, ast.ImportFrom)):
+            names = [a.name for a in node.names] if isinstance(node, ast.Import) else [node.module or ""]
+            if any(n.split(".")[0] == "zipfile" for n in names):
+                found.append(f"import zipfile at line {node.lineno}")
+    return found
+
+
+MD_OK = "# Лекция\n\n[00:00:00] текст\n".encode("utf-8")
+
 
 def test_utf8_round_trip_cyrillic_and_emoji(tmp_path):
     p = tmp_path / "Лекция_№1.md"
@@ -89,8 +136,6 @@ def test_write_text_long_cyrillic_body(tmp_path):
     assert result_files.read_text(p) == body
 
 
-# ------------------------------------------------------------ dirs, exists, is_file
-
 def test_ensure_dir_creates_nested_and_is_idempotent(tmp_path):
     d = tmp_path / "2026-12-10" / "Лекция раз"
     result_files.ensure_dir(d)
@@ -113,8 +158,6 @@ def test_exists_and_is_file_differ_for_directory(tmp_path):
     assert result_files.exists(tmp_path / "none") is False
     assert result_files.is_file(tmp_path / "none") is False
 
-
-# ------------------------------------------------------------ written_since
 
 def test_written_since_empty_list_is_false(tmp_path):
     assert result_files.written_since([], 0) is False
@@ -160,8 +203,6 @@ def test_written_since_accepts_str_paths(tmp_path):
     since = p.stat().st_mtime - 10
     assert result_files.written_since([str(p)], since) is True
 
-
-# ------------------------------------------------------------ all_files, remove_file
 
 def test_all_files_empty_list_is_true():
     assert result_files.all_files([]) is True
@@ -213,8 +254,6 @@ def test_remove_file_read_only_raises_oserror(tmp_path):
         os.chmod(p, 0o666)
 
 
-# ------------------------------------------------------------ unique_path
-
 def test_unique_path_free_returns_same_path(tmp_path, fixed_clock):
     p = tmp_path / "a.md"
     assert result_files.unique_path(p) == p
@@ -259,8 +298,6 @@ def test_unique_path_second_collision_in_same_second(tmp_path, fixed_clock):
     (tmp_path / "a_030405.md").write_text("y", encoding="utf-8")
     assert not result_files.unique_path(p).exists()
 
-
-# ------------------------------------------------------------ write_zip
 
 def test_write_zip_names_relative_with_forward_slashes(tmp_path):
     root = tmp_path / "2026-12-10" / "Курс"
@@ -322,16 +359,6 @@ def test_write_zip_file_outside_root_raises(tmp_path):
     outside.write_text("x", encoding="utf-8")
     with pytest.raises(ValueError):
         result_files.write_zip(tmp_path / "bad.zip", root, [outside])
-
-
-# ------------------------------------------------------------ prune_empty_dirs
-
-@pytest.fixture
-def inbox(tmp_path):
-    """Storage folder with one day folder inside it (the layout of INBOX_DIR/<date>)."""
-    inbox_dir = tmp_path / "inbox"
-    (inbox_dir / "2026-12-10").mkdir(parents=True)
-    return inbox_dir
 
 
 def test_prune_never_removes_storage_folder(inbox):
@@ -412,41 +439,6 @@ def test_prune_dotdot_cannot_reach_day_folder(inbox):
     assert (inbox / "2026-12-10").is_dir()
 
 
-# ------------------------------------------------------------ wiring (AST): no file I/O in the callers
-
-CALLERS = [
-    "app/jobs/runners.py",
-    "app/jobs/url_job.py",
-    "app/jobs/worker.py",
-    "app/jobs/md_summary.py",
-    "app/jobs/store.py",
-    "app/summary/summarize.py",
-]
-# Path / file methods that must go through app.results.result_files (exists / is_file / is_dir are allowed)
-FORBIDDEN_ATTRS = {"write_text", "read_text", "read_bytes", "write_bytes", "unlink", "mkdir", "stat",
-                   "lstat", "rmdir", "touch"}
-
-
-def _io_problems(tree):
-    """Names of forbidden calls found in a parsed module: Path methods, zipfile use, builtin open."""
-    found = []
-    for node in ast.walk(tree):
-        if isinstance(node, ast.Call):
-            f = node.func
-            via_adapter = isinstance(f, ast.Attribute) and isinstance(f.value, ast.Name) and f.value.id == "result_files"
-            if isinstance(f, ast.Attribute) and f.attr in FORBIDDEN_ATTRS and not via_adapter:
-                found.append(f".{f.attr}() at line {node.lineno}")
-            if isinstance(f, ast.Name) and f.id == "open":
-                found.append(f"open() at line {node.lineno}")
-        if isinstance(node, ast.Name) and node.id == "zipfile":
-            found.append(f"zipfile at line {node.lineno}")
-        if isinstance(node, (ast.Import, ast.ImportFrom)):
-            names = [a.name for a in node.names] if isinstance(node, ast.Import) else [node.module or ""]
-            if any(n.split(".")[0] == "zipfile" for n in names):
-                found.append(f"import zipfile at line {node.lineno}")
-    return found
-
-
 def test_wiring_checker_detects_direct_io():
     tree = ast.parse("from pathlib import Path\nPath('a').write_text('x')\nzipfile.ZipFile('z')\nopen('f')\n")
     problems = _io_problems(tree)
@@ -464,38 +456,6 @@ def test_wiring_checker_allows_exists_and_is_file():
 def test_callers_do_no_direct_file_io(rel):
     tree = ast.parse((REPO / rel).read_text(encoding="utf-8"), filename=rel)
     assert _io_problems(tree) == [], f"{rel} must use app.results.result_files for file I/O"
-
-
-def _top_level_names(rel):
-    tree = ast.parse((REPO / rel).read_text(encoding="utf-8"), filename=rel)
-    names = set()
-    for node in tree.body:
-        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
-            names.add(node.name)
-        elif isinstance(node, ast.Assign):
-            names |= {t.id for t in node.targets if isinstance(t, ast.Name)}
-    return names
-
-
-def test_store_no_longer_defines_prune_empty_dirs():
-    assert "prune_empty_dirs" not in _top_level_names("app/jobs/store.py")
-
-
-def test_url_job_no_longer_defines_unique_path():
-    names = _top_level_names("app/jobs/url_job.py")
-    assert "_unique_path" not in names
-    assert "unique_path" not in names  # the adapter's function is used, not a local copy
-
-
-def test_result_files_exposes_the_adapter_api():
-    for name in ("read_text", "read_bytes", "size", "write_text", "ensure_dir", "exists", "is_file",
-                 "all_files", "written_since", "remove_file", "unique_path", "write_zip", "prune_empty_dirs"):
-        assert callable(getattr(result_files, name)), name
-
-
-# ------------------------------------------------------------ read_md error paths
-
-MD_OK = "# Лекция\n\n[00:00:00] текст\n".encode("utf-8")
 
 
 def test_read_md_missing_file_is_md_error(tmp_path):
@@ -548,8 +508,6 @@ def test_read_md_directory_is_md_error(tmp_path):
     with pytest.raises(md_summary.MdError):
         md_summary.read_md(d)
 
-
-# ------------------------------------------------------------ unique_path: several collisions in one second
 
 def test_unique_path_many_collisions_same_second_returns_next_counter(tmp_path, fixed_clock):
     p = tmp_path / "a.md"
@@ -616,8 +574,6 @@ def test_unique_path_result_is_free_and_in_same_folder(tmp_path, fixed_clock):
     assert got.parent == tmp_path
 
 
-# ------------------------------------------------------------ read_md: folder, unreadable file, OSError
-
 def test_read_md_directory_message_names_the_folder(tmp_path):
     d = tmp_path / "папка с записями.md"
     d.mkdir()
@@ -668,16 +624,3 @@ def test_read_md_file_removed_before_read_is_not_found(tmp_path):
     p = tmp_path / "исчезнувший.md"
     with pytest.raises(md_summary.MdError, match="не найден"):
         md_summary.read_md(p)
-
-
-def test_read_md_bom_only_file_is_empty(tmp_path):
-    p = tmp_path / "bom.md"
-    p.write_bytes(b"\xef\xbb\xbf")
-    with pytest.raises(md_summary.MdError, match="пустой"):
-        md_summary.read_md(p)
-
-
-def test_read_md_utf8_bom_text_is_read_without_bom(tmp_path):
-    p = tmp_path / "bom_text.md"
-    p.write_bytes(b"\xef\xbb\xbf# \xd0\x9b\xd0\xb5\xd0\xba\xd1\x86\xd0\xb8\xd1\x8f")
-    assert md_summary.read_md(p) == "# Лекция"

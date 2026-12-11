@@ -9,8 +9,13 @@ from pathlib import Path
 
 import pytest
 
+
 REPO = Path(__file__).resolve().parent.parent
+
+
 LAYERS = ("entry point", "config", "transport", "service", "shared state", "adapter", "mixed")
+
+
 LAYER_LINE = re.compile(r"^Layer: (" + "|".join(LAYERS) + r")\b", re.MULTILINE)
 
 
@@ -41,6 +46,12 @@ def powershell_problems(path):
     return problems
 
 
+OTHER_LAYERS = LAYERS + ("client", "operations script")
+
+
+OTHER_LAYER_LINE = re.compile(r"^(?:#|//| \*) Layer: (" + "|".join(OTHER_LAYERS) + r")\b", re.MULTILINE)
+
+
 def test_every_python_module_has_layer_header():
     mods = python_modules()
     assert len(mods) >= 20  # the real tree, not an empty glob
@@ -51,10 +62,6 @@ def test_every_python_module_has_layer_header():
 @pytest.mark.parametrize("name", sorted(p.name for p in REPO.glob("*.ps1")))
 def test_powershell_file_is_ascii_crlf(name):
     assert powershell_problems(REPO / name) == []
-
-
-OTHER_LAYERS = LAYERS + ("client", "operations script")
-OTHER_LAYER_LINE = re.compile(r"^(?:#|//| \*) Layer: (" + "|".join(OTHER_LAYERS) + r")\b", re.MULTILINE)
 
 
 def test_web_app_js_has_layer_block_header():

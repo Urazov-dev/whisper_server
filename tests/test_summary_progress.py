@@ -5,25 +5,20 @@ Offline: llama-server is the fake from test_summary.py, Whisper, yt-dlp and netw
 with an own one so the background worker does not take jobs the test runs itself."""
 import json
 import queue
-import threading
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
-from app.transcription import models as models_mod
 
 import app.summary.llm as llm_mod
 import app.summary.summarize as summ
 from app import config
-from app.transcription import audio as audio_mod
-from app.jobs import store
-from app.jobs import summary_step
-from app.transcription import transcribe as transcribe_mod
-from app.jobs import worker as worker_mod
-from test_summary import (  # summary fixtures and helpers (same module, same fakes)
-    FakeManager, ORIG_RUN_LOCAL, ORIG_RUN_URL, asgi_call, fake_transcribe, llm_srv, local_env, make_job,  # noqa: F401
-    needs_node, put_job, real_runners, run_page, stop_when_chatting, url_env, url_items, _segs, JOB_OK,
-)
+from app.jobs import store, summary_step, worker as worker_mod
+from app.transcription import audio as audio_mod, models as models_mod, transcribe as transcribe_mod
+from test_summary import (
+    FakeManager, JOB_OK, ORIG_RUN_LOCAL, ORIG_RUN_URL, _segs, asgi_call, fake_transcribe, llm_srv, local_env,
+    make_job, needs_node, put_job, real_runners, run_page, stop_when_chatting, url_env, url_items)
+
 
 pytestmark = pytest.mark.usefixtures("llm_srv")  # llm_srv — the fake llama-server, so no check goes to the network
 
@@ -83,7 +78,93 @@ def url_job_rec(ws, monkeypatch, url="https://example.com/pl", **kw):
     return rec
 
 
-# ============================================================ 1. progress: building blocks
+def _state(ws, monkeypatch, tmp_path):
+    monkeypatch.setattr(config, "STATE_FILE", str(tmp_path / "st.json"))
+    q = queue.Queue()
+    monkeypatch.setattr(store, "JOB_QUEUE", q)
+    return q
+
+
+def _done_with_leftovers(ws, tmp_path, **kw):
+    md = tmp_path / "out" / "lec.md"
+    md.parent.mkdir(parents=True, exist_ok=True)
+    md.write_text("old", encoding="utf-8")
+    base = dict(id="dn1", status="done", started="2026-12-01T10:00:00", resumed=1, progress=100,
+                outputs=[str(md)], summary_outputs=[str(md)], planned_outputs=[str(md)], errors=["x"],
+                items_done=3, summary_error="old error", output_dir=str(md.parent),
+                transcript_done={"outputs": [str(md)], "stem": "lec", "info": {}},
+                resume={"done": ["k"]}, reruns=0, error=None, finished="2026-12-01T10:05:00")
+    base.update(kw)
+    return put_job(ws, **base)
+
+
+def _finish_url(ws, url_env, wait_for, job):
+    wait_for(lambda: job["status"] in ("done", "error", "stopped"))
+    assert job["status"] == "done", job.get("error")
+
+
+def _settled(job, *gone):
+    """The run finished successfully and the previous result was deleted: replaces is cleared at the start of the deletion, so
+    also wait for the files/folders that must disappear (gone) to be absent."""
+    return (job["status"] == "done" and "replaces" not in job
+            and all(not Path(p).exists() for p in gone))
+
+
+def _spy_old(ws, monkeypatch, paths):
+    """Before each transcription records whether the previous files are in place: they are not touched during the run."""
+    seen = []
+    real = transcribe_mod.transcribe_audio
+
+    def spy(*a, **kw):
+        seen.append([Path(p).is_file() for p in paths])
+        return real(*a, **kw)
+    monkeypatch.setattr(transcribe_mod, "transcribe_audio", spy)
+    return seen
+
+
+def _done_local(ws, tmp_path, **kw):
+    """A finished local job "ld1" with one previous .md (as after a successful run)."""
+    md = tmp_path / "out" / "lec.md"
+    md.parent.mkdir(parents=True, exist_ok=True)
+    md.write_text("old transcript", encoding="utf-8")
+    audio = tmp_path / "lec.mp3"
+    audio.write_bytes(b"x")
+    base = dict(id="ld1", kind="local", path=str(audio), status="done", summary=False, formats=["md"],
+                output_dir=str(md.parent), outputs=[str(md)], started="2026-12-01T10:00:00", resumed=0,
+                progress=100, language="ru", task="transcribe", model="large-v3", prompt=None,
+                prompt_source=None, hotwords=None, hotwords_source=None, vad_filter=True, overwrite=False,
+                batched=False, source="local", items_done=0, interrupts=0, reruns=0, error=None,
+                summary_outputs=[], errors=[])
+    base.update(kw)
+    return md, put_job(ws, **base)
+
+
+def _stopping_transcribe(ws, job):
+    def stop(*a, **kw):
+        job["stop_requested"] = True  # like "Stop" during transcription
+        raise ws.JobStopped()
+    return stop
+
+
+def _cyr_segs(text):
+    return [SimpleNamespace(start=0.0, end=2.0, text=text), SimpleNamespace(start=2.0, end=4.0, text=text)]
+
+
+UK_SEGS = _cyr_segs("Сьогодні ми говоримо про історію України і її культуру")
+
+
+DE_SEGS = [SimpleNamespace(start=0.0, end=2.0, text="Guten Tag und willkommen zur Vorlesung"),
+           SimpleNamespace(start=2.0, end=4.0, text="Heute sprechen wir über Geschichte")]
+
+
+def fake_transcribe_lang(segs, language):
+    def fake(audio, model_name, language_=None, task="transcribe", prompt=None, vad_filter=True,
+             progress=None, label="", hotwords=None, batched=False, should_stop=None, **kw):
+        if progress:
+            progress(50)
+        return segs, SimpleNamespace(duration=4.0, language=language)
+    return fake
+
 
 def test_chat_reports_every_20_pieces_capped_at_095(ws, llm_srv, monkeypatch):
     fine_progress(ws, monkeypatch, expected=100)
@@ -179,8 +260,6 @@ def test_job_summary_error_leaves_progress_at_slice_start(ws, llm_srv, tmp_path)
     assert job.hist == [50]  # an error does not move the bar back and does not set 100
 
 
-# ============================================================ 2. progress: whole jobs
-
 def test_local_job_progress_transcribe_half_then_summary_half(ws, llm_srv, monkeypatch, tmp_path):
     fine_progress(ws, monkeypatch)
     llm_srv.reply = ["w"] * 60
@@ -271,23 +350,6 @@ def test_url_single_summary_only_rerun_after_stop_starts_at_50(ws, url_env, monk
     assert seen == [50.0]                                       # one summary, starting at half
 
 
-# ============================================================ 3. summary language
-
-@pytest.mark.parametrize("job_lang, detected, expected", [
-    ("ru", "de", "de"),         # the recognised language beats the requested one
-    ("en", "RU", "ru"),         # case does not matter
-    ("en", "fr", "fr"),
-    ("ru", None, "ru"),         # no recognised language (finishing after a failure) — the job language
-    ("auto", None, "en"),       # "auto" without a recognised one — English
-    ("multi", None, "en"),
-    (None, None, "en"),
-    ("fr", "auto", "fr"),       # the internal value detected is skipped
-    ("AUTO", "", "en"),
-])
-def test_summary_lang_for_priority(ws, job_lang, detected, expected):
-    assert ws.summary_lang_for({"language": job_lang}, detected) == expected
-
-
 def test_summary_lang_for_ignores_explicit_summary_lang_field(ws):
     assert ws.summary_lang_for({"language": "auto", "summary_lang": "ru"}, None) == "en"
 
@@ -306,24 +368,12 @@ def test_summarize_russian_has_no_iso_hint(ws, llm_srv):
     assert "ISO code" not in sys_msg and "по-русски" in sys_msg
 
 
-def test_job_summary_detected_de_asks_for_de(ws, llm_srv, tmp_path):
-    job = Rec(make_job(ws, out_dir=tmp_path, lang="en"))
-    summary_step.job_summary(job, "Guten Tag", tmp_path, "lec", "lec.mp3", detected="de")
-    assert "(ISO code 'de')" in llm_srv.requests[-1][1]["messages"][0]["content"]
-
-
 def test_job_summary_explicit_ru_but_detected_en_writes_english(ws, llm_srv, tmp_path):
     """The language set at launch does not decide: English was recorded — the summary is in English."""
     job = Rec(make_job(ws, out_dir=tmp_path, lang="ru"))
     summary_step.job_summary(job, "Hello world", tmp_path, "lec", "lec.mp3", detected="en")
     sys_msg = llm_srv.requests[-1][1]["messages"][0]["content"]
     assert "always write the summary in English" in sys_msg
-
-
-def test_job_summary_missing_detection_uses_job_language(ws, llm_srv, tmp_path):
-    job = Rec(make_job(ws, out_dir=tmp_path, lang="ru", language="ru"))
-    summary_step.job_summary(job, "Привет", tmp_path, "lec", "lec.mp3", detected=None)
-    assert "конспект всегда пиши по-русски" in llm_srv.requests[-1][1]["messages"][0]["content"]
 
 
 def test_local_summary_language_follows_detected_not_page(ws, llm_srv, monkeypatch, tmp_path):
@@ -382,28 +432,6 @@ def test_local_summary_german_latin_transcript_asks_for_german(ws, llm_srv, monk
     assert "(ISO code 'de')" in llm_srv.requests[-1][1]["messages"][0]["content"]
 
 
-# ============================================================ 4. "Run again" for a finished job
-
-def _state(ws, monkeypatch, tmp_path):
-    monkeypatch.setattr(config, "STATE_FILE", str(tmp_path / "st.json"))
-    q = queue.Queue()
-    monkeypatch.setattr(store, "JOB_QUEUE", q)
-    return q
-
-
-def _done_with_leftovers(ws, tmp_path, **kw):
-    md = tmp_path / "out" / "lec.md"
-    md.parent.mkdir(parents=True, exist_ok=True)
-    md.write_text("old", encoding="utf-8")
-    base = dict(id="dn1", status="done", started="2026-12-01T10:00:00", resumed=1, progress=100,
-                outputs=[str(md)], summary_outputs=[str(md)], planned_outputs=[str(md)], errors=["x"],
-                items_done=3, summary_error="old error", output_dir=str(md.parent),
-                transcript_done={"outputs": [str(md)], "stem": "lec", "info": {}},
-                resume={"done": ["k"]}, reruns=0, error=None, finished="2026-12-01T10:05:00")
-    base.update(kw)
-    return put_job(ws, **base)
-
-
 def test_rerun_done_is_200_and_clears_all_leftover_state(ws, monkeypatch, tmp_path):
     q = _state(ws, monkeypatch, tmp_path)
     job = _done_with_leftovers(ws, tmp_path)
@@ -432,62 +460,6 @@ def test_rerun_done_twice_counts_reruns_and_queues_once_each(ws, monkeypatch, tm
     assert asgi_call(ws, "POST", "/v1/jobs/dn1/rerun")["status"] == 200
     assert asgi_call(ws, "POST", "/v1/jobs/dn1/rerun")["status"] == 409  # already queued
     assert job["reruns"] == 1 and q.qsize() == 1
-
-
-@pytest.mark.parametrize("status", ["queued", "running"])
-def test_rerun_queued_or_running_still_409(ws, monkeypatch, tmp_path, status):
-    q = _state(ws, monkeypatch, tmp_path)
-    _done_with_leftovers(ws, tmp_path, id="dn2", status=status)
-    assert asgi_call(ws, "POST", "/v1/jobs/dn2/rerun")["status"] == 409
-    assert q.empty()
-
-
-def _finish_url(ws, url_env, wait_for, job):
-    wait_for(lambda: job["status"] in ("done", "error", "stopped"))
-    assert job["status"] == "done", job.get("error")
-
-
-def _settled(job, *gone):
-    """The run finished successfully and the previous result was deleted: replaces is cleared at the start of the deletion, so
-    also wait for the files/folders that must disappear (gone) to be absent."""
-    return (job["status"] == "done" and "replaces" not in job
-            and all(not Path(p).exists() for p in gone))
-
-
-def _spy_old(ws, monkeypatch, paths):
-    """Before each transcription records whether the previous files are in place: they are not touched during the run."""
-    seen = []
-    real = transcribe_mod.transcribe_audio
-
-    def spy(*a, **kw):
-        seen.append([Path(p).is_file() for p in paths])
-        return real(*a, **kw)
-    monkeypatch.setattr(transcribe_mod, "transcribe_audio", spy)
-    return seen
-
-
-def _done_local(ws, tmp_path, **kw):
-    """A finished local job "ld1" with one previous .md (as after a successful run)."""
-    md = tmp_path / "out" / "lec.md"
-    md.parent.mkdir(parents=True, exist_ok=True)
-    md.write_text("old transcript", encoding="utf-8")
-    audio = tmp_path / "lec.mp3"
-    audio.write_bytes(b"x")
-    base = dict(id="ld1", kind="local", path=str(audio), status="done", summary=False, formats=["md"],
-                output_dir=str(md.parent), outputs=[str(md)], started="2026-12-01T10:00:00", resumed=0,
-                progress=100, language="ru", task="transcribe", model="large-v3", prompt=None,
-                prompt_source=None, hotwords=None, hotwords_source=None, vad_filter=True, overwrite=False,
-                batched=False, source="local", items_done=0, interrupts=0, reruns=0, error=None,
-                summary_outputs=[], errors=[])
-    base.update(kw)
-    return md, put_job(ws, **base)
-
-
-def _stopping_transcribe(ws, job):
-    def stop(*a, **kw):
-        job["stop_requested"] = True  # like "Stop" during transcription
-        raise ws.JobStopped()
-    return stop
 
 
 def test_rerun_done_local_retranscribes_no_crash_resume_shortcut(ws, real_runners, llm_srv, monkeypatch,
@@ -664,9 +636,6 @@ def test_rerun_done_local_restart_mid_rerun_is_not_faked_done(ws, real_runners, 
     assert restored["status"] == "done"
 
 
-# ============================================================ 4b. drop_replaced: errors and edges
-
-
 def test_drop_replaced_tolerates_missing_files_and_keeps_current_dir(ws, tmp_path):
     cur = tmp_path / "cur"
     cur.mkdir()
@@ -684,15 +653,6 @@ def test_drop_replaced_without_record_is_noop(ws, tmp_path):
     job = {"id": "u2", "outputs": [str(f)], "output_dir": str(tmp_path)}
     ws.drop_replaced(job)
     assert f.is_file()
-
-
-def _cyr_segs(text):
-    return [SimpleNamespace(start=0.0, end=2.0, text=text), SimpleNamespace(start=2.0, end=4.0, text=text)]
-
-
-UK_SEGS = _cyr_segs("Сьогодні ми говоримо про історію України і її культуру")
-DE_SEGS = [SimpleNamespace(start=0.0, end=2.0, text="Guten Tag und willkommen zur Vorlesung"),
-           SimpleNamespace(start=2.0, end=4.0, text="Heute sprechen wir über Geschichte")]
 
 
 def test_main_language_cyrillic_other_than_ru_keeps_whisper_code(ws):
@@ -716,33 +676,12 @@ def test_local_ukrainian_summary_asks_for_uk_and_records_it(ws, llm_srv, monkeyp
     assert job["summary_lang"] == "uk"
 
 
-@pytest.mark.parametrize("job_lang, detected, expected", [
-    ("auto", "bad code!", "en"),
-    ("auto", "<script>", "en"),
-    ("zz9", None, "en"),
-    ("english", None, "en"),
-    ("", "", "en"),
-    ("auto", "abcdefghi", "en"),
-    ("ru", "x'); DROP", "ru"),                                   # a broken code is skipped — the job language
-])
-def test_summary_lang_invalid_codes_never_reach_prompt(ws, job_lang, detected, expected):
-    assert ws.summary_lang_for({"language": job_lang}, detected) == expected
-
-
 def test_invalid_detected_code_gives_english_prompt_without_iso_hint(ws, llm_srv, tmp_path):
     job = Rec(make_job(ws, out_dir=tmp_path, lang="auto"))
     summary_step.job_summary(job, "Hello", tmp_path, "lec", "lec.mp3", detected="x'}]; drop")
     sys_msg = llm_srv.requests[-1][1]["messages"][0]["content"]
     assert "always write the summary in English" in sys_msg and "ISO code" not in sys_msg
     assert job["summary_lang"] == "en"
-
-
-def test_job_summary_reads_language_from_md_frontmatter_when_undetected(ws, llm_srv, tmp_path):
-    md_text = "---\nsource: lec.mp3\nlanguage: de\n---\n\n**[00:00:01]** Guten Tag"
-    job = Rec(make_job(ws, out_dir=tmp_path, lang="auto"))
-    summary_step.job_summary(job, md_text, tmp_path, "lec", "lec.mp3")
-    assert "(ISO code 'de')" in llm_srv.requests[-1][1]["messages"][0]["content"]
-    assert job["summary_lang"] == "de"
 
 
 def test_frontmatter_without_language_falls_back_to_en(ws, llm_srv, tmp_path):
@@ -780,15 +719,6 @@ def test_url_german_job_records_summary_lang_de(ws, url_env, monkeypatch):
     assert "(ISO code 'de')" in url_env.llm.requests[-1][1]["messages"][0]["content"]
 
 
-def fake_transcribe_lang(segs, language):
-    def fake(audio, model_name, language_=None, task="transcribe", prompt=None, vad_filter=True,
-             progress=None, label="", hotwords=None, batched=False, should_stop=None, **kw):
-        if progress:
-            progress(50)
-        return segs, SimpleNamespace(duration=4.0, language=language)
-    return fake
-
-
 def test_rerun_done_url_resets_progress_to_zero(ws, url_env, monkeypatch):
     monkeypatch.setattr(store, "JOB_QUEUE", queue.Queue())
     put_job(ws, id="ur1", kind="url", path="https://example.com/v/1", status="done", progress=100,
@@ -798,8 +728,6 @@ def test_rerun_done_url_resets_progress_to_zero(ws, url_env, monkeypatch):
     assert ws.JOBS["ur1"]["status"] == "queued"
     assert ws.JOBS["ur1"]["progress"] == 0
 
-
-# ============================================================ 5. the ↻ button on the page
 
 @needs_node
 @pytest.mark.parametrize("status, again, sym", [

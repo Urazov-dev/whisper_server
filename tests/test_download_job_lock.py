@@ -15,6 +15,7 @@ from app.errors.job_errors import JobStopped
 from app.jobs import store, url_job
 from app.sources import download as src_download
 
+
 ITEM = {"rel": "Лекция 1.mp4", "title": "Лекция 1", "kind": "ytdlp", "url": "https://example.com/v1"}
 
 
@@ -34,8 +35,6 @@ class LockedRecorder(dict):
 def _stage_writes(job):
     return [(value, held) for key, value, held in job.writes if key == "stage"]
 
-
-# ---------------------------------------------------------------- for_job + killable
 
 def test_stage_restore_is_written_under_the_given_lock():
     lock = threading.Lock()
@@ -148,8 +147,6 @@ def test_for_job_restores_state_when_body_raises():
     assert getattr(src_download._DL, "job", None) is None
     assert getattr(src_download._DL, "lock", None) is None
 
-
-# ---------------------------------------------------------------- url_job passes the real lock
 
 def test_url_job_download_passes_real_jobs_lock(monkeypatch):
     calls = []

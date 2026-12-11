@@ -14,19 +14,13 @@ import pytest
 
 import app.summary.llm as llm_mod
 from app import api, config
-from app.transcription import models as models_mod
-from app.transcription import transcribe as transcribe_mod
 from app.errors.job_errors import JobStopped
-from app.jobs import runners, store, url_job
-from app.jobs import summary_step
-from app.jobs import worker as worker_mod
-
-from test_summary import (  # fixtures and helpers of the same tests
+from app.jobs import runners, store, summary_step, url_job, worker as worker_mod
+from app.transcription import models as models_mod, transcribe as transcribe_mod
+from test_summary import (
     AUDIO, _idle_worker, _order_spy, asgi_call, enqueue_local, fake_transcribe, llm_srv, local_env, put_job,
     real_runners, url_env, url_items)
 
-
-# ============================================================ helpers
 
 def deferred_job(ws, env, name, **kw):
     """A job in the state "transcript ready, summary deferred" (as after run_local_job)."""
@@ -66,8 +60,6 @@ def zip_names(job):
     return sorted(zipfile.ZipFile(job["outputs"][0]).namelist())
 
 
-# ============================================================ 1. restore after a restart
-
 def test_restart_orders_deferred_summary_after_plain_jobs(ws, monkeypatch, tmp_path):
     """After a restart a deferred summary is queued AFTER all other jobs, even if it was created earlier."""
     monkeypatch.setattr(config, "STATE_FILE", str(tmp_path / "state.json"))
@@ -106,8 +98,6 @@ def test_restart_deferred_job_does_summary_only_no_retranscription(ws, local_env
     assert local_env.llm.start_args == [llm_mod.LLM_BATCH_ARGS]
 
 
-# ============================================================ 2. deleting (✕) a deferred job
-
 def test_delete_deferred_queued_job_with_files_removes_transcript(ws, local_env):
     _idle_worker(ws)
     job, md = deferred_job(ws, local_env, "lec.mp3", id="del1")
@@ -136,8 +126,6 @@ def test_delete_deferred_job_releases_wait_request(ws, local_env):
     assert ev.is_set()
 
 
-# ============================================================ 3. wait=true for a folder of two files
-
 def test_wait_true_folder_returns_only_after_both_summaries(ws, local_env, monkeypatch, wait_for):
     monkeypatch.setattr(api, "check_allowed_path", lambda p: None)
     _idle_worker(ws)
@@ -164,8 +152,6 @@ def test_wait_true_folder_returns_only_after_both_summaries(ws, local_env, monke
     assert all(j["summary_outputs"] for j in jobs)
 
 
-# ============================================================ 4. a stop at the moment of deferral
-
 def test_stop_at_moment_of_deferral_wins_and_job_is_not_requeued(ws, local_env, monkeypatch, wait_for):
     """The stop arrived exactly between "summaries wait for the others" and requeueing: the job must stay stopped."""
     _idle_worker(ws)
@@ -189,8 +175,6 @@ def test_stop_at_moment_of_deferral_wins_and_job_is_not_requeued(ws, local_env, 
     assert eb.wait(10) and jb["status"] == "done", jb.get("error")
     assert local_env.calls.count(f"job {ja['id']} alpha.mp3") == 1  # transcribed once
 
-
-# ============================================================ 5. a plain job between jobs with summaries
 
 def test_plain_job_between_summary_jobs_is_transcribed_before_summaries(ws, local_env, monkeypatch):
     """Queue: alpha(summary), beta(summary), plain(no summary). The alpha summary does not start until plain is transcribed."""
@@ -220,8 +204,6 @@ def test_plain_job_between_summary_jobs_is_transcribed_before_summaries(ws, loca
     assert all(any(Path(x).name.startswith("summary_") for x in j["outputs"]) for j in (ja, jb))
 
 
-# ============================================================ 6. YouTube link jobs (retry_at)
-
 def test_youtube_retry_summary_job_does_not_defer_others(ws, local_env, monkeypatch):
     """A job with a summary waiting for a YouTube block to lift (retry_at) does not count as "summary in the queue"."""
     _idle_worker(ws)
@@ -247,8 +229,6 @@ def test_summary_jobs_queued_excludes_self_and_plain_jobs(ws):
     assert store.summary_jobs_queued(exclude="self1") is False
     assert store.summary_jobs_queued(exclude="other") is True
 
-
-# ============================================================ 7. a link batch: per-item failures
 
 def test_url_batch_one_item_transcription_fails_others_summarised(ws, url_env, monkeypatch):
     url_env.items = url_items("a.mp4", "b.mp4", "c.mp4")
@@ -325,8 +305,6 @@ def test_url_single_item_srt_only_still_gets_summary(ws, url_env, monkeypatch):
     assert job["summary_outputs"]
 
 
-# ============================================================ 8. a local batch: srt without .md
-
 def test_local_two_srt_only_summary_jobs_do_not_retranscribe(ws, local_env, monkeypatch):
     _idle_worker(ws)
     local_env.unloads.clear()
@@ -358,8 +336,6 @@ def test_redone_transcript_clears_summary_deferred_flag(ws, local_env):
     assert job["status"] == "done", job.get("error")
     assert "summary_deferred" not in job
 
-
-# ============================================================ 9. VRAM: free_vram_for_whisper and transcribe_audio
 
 def test_free_vram_after_external_stop_resets_flag(llm_srv):
     llm_mod.llm.ensure(full_gpu=True)
@@ -406,8 +382,6 @@ def test_transcribe_audio_stop_before_load_does_not_touch_text_model(ws, monkeyp
         transcribe_mod.transcribe_audio(AUDIO, "large-v3", should_stop=lambda: True)
     assert order == []
 
-
-# ------------------------------------------------------------ review fixes: VRAM and a batch without .md
 
 def test_free_vram_waits_for_busy_model_then_unloads(llm_srv, monkeypatch):
     llm_mod.llm.ensure(full_gpu=True)

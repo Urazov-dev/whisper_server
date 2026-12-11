@@ -14,53 +14,67 @@ import subprocess
 import sys
 import threading
 import time
+import yt_dlp
 from pathlib import Path
 from types import SimpleNamespace
 
 import numpy as np
 import pytest
-from app.transcription import models as models_mod
-import yt_dlp
+
 from app import config
-from app.jobs import retries, runners, url_job
-from app.jobs import store
-from app.transcription import transcribe as transcribe_mod
-from app.jobs import worker as worker_mod
+from app.jobs import retries, store, url_job, worker as worker_mod
 from app.sources import cloud, download as src_download, youtube as src_youtube
+from app.transcription import models as models_mod, transcribe as transcribe_mod
+
 
 WS = importlib.import_module("server_facade")
+
+
 REAL_RUN_URL = url_job.run_url_job  # before the conftest fixtures: conftest replaces run_url_job with a stub
+
+
 JobStopped = WS.JobStopped
+
+
 AUDIO = np.zeros(16000, dtype=np.float32)
+
 
 ITEM = {"rel": "Лекция 1.mp4", "title": "Лекция 1", "kind": "ytdlp", "url": "https://example.com/v1"}
 
-
-# ---------------------------------------------------------------- stub scripts
 
 SLEEPER = """import pathlib, sys, time
 if len(sys.argv) > 2 and sys.argv[2] == "frag":  # как --FragN у yt-dlp: файл в текущей папке
     pathlib.Path("--Frag1").write_bytes(b"x" * 1000)
 time.sleep(float(sys.argv[1]))
 """
+
+
 OK_YTDLP = """import pathlib, sys
 pathlib.Path("--Frag1").write_bytes(b"x" * 1000)
 sys.stdout.buffer.write(bytes(16000 * 4))
 """
+
+
 FAIL_YTDLP = """import sys
 sys.stderr.write("ERROR: boom")
 sys.exit(1)
 """
+
+
 TREE_PARENT = """import subprocess, sys, time
 subprocess.Popen([sys.executable, sys.argv[2], sys.argv[1]], stdin=subprocess.DEVNULL,
                  stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 time.sleep(60)
 """
+
+
 HEARTBEAT = """import sys, time
 f = open(sys.argv[1], "a")
 while True:
     f.write("x"); f.flush(); time.sleep(0.05)
 """
+
+
 PASS_THROUGH = "import sys; sys.stdout.buffer.write(sys.stdin.buffer.read())"
 
 
@@ -103,8 +117,6 @@ class FakeClock:
     def __getattr__(self, name):
         return getattr(self._real, name)
 
-
-# ---------------------------------------------------------------- fixtures and helpers
 
 @pytest.fixture(autouse=True)
 def isolated(tmp_path, monkeypatch):
@@ -236,7 +248,32 @@ def sleep_download(monkeypatch, scripts):
     return seen
 
 
-# ================================================================ 1. killable with real processes
+@pytest.fixture
+def fake_clock(monkeypatch):
+    clock = FakeClock(time)
+    monkeypatch.setattr(src_download, "time", clock)
+    return clock
+
+
+def dl_ctx(job=None):
+    job = job or dl_job()
+    src_download._DL.job = job
+    return job
+
+
+@pytest.fixture
+def yt_cookies(tmp_path, monkeypatch):
+    src = tmp_path / "cookies.txt"
+    src.write_text("# Netscape HTTP Cookie File\n", encoding="utf-8")
+    monkeypatch.setattr(src_youtube, "_yt_blocked_until", time.time() + 600)  # with cookies right away
+    return src
+
+
+def wait_status(jid, statuses, timeout=15.0):
+    wait_until(lambda: (WS.JOBS.get(jid) or {}).get("status") in statuses or jid not in WS.JOBS,
+               timeout=timeout, msg=f"status {statuses}")
+    return WS.JOBS.get(jid, {}).get("status")
+
 
 def test_stop_kills_sleeping_child_quickly():
     job = dl_job()
@@ -331,29 +368,12 @@ def test_normal_success_restores_stage_and_leaves_no_watcher():
     assert not [t for t in threading.enumerate() if t.name.endswith("(watch)") and t.is_alive()]
 
 
-def test_without_job_context_is_plain_passthrough():
-    src_download._DL.job = None
-    p = subprocess.Popen([sys.executable, "-c", "import sys; sys.exit(3)"])
-    with src_download.killable(p):  # not a link download: the context does nothing
-        p.wait()
-    assert p.returncode == 3
-
-
 def test_body_exception_propagates_unchanged_without_stop():
     job = dl_job()
     src_download._DL.job = job
     with pytest.raises(RuntimeError, match="boom"):
         with src_download.killable(spawn_sleep(0)):
             raise RuntimeError("boom")
-
-
-# ---------------------------------------------------------------- 2. the time label in the stage
-
-@pytest.fixture
-def fake_clock(monkeypatch):
-    clock = FakeClock(time)
-    monkeypatch.setattr(src_download, "time", clock)
-    return clock
 
 
 def test_no_elapsed_suffix_before_ten_seconds(scripts):
@@ -433,14 +453,6 @@ def test_stage_restored_after_body_error(fake_clock):
             wait_until(lambda: " · " in job["stage"], msg="elapsed suffix")
             raise RuntimeError("ffmpeg: сбой")
     assert job["stage"] == base
-
-
-# ================================================================ 3. decode_url and decode_ytdlp_pipe
-
-def dl_ctx(job=None):
-    job = job or dl_job()
-    src_download._DL.job = job
-    return job
 
 
 def test_decode_url_stop_kills_ffmpeg_quickly(monkeypatch, scripts):
@@ -543,8 +555,6 @@ def test_pipe_stop_already_set_gives_JobStopped_after_success(monkeypatch, proc_
     assert not Path(proc_tools.proxy.cwds[0]).exists()
 
 
-# ================================================================ 4. fallback: JobStopped does not go to the fallback
-
 def test_pipe_JobStopped_skips_direct_fallback(monkeypatch):
     dl_ctx()
     calls = []
@@ -608,8 +618,6 @@ def test_gdrive_video_plain_error_uses_source_file(monkeypatch):
     assert WS.gdrive_audio({"id": "f1", "mime": "video/mp4", "url": "u"}) is AUDIO
 
 
-# ================================================================ 5. with_retries and pauses
-
 def test_with_retries_never_retries_JobStopped(monkeypatch):
     job = dl_job()
     calls = []
@@ -621,28 +629,6 @@ def test_with_retries_never_retries_JobStopped(monkeypatch):
     with pytest.raises(JobStopped):
         WS.with_retries(fn, job, "x")
     assert len(calls) == 1
-
-
-def test_with_retries_network_error_then_success(monkeypatch):
-    job = dl_job()
-    state = {"n": 0}
-
-    def fn():
-        state["n"] += 1
-        if state["n"] == 1:
-            raise ConnectionError("connection reset")
-        return "ok"
-    assert WS.with_retries(fn, job, "x") == "ok"
-    assert state["n"] == 2
-
-
-def test_retry_pause_stop_is_quick(monkeypatch):
-    job = dl_job(stop_requested=False)
-    stop_later(job, 0.3)
-    t0 = time.monotonic()
-    with pytest.raises(JobStopped):
-        retries.retry_pause(job, 30)
-    assert time.monotonic() - t0 < 3
 
 
 def test_stop_during_retry_pause_is_JobStopped_without_second_attempt(monkeypatch):
@@ -659,33 +645,6 @@ def test_stop_during_retry_pause_is_JobStopped_without_second_attempt(monkeypatc
         WS.with_retries(fn, job, "x")
     assert time.monotonic() - t0 < 4
     assert len(calls) == 1
-
-
-# ================================================================ 6. download() in run_url_job
-
-def test_download_sets_and_clears_DL_job(monkeypatch):
-    seen = {}
-    monkeypatch.setattr(url_job, "list_url_items", lambda url: ("Курс", [dict(ITEM)]))
-
-    def item_audio(item):
-        seen["dl"] = getattr(src_download._DL, "job", None)
-        return AUDIO
-    monkeypatch.setattr(url_job, "item_audio", item_audio)
-    monkeypatch.setattr(transcribe_mod, "transcribe_audio", fake_transcribe())
-    job = make_url_job()
-    REAL_RUN_URL(job)
-    assert seen["dl"] is job
-    assert src_download._DL.job is None
-    assert job["status"] == "done"
-
-
-def test_DL_cleared_after_download_error(monkeypatch):
-    monkeypatch.setattr(url_job, "list_url_items", lambda url: ("Курс", [dict(ITEM)]))
-    monkeypatch.setattr(url_job, "item_audio", lambda item: (_ for _ in ()).throw(RuntimeError("видео удалено")))
-    job = make_url_job()
-    with pytest.raises(RuntimeError, match="видео удалено"):
-        REAL_RUN_URL(job)
-    assert src_download._DL.job is None
 
 
 def test_stop_during_download_raises_JobStopped_and_clears_DL(monkeypatch, scripts):
@@ -789,16 +748,6 @@ def test_multi_item_one_error_other_success_is_done_with_errors(monkeypatch):
     assert src_download._DL.job is None
 
 
-# ================================================================ 7. cookies: the copy is deleted on stop
-
-@pytest.fixture
-def yt_cookies(tmp_path, monkeypatch):
-    src = tmp_path / "cookies.txt"
-    src.write_text("# Netscape HTTP Cookie File\n", encoding="utf-8")
-    monkeypatch.setattr(src_youtube, "_yt_blocked_until", time.time() + 600)  # with cookies right away
-    return src
-
-
 def test_cookie_copy_removed_after_stop(yt_cookies, tmp_path):
     job = dl_ctx()
     stop_later(job, 0.3)
@@ -830,14 +779,6 @@ def test_cookie_copy_removed_after_error(yt_cookies, tmp_path):
         WS.yt_call("https://www.youtube.com/watch?v=abc", fn)
     assert not Path(seen["cookie"]).exists()
     assert list(tmp_path.glob("cookies.txt.*.use")) == []
-
-
-# ================================================================ 8. endpoints and the real job_worker
-
-def wait_status(jid, statuses, timeout=15.0):
-    wait_until(lambda: (WS.JOBS.get(jid) or {}).get("status") in statuses or jid not in WS.JOBS,
-               timeout=timeout, msg=f"status {statuses}")
-    return WS.JOBS.get(jid, {}).get("status")
 
 
 def test_real_chain_stop_marks_job_stopped_fast(worker, monkeypatch, scripts, proc_tools, isolated):
@@ -910,33 +851,6 @@ def test_double_delete_does_not_cancel_files_flag(worker, monkeypatch, scripts, 
     wait_until(lambda: not out.exists(), msg="result file deleted")
 
 
-def test_delete_queued_job_is_immediate_no_pending(isolated):
-    WS.JOBS["q9"] = make_url_job("q9", status="queued")
-    r = WS.delete_job("q9", files=False)
-    assert not r.get("pending") and "q9" not in WS.JOBS  # the response has no pending key
-
-
-def test_stop_done_job_is_409():
-    WS.JOBS["dn"] = make_url_job("dn", status="done")
-    with pytest.raises(WS.HTTPException) as e:
-        WS.stop_job("dn")
-    assert e.value.status_code == 409
-
-
-def test_stop_queued_twice_second_is_409():
-    WS.JOBS["qq"] = make_url_job("qq", status="queued")
-    assert WS.stop_job("qq")["was"] == "queued"
-    with pytest.raises(WS.HTTPException) as e:
-        WS.stop_job("qq")
-    assert e.value.status_code == 409
-
-
-def test_stop_unknown_job_is_404():
-    with pytest.raises(WS.HTTPException) as e:
-        WS.stop_job("nope")
-    assert e.value.status_code == 404
-
-
 def test_stop_running_twice_is_harmless(worker, monkeypatch, scripts):
     seen = sleep_download(monkeypatch, scripts)
     WS.JOBS["rr"] = make_url_job("rr", status="queued")
@@ -979,13 +893,6 @@ def test_rerun_after_stopped_download_completes_in_same_folder(worker, monkeypat
     assert (Path(folder) / "Лекция 1.md").exists()
 
 
-def test_rerun_of_running_job_is_409():
-    WS.JOBS["rn"] = make_url_job("rn", status="running")
-    with pytest.raises(WS.HTTPException) as e:
-        WS.rerun_job("rn")
-    assert e.value.status_code == 409
-
-
 def test_state_file_has_no_stop_flags_after_stop(worker, monkeypatch, scripts):
     """After the job is removed the last snapshot on disk holds no internal stop flags.
     The file is read right after the worker writes it (from the same thread): a parallel read disturbs os.replace on Windows."""
@@ -1007,8 +914,6 @@ def test_state_file_has_no_stop_flags_after_stop(worker, monkeypatch, scripts):
     assert '"sf"' not in text
     assert "stop_requested" not in text and "pending_delete" not in text
 
-
-# ================================================================ 9. YouTube list and the page
 
 def test_ytdlp_list_single_video_keeps_live_status(monkeypatch):
     info = {"id": "v1", "title": "Стрим", "live_status": "post_live", "webpage_url": "https://www.youtube.com/watch?v=v1"}

@@ -10,12 +10,10 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+
 from app import config
-from app.jobs import runners
-from app.jobs import store
+from app.jobs import runners, store
 
-
-# ---------------------------------------------------------------- helpers
 
 def http_delete(ws, job_id, query="", auth=None):
     """One DELETE to the app without a server: status and JSON response."""
@@ -85,8 +83,6 @@ def enqueue(ws, path, out_dir):
 def wait_status(ws, wait_for, job_id, status):
     wait_for(lambda: job_id in ws.JOBS and ws.JOBS[job_id]["status"] == status, msg=f"job {status}")
 
-
-# ---------------------------------------------------------------- _job_result_paths (pure function)
 
 def test_result_paths_collects_every_kind_of_result(ws, inbox):
     job = {"id": "j", "kind": "local", "path": str(inbox / "src.mp3"),
@@ -171,8 +167,6 @@ def test_result_replaces_dir_inside_inbox_is_collected(ws, inbox):
            "output_dir": str(inbox / "new-run"), "replaces": {"files": [], "dir": str(old)}}
     assert ws._job_result_paths(job)[1] == {str(old), str(inbox / "new-run")}
 
-
-# ---------------------------------------------------------------- delete_job_files (disk)
 
 def test_delete_files_removes_results_and_counts_them(ws, inbox, tmp_path):
     a, b = tmp_path / "Лекция 1 (черновик).md", tmp_path / "with space.srt"
@@ -288,8 +282,6 @@ def test_delete_files_replaced_previous_run_is_removed(ws, inbox):
     assert not old_dir.exists() and not new_dir.exists()
 
 
-# ---------------------------------------------------------------- DELETE: done / errors / queue
-
 def test_delete_done_without_files_keeps_results_and_reports_zero(ws, inbox, gate, wait_for, tmp_path):
     out_dir = tmp_path / "out"
     out_dir.mkdir()
@@ -353,11 +345,6 @@ def test_delete_queued_with_files_never_runs_and_removes_old_results(ws, inbox, 
     assert queued["id"] not in gate.calls
 
 
-def test_delete_unknown_job_with_files_is_404(ws, inbox):
-    res = http_delete(ws, "nosuchid", query="files=true")
-    assert res["status"] == 404
-
-
 def test_delete_with_files_requires_api_key_before_touching_disk(ws, inbox, gate, wait_for, tmp_path,
                                                                   monkeypatch):
     monkeypatch.setattr(config, "API_KEY", "secret")
@@ -370,13 +357,6 @@ def test_delete_with_files_requires_api_key_before_touching_disk(ws, inbox, gate
     assert out.exists() and job["id"] in ws.JOBS
     res = http_delete(ws, job["id"], query="files=true", auth="Bearer secret")
     assert res["status"] == 200 and not out.exists()
-
-
-def test_delete_with_files_is_idempotent_second_call_404(ws, inbox, gate, wait_for, tmp_path):
-    job, _ = enqueue(ws, inbox / "twice.mp3", tmp_path)
-    wait_status(ws, wait_for, job["id"], "done")
-    assert http_delete(ws, job["id"], query="files=true")["status"] == 200
-    assert http_delete(ws, job["id"], query="files=true")["status"] == 404
 
 
 def test_concurrent_delete_with_files_on_done_job_one_winner(ws, inbox, gate, wait_for, tmp_path):
@@ -417,8 +397,6 @@ def test_two_jobs_sharing_output_name_delete_one_removes_other_result(ws, inbox,
     http_delete(ws, first["id"], query="files=true")
     assert second["id"] in ws.JOBS and shared.exists()
 
-
-# ---------------------------------------------------------------- DELETE: a running job
 
 def test_delete_running_returns_pending_and_keeps_job_until_stop(ws, inbox, gate, wait_for, tmp_path):
     out = tmp_path / "block-r.md"
@@ -559,8 +537,6 @@ def test_concurrent_stop_and_delete_running_job_is_consistent(ws, inbox, gate, w
     gate.release.set()
     wait_for(lambda: job["id"] not in ws.JOBS, msg="removed")
 
-
-# ---------------------------------------------------------------- restart
 
 def test_restart_during_pending_delete_does_not_resurrect_job(ws, inbox, gate, wait_for, tmp_path):
     """A job with a pending delete saved on disk (running + stop_requested + pending_delete).

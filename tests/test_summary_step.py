@@ -30,8 +30,6 @@ def stub_model(monkeypatch, answer="Тезисы", error=None, record=None):
     monkeypatch.setattr(summary_step, "summarize_md", fake)
 
 
-# ------------------------------------------------------------ summary_lang_for: language rules
-
 @pytest.mark.parametrize("detected, job_lang, expected", [
     ("ru", "de", "ru"),              # the detected language wins over the job's
     ("  RU ", None, "ru"),           # trimmed and lower-cased
@@ -65,8 +63,6 @@ def test_summary_lang_for_never_returns_unknown_placeholder():
     for v in ("auto", "multi"):
         assert summary_step.summary_lang_for(plain_job(language=v), v) == "en"
 
-
-# ------------------------------------------------------------ job_summary: outcomes
 
 def test_job_summary_success_writes_files_and_sets_stage(tmp_path, monkeypatch):
     stub_model(monkeypatch, answer="# Итог\n\nТезис один.")
