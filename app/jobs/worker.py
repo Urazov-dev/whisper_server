@@ -23,7 +23,7 @@ from app.errors.job_errors import JobStopped, YtBlocked, err_text
 from app.jobs import md_summary, runners, store, url_job
 from app.jobs.store import JOB_EVENTS, JOBS, JOBS_LOCK
 from app.clock.timestamps import now_iso
-from app.summary.summarize import summary_prompt_lang
+from app.summary.summarize import summary_prompt_lang, summary_target
 
 log = logging.getLogger("whisper")
 
@@ -204,7 +204,7 @@ def _more_summary_jobs():
 
 def enqueue_job(f, out_dir, model, formats, language, task, prompt, prompt_src, hotwords, hot_src,
                 vad_filter=True, overwrite=False, source="local", batched=False, summary=False,
-                summary_lang="en"):
+                summary_lang="auto"):
     job = {
         "id": uuid.uuid4().hex[:8], "path": str(f), "status": "queued", "progress": 0,
         "model": model, "language": language, "task": task, "prompt": prompt,
@@ -213,7 +213,8 @@ def enqueue_job(f, out_dir, model, formats, language, task, prompt, prompt_src, 
         "overwrite": overwrite, "outputs": [], "duration": None, "error": None,
         "created": now_iso(), "started": None, "finished": None, "source": source,
         "batched": bool(batched), "resumed": 0,
-        "summary": bool(summary), "summary_lang": summary_prompt_lang(summary_lang), "summary_outputs": [],
+        "summary": bool(summary), "summary_lang": summary_prompt_lang(summary_target(summary_lang)), "summary_outputs": [],
+        "summary_target": summary_target(summary_lang),
     }
     ev = store.add_job(job)
     log.info("Queued job %s: %s", job["id"], job["path"])
@@ -221,7 +222,7 @@ def enqueue_job(f, out_dir, model, formats, language, task, prompt, prompt_src, 
 
 
 def enqueue_url_job(url, model, formats, language, task, prompt, hotwords, vad_filter=True,
-                    batched=False, summary=False, summary_lang="en"):
+                    batched=False, summary=False, summary_lang="auto"):
     job = {
         "id": uuid.uuid4().hex[:8], "kind": "url", "path": url, "title": None, "status": "queued",
         "progress": 0, "stage": "", "items_total": None, "items_done": 0, "errors": [],
@@ -231,7 +232,8 @@ def enqueue_url_job(url, model, formats, language, task, prompt, hotwords, vad_f
         "formats": formats, "output_dir": None, "overwrite": False, "outputs": [], "duration": None,
         "error": None, "created": now_iso(), "started": None, "finished": None, "source": "url",
         "batched": bool(batched), "resumed": 0,
-        "summary": bool(summary), "summary_lang": summary_prompt_lang(summary_lang), "summary_outputs": [],
+        "summary": bool(summary), "summary_lang": summary_prompt_lang(summary_target(summary_lang)), "summary_outputs": [],
+        "summary_target": summary_target(summary_lang),
     }
     ev = store.add_job(job)
     log.info("Queued URL job %s: %s", job["id"], url)

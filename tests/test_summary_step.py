@@ -150,6 +150,20 @@ def test_summary_lang_for_job_without_language_key():
     assert summary_step.summary_lang_for({}, "uk") == "uk"
 
 
+@pytest.mark.parametrize("target, detected, job_lang, expected", [
+    ("ru", "de", "fr", "ru"),      # the asked language wins over the detected one and the job's
+    ("en", "ru", None, "en"),
+    ("auto", "de", None, "de"),    # "auto" keeps the old rule
+    ("junk", "ru", None, "ru"),    # anything not ru / en is "auto"
+    (None, "de", "fr", "de"),      # no field at all (job saved before the change): the old rule
+])
+def test_summary_lang_for_asked_target(target, detected, job_lang, expected):
+    job = plain_job(language=job_lang)
+    if target is not None:
+        job["summary_target"] = target
+    assert summary_step.summary_lang_for(job, detected) == expected
+
+
 def test_summary_lang_for_never_returns_unknown_placeholder():
     # the placeholders are never a summary language, even when they are the only value
     for v in ("auto", "multi"):

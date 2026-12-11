@@ -30,7 +30,8 @@ SUMMARY_PROMPTS = {
     "en": {
         "system": "You write thesis-style summaries of transcripts of lectures, talks, meetings and videos. "
                   "Use only the transcript, invent nothing. The transcript may be in any language; "
-                  "always write the summary in English.",
+                  "always write the summary in English. Keep terms, names, products, code and commands as in the "
+                  "transcript, untranslated; quote speakers word for word in the language they spoke.",
         "task": "Write a complete thesis-style summary of the transcript below in Markdown:\n"
                 "First section: the heading \"## Overview\" (exactly this) with 2–4 sentences under it: "
                 "what it is about, who speaks, the purpose.\n"
@@ -64,7 +65,8 @@ SUMMARY_PROMPTS = {
     "ru": {
         "system": "Ты делаешь тезисные конспекты расшифровок лекций, докладов, созвонов и видео. "
                   "Пиши только по тексту, ничего не выдумывай. Расшифровка может быть на любом языке; "
-                  "конспект всегда пиши по-русски.",
+                  "конспект всегда пиши по-русски. Термины, имена, названия продуктов, код и команды оставляй как в "
+                  "расшифровке, без перевода; цитаты приводи дословно, на языке, на котором их сказали.",
         "task": "Сделай полный тезисный конспект расшифровки ниже в Markdown:\n"
                 "Первый раздел — с заголовком «## О чём» (ровно так): под ним 2–4 предложения: тема, кто говорит, "
                 "цель.\n"
@@ -101,6 +103,13 @@ SUMMARY_PROMPTS = {
 def summary_prompt_lang(v):
     """Prompt set: ru — Russian, other languages — English with the answer language stated."""
     return v if v in SUMMARY_LANGS else "en"
+
+
+def summary_target(v):
+    """Summary language asked by the client: "ru" or "en"; anything else (None, "auto", junk) is "auto",
+    i.e. the language of the recording."""
+    v = (v or "").strip().lower() if isinstance(v, str) else ""
+    return v if v in SUMMARY_LANGS else "auto"
 
 
 def _summary_system(lang):

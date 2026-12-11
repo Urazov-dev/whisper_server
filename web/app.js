@@ -26,18 +26,21 @@ function submit(summary){
  try{localStorage.setItem("whisperKey",$("key").value.trim())}catch(e){}
  if(links) sendUrls(links,summary);
  // .md — сразу саммари (POST /v1/summary/md), аудио и видео — распознавание; независимо, у каждой своя строка
- if(md.length) postFiles("/v1/summary/md",md,{summary_lang:LANG},"um");
+ if(md.length) postFiles("/v1/summary/md",md,{summary_lang:sumLang()},"um");
  if(media.length) upload(media,summary);
 }
 $("go").onclick=()=>submit(false);
-$("sum").onclick=()=>submit(true);  // распознать + саммари на языке страницы
+$("sum").onclick=()=>submit(true);  // распознать + саммари на языке из списка рядом (auto — как в записи)
+// язык саммари: auto / ru / en; пока его не меняли — следует языку страницы
+function sumLang(){const v=$("sumlang")?$("sumlang").value:"";return v||"auto"}
+function savedSumLang(){try{return localStorage.getItem("whisperSumLang")}catch(e){return null}}
 async function sendUrls(links,summary){
  const b={url:links,formats:$("fmt").value};
  if($("lang").value) b.language=$("lang").value;
  if($("hot").value.trim()) b.hotwords=$("hot").value.trim();
  if($("prompt").value.trim()) b.prompt=$("prompt").value.trim();
  if($("mode").value=="batch") b.batched=true;
- if(summary){b.summary=true}
+ if(summary){b.summary=true;b.summary_lang=sumLang()}
  try{
   const r=await fetch("/v1/url/transcribe",{method:"POST",headers:Object.assign({"Content-Type":"application/json"},hdr()),body:JSON.stringify(b)});
   if(r.ok){$("ul").textContent=t("linksOk");$("urls").value=""}
@@ -51,7 +54,7 @@ function upload(fs,summary){
  if($("hot").value.trim()) f.hotwords=$("hot").value.trim();
  if($("prompt").value.trim()) f.prompt=$("prompt").value.trim();
  if($("mode").value=="batch") f.batched="true";
- if(summary) f.summary="true";
+ if(summary){f.summary="true";f.summary_lang=sumLang()}
  postFiles("/v1/upload",fs,f);
 }
 // загрузка файлов с прогрессом: url, файлы, поля формы, out — id строки состояния (по умолчанию "up")
@@ -100,7 +103,8 @@ const I18N={
   modeTip:"Sequential: each chunk uses the previous text — steadier punctuation and terms. Batched: the GPU processes many chunks at once — 3–4× faster, chunks are independent.",
   hot:"Terms (hotwords), comma-separated — optional",more:"More",prompt:"Context hint (prompt)",promptPh:"A talk about AI agents.",
   key:"API key (if set on the server; remembered in this browser)",go:"Transcribe",sum:"Summary",
-  sumTip:"Transcribe and make a thesis-style summary with the local model (in the page language); a selected .md is summarized as is",
+  sumTip:"Transcribe and make a thesis-style summary with the local model (in the language chosen next to it); a selected .md is summarized as is",
+  sumAuto:"as recorded",sumLangTip:"Summary language: as recorded, Russian or English — whatever the language of the transcript",
   stopAll:"■ Stop all",stopAllTip:"Stop the running job and all queued jobs, unload the models from GPU memory. Each job can be run again later (▶)",
   jobs:"Jobs",jobsNote:"(updates itself; you can close the page and come back)",
   err:"Error",netErr:"Network error",pick:"Choose files or paste links",linksOk:"Links accepted, jobs queued",
@@ -126,7 +130,8 @@ const I18N={
   modeTip:"Пофайлово: каждый кусок распознаётся с учётом предыдущего текста — ровнее пунктуация и термины. Пакетно: видеокарта считает много кусков разом — в 3–4 раза быстрее, куски независимы.",
   hot:"Термины (hotwords), через запятую — необязательно",more:"Ещё",prompt:"Подсказка-контекст (prompt)",promptPh:"Доклад про ИИ-агентов.",
   key:"API-ключ (если задан на сервере; запоминается в этом браузере)",go:"Распознать",sum:"Саммари",
-  sumTip:"Распознать и сделать тезисное саммари локальной моделью (на языке страницы); выбранный .md — сразу саммари",
+  sumTip:"Распознать и сделать тезисное саммари локальной моделью (на языке, выбранном рядом); выбранный .md — сразу саммари",
+  sumAuto:"как в записи",sumLangTip:"Язык саммари: как в записи, русский или английский — независимо от языка расшифровки",
   stopAll:"■ Остановить все",stopAllTip:"Остановить идущую задачу и все задачи в очереди, выгрузить модели из видеопамяти. Каждую потом можно запустить снова (▶)",
   jobs:"Задачи",jobsNote:"(обновляется сама; можно закрыть страницу и вернуться)",
   err:"Ошибка",netErr:"Ошибка сети",pick:"Выберите файлы или вставьте ссылки",linksOk:"Ссылки приняты, задачи в очереди",
@@ -163,7 +168,7 @@ function applyLang(){
  for(const el of document.querySelectorAll("[data-i18n-title]"))el.title=t(el.dataset.i18nTitle);
  for(const el of document.querySelectorAll("[data-i18n-ph]"))el.placeholder=t(el.dataset.i18nPh);
 }
-function setLang(l){LANG=I18N[l]?l:"en";try{localStorage.setItem("whisperLang",LANG)}catch(e){};applyLang();poll()}
+function setLang(l){LANG=I18N[l]?l:"en";try{localStorage.setItem("whisperLang",LANG)}catch(e){};if($("sumlang")&&!savedSumLang())$("sumlang").value=LANG;applyLang();poll()}
 function live(all){
  const run=all.find(j=>j.status=="running"), queued=all.filter(j=>j.status=="queued").length;
  let txt="", tip=t("idle");
@@ -226,5 +231,6 @@ async function poll(){
  }catch(e){console.error(e)}  // ошибка отрисовки — не «нет связи»
 }
 if($("uilang")){$("uilang").value=LANG;$("uilang").onchange=()=>setLang($("uilang").value)}
+if($("sumlang")){$("sumlang").value=savedSumLang()||LANG;$("sumlang").onchange=()=>{try{localStorage.setItem("whisperSumLang",$("sumlang").value)}catch(e){}}}
 applyLang();
 poll(); setInterval(poll,4000);

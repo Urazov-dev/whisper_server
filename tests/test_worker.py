@@ -860,6 +860,18 @@ def test_stop_then_rerun_md_makes_summary(ws, local_env, wait_for):
     assert (local_env.tmp / "summary_again.md").is_file()
 
 
+def test_rerun_keeps_asked_summary_language(ws, local_env, wait_for):
+    """A rerun keeps the language asked for (en), even when the .md header says ru."""
+    _idle_worker(ws)
+    p = md_file(local_env.tmp, "rr.md", "---\nlanguage: ru\n---\n# Лекция\n\nтекст\n".encode("utf-8"))
+    job, ev = md_summary.enqueue_md_summary(p, local_env.tmp, "en")
+    assert ev.wait(10) and job["status"] == "done", job.get("error")
+    assert asgi_call(ws, "POST", f"/v1/jobs/{job['id']}/rerun")["status"] == 200
+    wait_for(lambda: job["status"] in ("done", "error"), timeout=10, msg="rerun finished")
+    assert job["status"] == "done", job.get("error")
+    assert job["summary_target"] == "en" and job["summary_lang"] == "en"
+
+
 def test_delete_done_md_with_files_removes_summary_keeps_source(ws, local_env):
     _idle_worker(ws)
     job, ev = enqueue_md(local_env, "del.md")

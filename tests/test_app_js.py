@@ -918,15 +918,29 @@ def test_page_md_mixed_with_transcribe_sends_nothing_at_all(ws):
 
 
 @needs_node
-def test_page_md_with_summary_posts_to_summary_endpoint_with_page_lang(ws):
+@pytest.mark.parametrize("storage, expected", [
+    ({"whisperLang": "ru"}, "ru"),                                 # nothing chosen: the page language
+    ({"whisperLang": "ru", "whisperSumLang": "auto"}, "auto"),     # the chosen value is sent
+])
+def test_page_md_with_summary_posts_to_summary_endpoint_with_chosen_lang(ws, storage, expected):
     res = run_page(ws, pre="__api.submit(true)", expr="JSON.stringify(null)", files=["Лекция.MD"],
-                   storage={"whisperLang": "ru"})
+                   storage=storage)
     assert len(res["xhr"]) == 1
     x = res["xhr"][0]
     assert x["url"] == "/v1/summary/md" and x["method"] == "POST"
     assert ["files", "file:Лекция.MD"] in x["form"]
-    assert ["summary_lang", "ru"] in x["form"]
+    assert ["summary_lang", expected] in x["form"]
     assert "summary" not in [k for k, _ in x["form"]]
+
+
+@needs_node
+@pytest.mark.parametrize("storage, expected", [
+    ({"whisperLang": "en"}, "ru"),                              # no saved choice: follows the page language
+    ({"whisperLang": "en", "whisperSumLang": "en"}, "en"),      # a saved choice stays
+])
+def test_page_setlang_moves_summary_language_only_without_saved_choice(ws, storage, expected):
+    res = run_page(ws, pre='__api.setLang("ru")', expr="JSON.stringify(__api.byId.sumlang.value)", storage=storage)
+    assert json.loads(res["result"]) == expected
 
 
 @needs_node
@@ -1126,16 +1140,20 @@ def test_page_sum_with_nothing_picked_shows_message_and_sends_nothing(ws, lang, 
 
 
 @needs_node
-@pytest.mark.parametrize("lang", ["en", "ru"])
-def test_page_sum_button_sends_summary_flag_only_for_links(ws, lang):
-    """The summary language is the recording language (Whisper); the page does not send it — even when the UI is switched."""
-    res = run_page(ws, pre="__api.submit(true)", expr="JSON.stringify(null)", storage={"whisperLang": lang},
+@pytest.mark.parametrize("storage, expected", [
+    ({"whisperLang": "en"}, "en"),                              # not chosen yet: follows the page language
+    ({"whisperLang": "ru"}, "ru"),
+    ({"whisperLang": "ru", "whisperSumLang": "en"}, "en"),      # a saved choice wins over the page language
+    ({"whisperLang": "en", "whisperSumLang": "auto"}, "auto"),  # "as recorded"
+])
+def test_page_sum_button_sends_chosen_summary_language_for_links(ws, storage, expected):
+    res = run_page(ws, pre="__api.submit(true)", expr="JSON.stringify(null)", storage=storage,
                    values={"urls": "https://example.com/v/1"})
     posts = [f for f in res["fetches"] if f["url"] == "/v1/url/transcribe"]
     assert len(posts) == 1
     body = json.loads(posts[0]["body"])
     assert body["url"] == "https://example.com/v/1"
-    assert body["summary"] is True and "summary_lang" not in body
+    assert body["summary"] is True and body["summary_lang"] == expected
 
 
 @needs_node
@@ -1147,14 +1165,14 @@ def test_page_go_button_sends_no_summary_fields(ws):
 
 
 @needs_node
-def test_page_sum_upload_formdata_has_summary_flag_no_lang(ws):
+def test_page_sum_upload_formdata_has_summary_flag_and_language(ws):
     res = run_page(ws, pre="__api.submit(true)", expr="JSON.stringify(null)", storage={"whisperLang": "ru"},
                    files=["лекция.mp4"])
     assert len(res["xhr"]) == 1
     form = res["xhr"][0]["form"]
     assert ["files", "file:лекция.mp4"] in form
     assert ["summary", "true"] in form
-    assert "summary_lang" not in [k for k, _ in form]
+    assert ["summary_lang", "ru"] in form
 
 
 @needs_node

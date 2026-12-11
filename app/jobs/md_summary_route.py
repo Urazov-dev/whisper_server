@@ -22,7 +22,7 @@ router = APIRouter()
 @router.post("/v1/summary/md")
 def summarize_md_files(
     files: List[UploadFile] = File(...),
-    summary_lang: str = Form("en"),
+    summary_lang: str = Form("auto"),
     authorization: str = Header(None),
 ):
     check_auth(authorization)
