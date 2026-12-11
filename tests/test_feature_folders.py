@@ -200,6 +200,20 @@ def loads(tree, name):
     return any(isinstance(n, ast.Name) and n.id == name and isinstance(n.ctx, ast.Load) for n in ast.walk(tree))
 
 
+SUMMARY_FUNCS = ("summarize_md", "write_summary")
+
+
+def summarize_violations(tree):
+    """Use of summarize_md / write_summary outside summary_step: a from-import, or an attribute of any module."""
+    bad = []
+    for node in ast.walk(tree):
+        if isinstance(node, ast.ImportFrom) and node.module == "app.summary.summarize":
+            bad += [f"from-import {a.name}" for a in node.names if a.name in SUMMARY_FUNCS]
+        if isinstance(node, ast.Attribute) and node.attr in SUMMARY_FUNCS:
+            bad.append(f"attribute {node.attr}")
+    return bad
+
+
 def store_violations(tree):
     """What the shared-state module must not hold: a service import, or a summary name (def, use, import)."""
     bad = []
@@ -389,3 +403,21 @@ def test_store_violations_allows_state_file_and_result_files():
 
 def test_store_imports_no_service_module():
     assert store_violations(parse_file(APP / "jobs" / "store.py")) == []
+
+
+def test_summarize_violations_flags_from_import_and_attribute():
+    assert summarize_violations(parse_text("from app.summary.summarize import write_summary\n"))
+    assert summarize_violations(parse_text("from app.summary import summarize\nsummarize.summarize_md('x')\n"))
+    assert summarize_violations(parse_text("from app.summary.summarize import add_index\n")) == []
+
+
+def test_no_other_jobs_module_calls_the_model_functions():
+    """Only summary_step calls summarize_md / write_summary: every job kind gets the same language, progress and errors."""
+    offenders = {}
+    for path in sorted((APP / "jobs").glob("*.py")):
+        if path.name == "summary_step.py":
+            continue
+        bad = summarize_violations(parse_file(path))
+        if bad:
+            offenders[path.name] = bad
+    assert offenders == {}

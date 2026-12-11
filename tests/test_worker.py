@@ -271,7 +271,7 @@ def wait_until(pred, timeout=5.0):
     return False
 
 
-# ---------------------------------------------------------------- batch summaries (variant A)
+# ---------------------------------------------------------------- deferred summary jobs (variant A)
 
 def test_delete_deferred_queued_job_with_files_removes_transcript(ws, local_env):
     _idle_worker(ws)
@@ -1626,7 +1626,7 @@ def test_stop_all_on_last_segment_still_unloads_model(worker_stop_rerun, _ws_mod
     assert m.unloads == 1  # expected: a stop was requested, the model must go
 
 
-# ---------------------------------------------------------------- summaries through the text model
+# ---------------------------------------------------------------- rerun and stop-all with summaries
 
 def test_rerun_clears_summary_error(ws):
     put_job(ws, id="rr1", status="stopped", summary=True, summary_error="старая ошибка")
@@ -1662,7 +1662,7 @@ def test_stop_all_with_running_job_defers_unload_to_worker(ws, monkeypatch):
     assert calls == [] and mgr.unloads == 0  # the worker unloads when it stops the summary
 
 
-# ---------------------------------------------------------------- summary progress, summary language, rerun of finished jobs
+# ---------------------------------------------------------------- rerun of finished jobs and the replaces record
 
 @pytest.mark.usefixtures("llm_srv")
 def test_rerun_done_is_200_and_clears_all_leftover_state(ws, monkeypatch, tmp_path):
@@ -2270,7 +2270,7 @@ def test_job_worker_requeues_deferred_summary_through_shared_queue(monkeypatch, 
     assert store.JOB_QUEUE.empty()
 
 
-# ---------------------------------------------------------------- YouTube block, cookies and the waiting queue
+# ---------------------------------------------------------------- YouTube block: waiting queue, release, stop, rerun, delete
 
 @pytest.mark.usefixtures("_isolate")
 def test_worker_block_without_cookies_requeues_with_delay(ws, monkeypatch):
