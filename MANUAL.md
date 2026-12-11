@@ -389,7 +389,7 @@ unloaded: [unloaded models]}`. Each job can then be run again (▶, `rerun`).
 Saves into `INBOX_DIR\<date>\` and queues jobs; response `{jobs: [...]}`. A same-named file is not overwritten:
 `_HHMMSS` is added to the name, then `_2`, `_3`… (also for several same-named files in one request).
 **`POST /v1/summary/md`** — summary from a ready `.md`, without transcription (section 19). multipart: `files` (only
-`*.md`, up to 10 MB each), `summary_lang` (language if the `.md` header has no `language:`; default `en`). Response `{jobs: [...]}`,
+`*.md`, up to 10 MB each), `summary_lang` (`ru` / `en` — the summary language; `auto`, the default, — the `language:` line of the `.md` header, otherwise `en`). Response `{jobs: [...]}`,
 jobs `kind: "md"`; 400 — not `.md`, empty, not UTF-8 or over 10 MB (files of this request are deleted, no jobs are queued),
 401 — wrong key, 422 — no files.
 **`POST /v1/url/transcribe`** — mode C (by link), JSON: `url` + the same `language`/`model`/`formats`/`task`/`prompt`/`hotwords`/`vad_filter`/`batched`/`summary`/`wait`; section 18.
@@ -695,7 +695,7 @@ each file is transcribed, sends its `.md` to the local text model. The result is
 transcript; the job row has a "summary" link (to the .md, .txt or .json). The formats are the ones chosen at launch:
 `md` and `txt` — the summary text, `json` — `{source, language, summary}`; `srt`/`vtt` have no summary (if only those
 are chosen, `.md` is written). The model always gets the transcript as `.md`. For a folder or playlist each file's
-summary is in the zip next to its transcript. The summary language is the language Whisper detected (the recording's main language), any; the page language does not matter. If the recording has several languages, the main one by duration is used; parts in other languages go into the summary translated.
+summary is in the zip next to its transcript. **Summary language** — the list next to the "Summary" button: "as recorded", RU or EN, whatever the language of the transcript. Until it is changed it follows the page language; the choice is remembered in the browser. "As recorded" is the language Whisper detected (the recording's main language), any; if the recording has several languages, the main one by duration is used and parts in other languages go into the summary translated. The actual language is shown in the job's `summary_lang`.
 
 Contents: "About" (2–4 sentences), topic sections `##` with all points in order and timecodes, terms,
 conclusions and tasks. Under each heading there is a `> ` line saying what the section is about. At the top of the `.md` the code puts an **index**: section (a link for
@@ -732,12 +732,12 @@ request nor another client per `/slots`): right after a job with a summary if no
 a summary aborts the generation.
 
 API: `summary` (bool) in `POST /v1/url/transcribe`, `POST /v1/local/transcribe` and
-`POST /v1/upload` (`summary_lang` is accepted but not used); the job has `summary_outputs[]` and `summary_error`; download — `GET /v1/jobs/{id}/result?summary=1&fmt=md`.
+`POST /v1/upload`, `summary_lang`: `ru` / `en` or `auto` (default, as recorded; other values count as `auto`); the job has `summary_outputs[]` and `summary_error`; download — `GET /v1/jobs/{id}/result?summary=1&fmt=md`.
 
 **Summary from a ready .md** (page: choose `.md` files in the "Files" field and press "Summary"; "Transcribe" for `.md` only
 suggests pressing "Summary"; API — `POST /v1/summary/md`). The file is saved into `INBOX_DIR\<date>\`, and
-`summary_<name>.md` is written next to it; Whisper is not loaded. The summary language comes from the `language:` line in the `.md` header (the server writes it into its
-transcripts), otherwise the page language. Several `.md` files at once form a batch: Whisper is unloaded, the text model goes fully on the GPU
+`summary_<name>.md` is written next to it; Whisper is not loaded. The summary language is the one chosen next to the "Summary" button; with "as recorded" it comes from the `language:` line in the `.md` header (the server writes it into its
+transcripts), otherwise English. Several `.md` files at once form a batch: Whisper is unloaded, the text model goes fully on the GPU
 (as for a batch of recordings). The job shows in the list like any other (`kind: "md"`, no language or duration): stop, "Stop
 all", "Run again" (the summary again) and resuming after a restart work the same way; a summary error is a job
 error. "Delete with result files" deletes the summary, the uploaded `.md` stays. Download — `GET /v1/jobs/{id}/result?summary=1&fmt=md`

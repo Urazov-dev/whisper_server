@@ -559,7 +559,7 @@ def test_summary_md_post_is_reachable_without_files(ws):
     ({"summary": True, "summary_lang": "ru"}, True, "ru"),
     ({"summary": True, "summary_lang": "fr"}, True, "en"),
     ({"summary": True}, True, "en"),
-    ({"summary": True, "summary_lang": "RU"}, True, "en"),   # only exact en | ru
+    ({"summary": True, "summary_lang": " RU "}, True, "ru"),  # case and spaces ignored
     ({"summary_lang": "ru"}, False, "ru"),                    # without the flag no summary is made
     ({}, False, "en"),
 ])
@@ -663,15 +663,16 @@ def test_result_summary_file_deleted_from_disk_404(ws, tmp_path):
 # ---------------------------------------------------------------- summary progress, summary language, rerun of finished jobs
 
 @pytest.mark.usefixtures("llm_srv")
-@pytest.mark.parametrize("lang", ["en", "ru", "fr", "auto", None])
-def test_url_endpoint_summary_lang_field_accepted_and_ignored(ws, monkeypatch, lang):
-    """The summary_lang field is still accepted (old clients) but does not affect the summary language."""
+@pytest.mark.parametrize("lang, target", [("ru", "ru"), ("en", "en"), ("fr", "auto"), ("auto", "auto"), (None, "auto")])
+def test_url_endpoint_stores_asked_summary_language(ws, monkeypatch, lang, target):
+    """summary_lang is stored as summary_target; no field (the API default) means "auto"."""
     monkeypatch.setattr(store, "JOB_QUEUE", queue.Queue())
     body = {"url": "https://example.com/v/1", "summary": True}
     if lang is not None:
         body["summary_lang"] = lang
     r = asgi_call(ws, "POST", "/v1/url/transcribe", json_body=body)
     assert r["status"] == 200, r["body"]
+    assert ws.JOBS[r["json"]["jobs"][0]["id"]]["summary_target"] == target
 
 
 @pytest.mark.usefixtures("llm_srv")
@@ -684,6 +685,7 @@ def test_local_endpoint_summary_lang_field_accepted(ws, monkeypatch, tmp_path, l
     r = asgi_call(ws, "POST", "/v1/local/transcribe",
                   json_body={"path": str(f), "summary": True, "summary_lang": lang})
     assert r["status"] == 200, r["body"]
+    assert ws.JOBS[r["json"]["jobs"][0]["id"]]["summary_target"] == "auto"
 
 
 # ---------------------------------------------------------------- temp uploads

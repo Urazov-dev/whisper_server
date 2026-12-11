@@ -76,7 +76,7 @@ class LocalRequest(BaseModel):
     skip_existing: Optional[bool] = None  # default: True for a folder, False for a file
     batched: bool = False              # batched mode: several times faster, chunks are recognised independently
     summary: bool = False              # + bullet summary by the local model (summary_<name>.<format>)
-    summary_lang: str = "en"           # obsolete: summary language = recording language detected by Whisper
+    summary_lang: str = "auto"         # summary language: "ru" / "en"; "auto" = the language of the recording
     wait: bool = False
 
 
@@ -179,7 +179,7 @@ def upload(
     hotwords: str = Form(None),
     batched: bool = Form(False),
     summary: bool = Form(False),
-    summary_lang: str = Form("en"),
+    summary_lang: str = Form("auto"),
     authorization: str = Header(None),
 ):
     """Files from any device -> INBOX_DIR/<date>/ -> background jobs; results next to them in inbox."""
@@ -266,7 +266,7 @@ class UrlRequest(BaseModel):
     vad_filter: bool = True
     batched: bool = False              # batched mode: several times faster, chunks are recognised independently
     summary: bool = False              # + bullet summary by the local model (summary_<name>.<format>)
-    summary_lang: str = "en"           # obsolete: summary language = recording language detected by Whisper
+    summary_lang: str = "auto"         # summary language: "ru" / "en"; "auto" = the language of the recording
     wait: bool = False
 
 

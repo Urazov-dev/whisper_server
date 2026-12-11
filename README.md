@@ -14,7 +14,7 @@ It transcribes audio and video from disk, uploaded through a browser or given by
 - **Languages:** Russian, English, Hebrew; auto-detection or `multi` mode for recordings with mixed languages.
 - **Hints:** terms and names via `hotwords` / `prompt` or glossary files `whisper_hotwords.txt` / `whisper_prompt.txt` in the recordings folder.
 - **Two speed modes:** per file (more accurate) or batched inference (3–4× faster) — a switch on the page or `batched: true` in the API.
-- **Summaries:** the "Summary" button writes a bullet summary with a clickable index using a local llama-server model; also from a ready `.md`.
+- **Summaries:** the "Summary" button writes a bullet summary with a clickable index using a local llama-server model, in the language you pick (as recorded, Russian or English); also from a ready `.md`.
 - **Fault tolerance:** the queue is saved to disk and continues after a restart or power loss; link downloads are retried on a lost connection.
 - **Saves VRAM:** the model loads on the first request and unloads after 30 minutes idle (`POST /unload` — at once).
 - **Runs as a service:** a Windows Task Scheduler task, starts with the PC without a logon; access from the home network and via Tailscale.

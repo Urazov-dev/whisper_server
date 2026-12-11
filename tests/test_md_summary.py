@@ -111,14 +111,15 @@ def test_md_summary_language_from_request_is_used(ws, local_env):
     assert job["summary_lang"] == "ru"
 
 
-def test_md_frontmatter_language_wins_over_request(ws, local_env):
-    """.md made by this server (frontmatter language) keeps the recording language."""
+@pytest.mark.parametrize("asked, expected", [("auto", "ru"), ("en", "en")])
+def test_md_summary_language_asked_or_from_frontmatter(ws, local_env, asked, expected):
+    """.md made by this server: "auto" keeps the recording language from the frontmatter; ru / en asked wins."""
     _idle_worker(ws)
     text = "---\nlanguage: ru\n---\n# Лекция\n\nтекст\n".encode("utf-8")
     p = md_file(local_env.tmp, "fm.md", text)
-    job, ev = md_summary.enqueue_md_summary(p, local_env.tmp, "en")
+    job, ev = md_summary.enqueue_md_summary(p, local_env.tmp, asked)
     assert ev.wait(10) and job["status"] == "done", job.get("error")
-    assert job["summary_lang"] == "ru"
+    assert job["summary_lang"] == expected
 
 
 def test_md_job_emptied_after_enqueue_is_error(ws, local_env):

@@ -176,6 +176,22 @@ def test_summary_prompt_lang_falls_back_to_english(value, expected):
     assert summarize.summary_prompt_lang(value) == expected
 
 
+@pytest.mark.parametrize("value, expected", [
+    ("ru", "ru"),
+    ("en", "en"),
+    ("  RU\n", "ru"),          # stripped and lower-cased
+    ("En", "en"),
+    ("auto", "auto"),
+    ("", "auto"),
+    (None, "auto"),
+    ("de", "auto"),            # not a summary language: the language of the recording
+    ("ru-RU", "auto"),         # only the exact codes count
+    (5, "auto"),               # not a string
+])
+def test_summary_target_is_ru_en_else_auto(value, expected):
+    assert summarize.summary_target(value) == expected
+
+
 # ---------------------------------------------------------------- summaries through the text model
 
 def test_chunk_short_text_is_one_part(ws):
