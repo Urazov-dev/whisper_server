@@ -1,9 +1,4 @@
-"""Logging is configured by an explicit call, not at import: app.config adds no handler and opens no LOG_FILE
-on import; setup_logging() adds console + rotating file (or console only when LOG_FILE is empty), INFO level,
-and the _QuietPolling filter on uvicorn.access exactly once.
-
-The handler checks run in a fresh subprocess: pytest keeps its own handlers on the root logger, so
-basicConfig in-process would be a no-op and prove nothing. The filter checks are in-process (pure function)."""
+"""app/config.py: logging is set up by an explicit call, the quiet polling filter."""
 import json
 import logging
 import os

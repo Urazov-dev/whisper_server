@@ -2,7 +2,7 @@
 without a BOM, written_since / all_files / remove_file on missing, empty and directory inputs, unique_path
 suffix, write_zip entry names and extra entries, prune_empty_dirs boundaries (storage, day folder, folder
 outside the storage, nested empty folders, folder with a file, traversal), wiring checks (the job modules do
-no file I/O themselves; AST) and the error paths of read_md. Offline: only tmp_path is used; no thread or
+no file I/O themselves; AST). Offline: only tmp_path is used; no thread or
 network is touched. Application bugs are marked xfail(strict=True) with the BUG prefix."""
 import ast
 import os
@@ -13,7 +13,6 @@ from pathlib import Path
 
 import pytest
 
-from app.jobs import md_summary
 from app.results import result_files
 
 
@@ -77,9 +76,6 @@ def _io_problems(tree):
             if any(n.split(".")[0] == "zipfile" for n in names):
                 found.append(f"import zipfile at line {node.lineno}")
     return found
-
-
-MD_OK = "# Лекция\n\n[00:00:00] текст\n".encode("utf-8")
 
 
 def test_utf8_round_trip_cyrillic_and_emoji(tmp_path):
@@ -458,57 +454,6 @@ def test_callers_do_no_direct_file_io(rel):
     assert _io_problems(tree) == [], f"{rel} must use app.results.result_files for file I/O"
 
 
-def test_read_md_missing_file_is_md_error(tmp_path):
-    with pytest.raises(md_summary.MdError, match="не найден"):
-        md_summary.read_md(tmp_path / "нет такого.md")
-
-
-def test_read_md_size_exactly_at_limit_is_accepted(tmp_path, monkeypatch):
-    p = tmp_path / "edge.md"
-    p.write_bytes(MD_OK)
-    monkeypatch.setattr(md_summary, "MAX_MD_BYTES", len(MD_OK))
-    assert md_summary.read_md(p).startswith("# Лекция")
-
-
-def test_read_md_one_byte_over_limit_is_md_error(tmp_path, monkeypatch):
-    p = tmp_path / "over.md"
-    p.write_bytes(MD_OK)
-    monkeypatch.setattr(md_summary, "MAX_MD_BYTES", len(MD_OK) - 1)
-    with pytest.raises(md_summary.MdError, match="больше"):
-        md_summary.read_md(p)
-
-
-def test_read_md_strips_bom_and_keeps_cyrillic(tmp_path):
-    p = tmp_path / "bom.md"
-    p.write_bytes(b"\xef\xbb\xbf" + MD_OK)
-    text = md_summary.read_md(p)
-    assert text.startswith("# Лекция")
-    assert "﻿" not in text
-
-
-@pytest.mark.parametrize("data", [b"\xff\xfe\x00\x00", b"\x80\x81\x82", "# ok".encode("utf-16")])
-def test_read_md_not_utf8_is_md_error(tmp_path, data):
-    p = tmp_path / "bad.md"
-    p.write_bytes(data)
-    with pytest.raises(md_summary.MdError, match="UTF-8"):
-        md_summary.read_md(p)
-
-
-@pytest.mark.parametrize("data", [b"", b"   \r\n\t ", b"\xef\xbb\xbf"])
-def test_read_md_empty_or_blank_is_md_error(tmp_path, data):
-    p = tmp_path / "empty.md"
-    p.write_bytes(data)
-    with pytest.raises(md_summary.MdError, match="пустой"):
-        md_summary.read_md(p)
-
-
-def test_read_md_directory_is_md_error(tmp_path):
-    d = tmp_path / "папка.md"
-    d.mkdir()
-    with pytest.raises(md_summary.MdError):
-        md_summary.read_md(d)
-
-
 def test_unique_path_many_collisions_same_second_returns_next_counter(tmp_path, fixed_clock):
     p = tmp_path / "a.md"
     for name in ("a.md", "a_030405.md", "a_030405_2.md", "a_030405_3.md"):
@@ -572,55 +517,3 @@ def test_unique_path_result_is_free_and_in_same_folder(tmp_path, fixed_clock):
     got = result_files.unique_path(p)
     assert not got.exists()
     assert got.parent == tmp_path
-
-
-def test_read_md_directory_message_names_the_folder(tmp_path):
-    d = tmp_path / "папка с записями.md"
-    d.mkdir()
-    with pytest.raises(md_summary.MdError, match="это не файл") as exc:
-        md_summary.read_md(d)
-    assert "папка с записями.md" in str(exc.value)
-
-
-def test_read_md_permission_error_becomes_md_error(monkeypatch, tmp_path):
-    p = tmp_path / "a.md"
-    p.write_text("# текст", encoding="utf-8")
-
-    def denied(path):
-        raise PermissionError(13, "Access is denied", str(path))
-
-    monkeypatch.setattr(result_files, "read_bytes", denied)
-    with pytest.raises(md_summary.MdError, match="не удалось прочитать") as exc:
-        md_summary.read_md(p)
-    assert isinstance(exc.value, ValueError)
-    assert "Access is denied" in str(exc.value)
-
-
-def test_read_md_generic_oserror_without_strerror_still_md_error(monkeypatch, tmp_path):
-    p = tmp_path / "a.md"
-    p.write_text("text", encoding="utf-8")
-
-    def broken(path):
-        raise OSError("disk on fire")
-
-    monkeypatch.setattr(result_files, "read_bytes", broken)
-    with pytest.raises(md_summary.MdError, match="disk on fire"):
-        md_summary.read_md(p)
-
-
-def test_read_md_size_oserror_becomes_md_error(monkeypatch, tmp_path):
-    p = tmp_path / "a.md"
-    p.write_text("text", encoding="utf-8")
-
-    def broken(path):
-        raise OSError(5, "Input/output error")
-
-    monkeypatch.setattr(result_files, "size", broken)
-    with pytest.raises(md_summary.MdError, match="не удалось прочитать"):
-        md_summary.read_md(p)
-
-
-def test_read_md_file_removed_before_read_is_not_found(tmp_path):
-    p = tmp_path / "исчезнувший.md"
-    with pytest.raises(md_summary.MdError, match="не найден"):
-        md_summary.read_md(p)

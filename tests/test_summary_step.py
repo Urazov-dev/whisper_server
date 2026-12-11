@@ -1,13 +1,12 @@
-"""Summary step as a service on plain data (app.jobs.summary_step, moved out of store in §12.7 step 7):
-the summary language rules and job_summary's outcomes (success, empty answer, model error, stop, progress,
-write error). No server, no queue, no network: the model call summarize_md is replaced in summary_step.
-The job is a plain dict; the summary files are written to a temp folder."""
+"""app/jobs/summary_step.py: job_summary (language, progress, errors, stop) and summary_lang_for."""
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
 from app.errors.job_errors import JobStopped
-from app.jobs import summary_step
+from app.jobs import runners, summary_step
+from helpers import DE_SEGS, META, Rec, UK_SEGS, _segs, fine_progress, llm_srv, make_job_summary
 
 
 def plain_job(**kw):
@@ -29,6 +28,99 @@ def stub_model(monkeypatch, answer="Тезисы", error=None, record=None):
         return answer
     monkeypatch.setattr(summary_step, "summarize_md", fake)
 
+
+# ---------------------------------------------------------------- summaries through the text model
+
+def test_job_summary_start_failure_message_reaches_job(ws, llm_srv, tmp_path):
+    llm_srv.models = None
+    llm_srv.start_code = 5
+    job = make_job_summary(ws, tmp_path)
+    summary_step.job_summary(job, runners.render("md", _segs(), SimpleNamespace(duration=4.0, language="ru"), META), tmp_path, "lec", "x")
+    assert "код 5" in job["summary_error"]
+
+
+def test_job_summary_stop_in_stream_propagates(ws, llm_srv, tmp_path):
+    job = make_job_summary(ws, tmp_path)
+    llm_srv.before_stream = lambda: job.__setitem__("stop_requested", True)
+    with pytest.raises(ws.JobStopped):
+        summary_step.job_summary(job, runners.render("md", _segs(), SimpleNamespace(duration=4.0, language="ru"), META), tmp_path, "lec", "x")
+    assert "summary_error" not in job
+
+
+# ---------------------------------------------------------------- summary progress, summary language, rerun of finished jobs
+
+@pytest.mark.usefixtures("llm_srv")
+@pytest.mark.parametrize("i, n", [(0, 1), (0, 2), (1, 2), (2, 3), (3, 4), (9, 10)])
+def test_job_summary_progress_stays_in_item_slice(ws, llm_srv, monkeypatch, tmp_path, i, n):
+    """Share of file i of n: summary — (i*100+50)/n .. (i*100+100)/n; values stay inside it."""
+    fine_progress(ws, monkeypatch)
+    llm_srv.reply = ["w"] * 60
+    job = Rec(make_job_summary(ws, out_dir=tmp_path))
+    base, span = (i * 100 + 50) / n, 50 / n
+    summary_step.job_summary(job, "текст", tmp_path, "lec", "lec.mp4", base=base, span=span)
+    assert job.hist[0] == int(base)
+    assert all(int(base) <= p <= int(base + span) for p in job.hist), job.hist
+    assert job.hist == sorted(job.hist)
+
+
+@pytest.mark.usefixtures("llm_srv")
+def test_job_summary_default_slice_is_second_half(ws, llm_srv, monkeypatch, tmp_path):
+    fine_progress(ws, monkeypatch)
+    llm_srv.reply = ["w"] * 60
+    job = Rec(make_job_summary(ws, out_dir=tmp_path))
+    summary_step.job_summary(job, "текст", tmp_path, "lec", "lec.mp3")
+    assert job.hist[0] == 50 and all(50 <= p < 100 for p in job.hist)
+
+
+@pytest.mark.usefixtures("llm_srv")
+def test_job_summary_error_leaves_progress_at_slice_start(ws, llm_srv, tmp_path):
+    llm_srv.chat_code = 500
+    job = Rec(make_job_summary(ws, out_dir=tmp_path))
+    assert summary_step.job_summary(job, "текст", tmp_path, "lec", "lec.mp3") == []
+    assert job["summary_error"]
+    assert job.hist == [50]  # an error does not move the bar back and does not set 100
+
+
+@pytest.mark.usefixtures("llm_srv")
+def test_summary_lang_for_ignores_explicit_summary_lang_field(ws):
+    assert ws.summary_lang_for({"language": "auto", "summary_lang": "ru"}, None) == "en"
+
+
+@pytest.mark.usefixtures("llm_srv")
+def test_job_summary_explicit_ru_but_detected_en_writes_english(ws, llm_srv, tmp_path):
+    """The language set at launch does not decide: English was recorded — the summary is in English."""
+    job = Rec(make_job_summary(ws, out_dir=tmp_path, lang="ru"))
+    summary_step.job_summary(job, "Hello world", tmp_path, "lec", "lec.mp3", detected="en")
+    sys_msg = llm_srv.requests[-1][1]["messages"][0]["content"]
+    assert "always write the summary in English" in sys_msg
+
+
+@pytest.mark.usefixtures("llm_srv")
+def test_invalid_detected_code_gives_english_prompt_without_iso_hint(ws, llm_srv, tmp_path):
+    job = Rec(make_job_summary(ws, out_dir=tmp_path, lang="auto"))
+    summary_step.job_summary(job, "Hello", tmp_path, "lec", "lec.mp3", detected="x'}]; drop")
+    sys_msg = llm_srv.requests[-1][1]["messages"][0]["content"]
+    assert "always write the summary in English" in sys_msg and "ISO code" not in sys_msg
+    assert job["summary_lang"] == "en"
+
+
+@pytest.mark.usefixtures("llm_srv")
+def test_frontmatter_without_language_falls_back_to_en(ws, llm_srv, tmp_path):
+    job = Rec(make_job_summary(ws, out_dir=tmp_path, lang="auto"))
+    summary_step.job_summary(job, "---\nsource: x\n---\ntext", tmp_path, "lec", "lec.mp3")
+    assert job["summary_lang"] == "en"
+
+
+@pytest.mark.usefixtures("llm_srv")
+def test_frontmatter_language_is_the_real_language_not_script_bucket(ws):
+    meta = {"model": "large-v3", "task": "transcribe", "source": "lec.mp3"}
+    de = ws.render_md(DE_SEGS, SimpleNamespace(duration=4.0, language="de"), meta)
+    uk = ws.render_md(UK_SEGS, SimpleNamespace(duration=4.0, language="uk"), meta)
+    assert "\nlanguage: de\n" in de
+    assert "\nlanguage: uk\n" in uk
+
+
+# ---------------------------------------------------------------- summary step
 
 @pytest.mark.parametrize("detected, job_lang, expected", [
     ("ru", "de", "ru"),              # the detected language wins over the job's

@@ -1,7 +1,4 @@
-"""Edge cases of the split of app/results/render.py (render_md into _md_paragraphs, _md_body, _md_head, _md_index_rows).
-Offline: pure text formatting, no files, no model. Segments are SimpleNamespace objects with start / end / text.
-The existing suite checks the .md format as a whole; this file checks the index rows against the real lines of the
-output, the paragraph split rules one by one, and the header lines that come and go with the metadata."""
+"""app/results/render.py: the transcript .md layout — paragraphs, blocks, header, line index."""
 import re
 from types import SimpleNamespace
 
@@ -10,6 +7,7 @@ import pytest
 from app import config
 from app.results import render as render_mod
 from app.results.render import _md_body, _md_head, _md_index_rows, _md_paragraphs, render_md
+from helpers import DE_SEGS, UK_SEGS, llm_srv
 
 
 ROW = re.compile(r"^\| (\d+)–(\d+) \| (.+) \|$")
@@ -56,6 +54,8 @@ def assert_rows_point_at_real_lines(text):
 def _texts(paras):
     return [[s.text for s in p] for p in paras]
 
+
+# ---------------------------------------------------------------- md layout
 
 def test_index_rows_start_on_heading_lines_for_three_blocks():
     segs = [seg(0, 5, "первая фраза"), seg(300, 305, "вторая фраза"),
@@ -238,3 +238,14 @@ def test_render_md_is_deterministic_for_same_segments(duration):
     strip = lambda t: "\n".join(l for l in t.split("\n") if not l.startswith("transcribed:"))
     assert strip(a) == strip(b)
     assert render_mod.render("md", segs, info(duration), meta()).startswith("---\n")
+
+
+# ---------------------------------------------------------------- summary progress, summary language, rerun of finished jobs
+
+@pytest.mark.usefixtures("llm_srv")
+def test_main_language_cyrillic_other_than_ru_keeps_whisper_code(ws):
+    assert ws.main_language(UK_SEGS, SimpleNamespace(language="uk")) == "uk"
+    assert ws.main_language(UK_SEGS, SimpleNamespace(language="bg")) == "bg"
+    assert ws.main_language(UK_SEGS, SimpleNamespace(language="ru")) == "ru"
+    assert ws.main_language(DE_SEGS, SimpleNamespace(language="de")) == "de"
+    assert ws.main_language([], SimpleNamespace(language="fr")) == "fr"

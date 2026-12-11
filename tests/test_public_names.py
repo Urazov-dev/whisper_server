@@ -1,20 +1,10 @@
-"""Public cross-feature names (§12.7 step 9, pure rename): the names other app modules use have no underscore any
-more, the old underscore names are gone from code and docs, and no app module reaches into a single-underscore name
-of ANOTHER app module (dunder names excluded). Offline: reads app sources with ast, imports app modules only to
-compare the identity of the renamed functions and to run them on plain data.
+"""Private names: no app module reaches into a single-underscore name of ANOTHER app module (dunder names
+excluded). Offline: reads app sources with ast.
 
 The AST check is a pure function (private_uses) so its edge cases (relative import, alias, dotted access, own
 module, dunder, names not defined in the target) run on synthetic source text."""
 import ast
 from pathlib import Path
-
-import numpy as np
-import pytest
-
-from app import config
-from app.jobs import store
-from app.summary import summarize
-from app.transcription import audio
 
 
 REPO = Path(__file__).resolve().parent.parent
@@ -236,74 +226,3 @@ def test_positive_control_synthetic_violation_is_found():
     # the same index code must find a planted violation, otherwise the real-tree check would pass vacuously
     fake = {"app.jobs.store": {"_x"}, "app.jobs.url_job": set()}
     assert private_uses("from app.jobs import store\nstore._x\n", "app.jobs.url_job", "app.jobs", fake) != []
-
-
-def test_ffmpeg_cmd_without_ffmpeg_raises(monkeypatch):
-    monkeypatch.setattr(config, "FFMPEG", "")
-    with pytest.raises(RuntimeError):
-        audio.ffmpeg_cmd("https://example.invalid/a.mp3")
-
-
-def test_ffmpeg_cmd_puts_url_last_before_output_and_adds_headers(monkeypatch):
-    monkeypatch.setattr(config, "FFMPEG", "ffmpeg")
-    url = "https://example.invalid/%D0%A2%D0%B5%D1%81%D1%82.mp3?x=1&y=2"
-    cmd = audio.ffmpeg_cmd(url, {"Referer": "https://example.invalid/"})
-    assert cmd[cmd.index("-i") + 1] == url
-    assert cmd[-1] == "-" and "f32le" in cmd
-    assert "-headers" in cmd
-
-
-def test_ffmpeg_cmd_local_path_has_no_reconnect_options(monkeypatch):
-    monkeypatch.setattr(config, "FFMPEG", "ffmpeg")
-    cmd = audio.ffmpeg_cmd(r"D:\Storage\Whisper\Дата\file name.wav", {"A": "b"})
-    assert "-reconnect" not in cmd and "-headers" not in cmd
-
-
-def test_pcm_audio_empty_and_short_input_raise():
-    with pytest.raises(RuntimeError, match="Нет звука"):
-        audio.pcm_audio(b"", "empty")
-    with pytest.raises(RuntimeError):
-        audio.pcm_audio(np.zeros(1599, dtype=np.float32).tobytes(), "short")
-
-
-def test_pcm_audio_exact_threshold_returns_writable_float32_copy():
-    raw = np.ones(1600, dtype=np.float32).tobytes()
-    out = audio.pcm_audio(raw, "ok")
-    assert out.dtype == np.float32 and out.size == 1600
-    assert out.flags.writeable
-
-
-def test_remove_job_marks_removed_and_is_safe_to_repeat():
-    job_id = "public-names-test-job"
-    job = {"status": "queued"}
-    with store.JOBS_LOCK:
-        store.JOBS[job_id] = job
-    with store.JOBS_LOCK:
-        store.remove_job(job_id, job)
-        store.remove_job(job_id, job)  # second call must not raise
-    assert job["status"] == "removed"
-    assert job_id not in store.JOBS
-
-
-@pytest.mark.parametrize("text, expected", [
-    ("---\nlanguage: ru\n---\nbody", "ru"),
-    ("---\r\nlanguage: en\r\n---\r\n", "en"),
-    ("---\nlanguage: he-IL\n---", "he-IL"),
-    ("no frontmatter at all", None),
-    ("x" * 2500 + "\nlanguage: de\n", None),
-    ("", None),
-])
-def test_md_language_reads_frontmatter(text, expected):
-    assert summarize.md_language(text) == expected
-
-
-@pytest.mark.parametrize("value, expected", [
-    ("ru", "ru"),
-    ("en", "en"),
-    ("he", "en"),
-    ("de", "en"),
-    (None, "en"),
-    ("", "en"),
-])
-def test_summary_prompt_lang_falls_back_to_english(value, expected):
-    assert summarize.summary_prompt_lang(value) == expected

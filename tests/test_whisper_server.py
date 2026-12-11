@@ -1,12 +1,8 @@
-"""Entry point whisper_server.py: importing it does nothing; prepare() loads whisper.env and adds the CUDA
-DLL folders (environment variables win); main() runs the steps in order and calls uvicorn.run last.
-
-Offline: uvicorn.run, the worker, restore_jobs, clean_cookie_copies and setup_logging are stubs in-process;
-the subprocess probes stop at uvicorn.run (os._exit), so no port is bound and no model is loaded.
-Subprocess env points INBOX_DIR, LOG_FILE, STATE_FILE, COOKIES_FILE and WHISPER_ENV_FILE at temp paths."""
+"""whisper_server.py: importing does nothing; prepare() reads whisper.env; main() order."""
 import ast
 import json
 import os
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -14,9 +10,18 @@ from pathlib import Path
 import pytest
 
 from app.startup import cuda_dlls, env_file
+from helpers import clean_env, entry
 
 
 REPO = Path(__file__).resolve().parent.parent
+
+
+_PROBE = (
+    "import sys; sys.path.insert(0, sys.argv[1])\n"
+    "import whisper_server; whisper_server.prepare()\n"
+    "import app.summary.llm as l, app.summary.summarize as s\n"
+    "print(l.LLM_MAX_TOKENS, s.SUMMARY_CHUNK_CHARS, l.LLM_MODEL)\n"
+)
 
 
 ENTRY = REPO / "whisper_server.py"
@@ -43,21 +48,6 @@ def _run_probe(code, tmp_path, env):
     line = [ln for ln in r.stdout.splitlines() if ln.startswith("RESULT ")]
     assert line, r.stdout[-1000:]
     return json.loads(line[-1][len("RESULT "):])
-
-
-@pytest.fixture
-def clean_env():
-    """Restore os.environ after tests that call prepare() (it writes into os.environ directly)."""
-    saved = dict(os.environ)
-    yield
-    os.environ.clear()
-    os.environ.update(saved)
-
-
-@pytest.fixture
-def entry():
-    import whisper_server
-    return whisper_server
 
 
 _IMPORT_PROBE = r'''
@@ -137,6 +127,29 @@ uvicorn.run = fake_run
 ws.main()
 '''
 
+
+# ---------------------------------------------------------------- app package
+
+def test_whisper_env_settings_reach_app_modules(tmp_path):
+    env_file = tmp_path / "w.env"
+    env_file.write_text("LLM_MAX_TOKENS=1234\nSUMMARY_CHUNK_CHARS=4321\nLLM_MODEL=from-env-file\n",
+                        encoding="utf-8")
+    env = {k: v for k, v in os.environ.items() if not k.startswith(("LLM_", "SUMMARY_"))}
+    env.update(WHISPER_ENV_FILE=str(env_file), INBOX_DIR=str(tmp_path / "inbox"),
+               LOG_FILE=str(tmp_path / "t.log"), STATE_FILE=str(tmp_path / "s.json"),
+               DEVICE="cpu", COMPUTE_TYPE="int8", API_KEY="")
+    r = subprocess.run([sys.executable, "-c", _PROBE, str(REPO)], cwd=str(tmp_path), env=env,
+                       capture_output=True, text=True, timeout=300)
+    assert r.returncode == 0, r.stderr[-2000:]
+    assert r.stdout.split() == ["1234", "4321", "from-env-file"]
+
+
+def test_app_does_not_import_whisper_server():
+    for p in (REPO / "app").rglob("*.py"):
+        assert not re.search(r"(?m)^\s*(import|from)\s+whisper_server\b", p.read_text(encoding="utf-8")), p
+
+
+# ---------------------------------------------------------------- entry point
 
 def test_import_loads_no_app_module_starts_no_thread_and_reads_no_env_file(tmp_path):
     env_file = tmp_path / "w.env"
@@ -287,24 +300,6 @@ def test_prepare_calls_env_load_before_dll_dirs(entry, tmp_path, monkeypatch, cl
     monkeypatch.setenv("WHISPER_ENV_FILE", str(tmp_path / "x.env"))
     entry.prepare()
     assert order == [("env", tmp_path / "x.env"), ("dll",)]
-
-
-@pytest.mark.skipif(os.name != "nt", reason="CUDA DLL folders are Windows only")
-def test_add_nvidia_dll_dirs_registers_bin_folders(entry, tmp_path, monkeypatch, clean_env):
-    import site
-    sp = tmp_path / "site"
-    (sp / "nvidia" / "cublas" / "bin").mkdir(parents=True)
-    (sp / "nvidia" / "cudnn" / "bin").mkdir(parents=True)
-    (sp / "nvidia" / "empty").mkdir(parents=True)  # no bin: ignored
-    monkeypatch.setattr(site, "getsitepackages", lambda: [str(sp)])
-    monkeypatch.setattr(site, "getusersitepackages", lambda: str(tmp_path / "no-user-site"))
-    added = []
-    monkeypatch.setattr(os, "add_dll_directory", lambda p: added.append(p), raising=False)
-    monkeypatch.setenv("PATH", "C:\\Windows")
-    cuda_dlls.add_nvidia_dll_dirs()
-    assert sorted(Path(p).parent.name for p in added) == ["cublas", "cudnn"]
-    assert os.environ["PATH"].split(os.pathsep)[-1] == "C:\\Windows"
-    assert len(os.environ["PATH"].split(os.pathsep)) == 3
 
 
 def test_main_runs_steps_in_order_and_uvicorn_last(entry, main_calls):

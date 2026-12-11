@@ -1,8 +1,4 @@
-"""whisper_service.ps1: PowerShell 5.1 pitfalls that broke "status" once.
-
-Get-ServerProcesses returns one process unwrapped (a CimInstance), and a CimInstance has no .Count in
-PowerShell 5.1, so "status" printed "Process: not running" while the server ran. Every result that is
-counted must be wrapped in @(...). Offline: reads the script text only."""
+"""whisper_service.ps1: PowerShell 5.1 pitfalls that broke "status" once."""
 import re
 from pathlib import Path
 

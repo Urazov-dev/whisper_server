@@ -1,7 +1,4 @@
-"""now_iso (app.clock.timestamps): the one time-stamp format of job records, the state file and the .md header.
-Format: ISO 8601 local time to the second, no microseconds, no time zone, fixed width, sortable as text.
-Offline: the clock is read, not patched (the worker thread calls now_iso during the whole test session, so
-its module globals are never replaced here); the checks bracket the call with datetime.now()."""
+"""app/clock/timestamps.py: now_iso format, the one time stamp of jobs, state and .md headers."""
 import re
 from datetime import datetime
 from types import SimpleNamespace

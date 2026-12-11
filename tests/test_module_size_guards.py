@@ -1,5 +1,4 @@
-"""Size guards for the code split of step 11: no function in app/ longer than 60 lines, every module header
-(the module docstring) 5-10 lines, job_worker keeps its try/finally, and the helpers of the four splits exist.
+"""Size guards: no function in app/ longer than 60 lines, every module header (the module docstring) 5-10 lines.
 Offline: reads source files with ast only. The checkers are plain functions, so the edge cases (a 61-line
 function, a 4-line header, a header of a module without a docstring, a function with a nested def) run on temp files."""
 import ast

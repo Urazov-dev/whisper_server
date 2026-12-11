@@ -1,4 +1,4 @@
-"""Yandex Disk: parsing links (_ya_split) and walking folders (yadisk_list). requests.get is replaced, no network."""
+"""app/sources/cloud.py: Google Drive and Yandex Disk links and folder listings (requests faked)."""
 import json
 from urllib.parse import quote
 
@@ -6,8 +6,21 @@ import pytest
 import requests
 
 from app import config
+from app.errors.job_errors import JobStopped
 from app.jobs import url_job
-from app.sources import cloud
+from app.sources import cloud, download, download as src_download, youtube, youtube as src_youtube
+from helpers import AUDIO, WS, dl_ctx, isolated
+
+
+class _FakeResp:
+    def __init__(self, status, body):
+        self.status_code = status
+        self.ok = status < 400
+        self._body = body
+        self.text = str(body)
+
+    def json(self):
+        return self._body
 
 
 KEY = "https://disk.yandex.ru/d/KEY"
@@ -64,72 +77,91 @@ def install_disk(monkeypatch, ws, public_key, nodes, page=2):
     return calls
 
 
-def test_split_plain_folder(ws):
-    assert cloud._ya_split(KEY) == (KEY, None)
+# ---------------------------------------------------------------- download adapter calls
+
+def test_yadisk_audio_calls_patched_download_decode_url(monkeypatch):
+    calls = []
+    monkeypatch.setattr(requests, "get", lambda url, params=None, timeout=None:
+                        _FakeResp(200, {"href": "https://dl.example.invalid/f.mp3"}))
+    monkeypatch.setattr(download, "decode_url", lambda url, headers=None: calls.append((url, headers)) or "PCM")
+    item = {"public_key": "https://disk.yandex.ru/d/KEY", "path": "/Папка/Лекция 1.mp3"}
+    assert cloud.yadisk_audio(item) == "PCM"
+    assert len(calls) == 1
+    url, headers = calls[0]
+    assert url == "https://dl.example.invalid/f.mp3"
+    assert headers == {"User-Agent": cloud.BROWSER_UA}
 
 
-def test_split_example_subfolder_from_360_domain(ws):
-    url = KEY360 + "/%D0%97%D0%B0%D0%BF%D0%B8%D1%81%D0%B8%20%D1%81%20%D0%B7%D0%B0%D0%BD%D1%8F%D1%82%D0%B8%D0%B9"
-    assert cloud._ya_split(url) == (KEY360, "/Записи с занятий")
+def test_gdrive_audio_audio_mime_goes_straight_to_download_decode_url(monkeypatch):
+    calls = []
+    monkeypatch.setattr(cloud, "gdrive_direct", lambda fid: ("https://dl.example.invalid/g", "x.mp3", {"Cookie": "a=b"}))
+    monkeypatch.setattr(download, "decode_url", lambda url, headers=None: calls.append((url, headers)) or "PCM")
+    monkeypatch.setattr(youtube, "decode_ytdlp_pipe", lambda *a, **k: pytest.fail("pipe must not run for audio"))
+    assert cloud.gdrive_audio({"id": "f1", "mime": "audio/mpeg", "url": "u"}) == "PCM"
+    assert calls == [("https://dl.example.invalid/g", {"Cookie": "a=b"})]
 
 
-def test_split_subfolder_raw_cyrillic_with_spaces(ws):
-    assert cloud._ya_split(KEY + "/Записи с занятий") == (KEY, "/Записи с занятий")
+def test_gdrive_video_pipe_failure_falls_back_to_download_decode_url(monkeypatch):
+    calls = []
+
+    def pipe_fails(*a, **k):
+        raise RuntimeError("no audio-only stream")
+    monkeypatch.setattr(youtube, "decode_ytdlp_pipe", pipe_fails)
+    monkeypatch.setattr(cloud, "gdrive_direct", lambda fid: ("https://dl.example.invalid/v", "v.mp4", {}))
+    monkeypatch.setattr(download, "decode_url", lambda url, headers=None: calls.append(url) or "PCM")
+    assert cloud.gdrive_audio({"id": "f2", "mime": "video/mp4", "url": "u"}) == "PCM"
+    assert calls == ["https://dl.example.invalid/v"]
 
 
-def test_split_nested_subfolders(ws):
-    url = KEY + quote("/Лекции/Глава 1/Часть 2")
-    assert cloud._ya_split(url) == (KEY, "/Лекции/Глава 1/Часть 2")
+# ---------------------------------------------------------------- stop while a link downloads
+
+@pytest.mark.usefixtures("isolated")
+def test_gdrive_video_JobStopped_not_swallowed(monkeypatch):
+    dl_ctx()
+    direct_called = []
+    monkeypatch.setattr(src_youtube, "decode_ytdlp_pipe", lambda *a, **k: (_ for _ in ()).throw(JobStopped()))
+    monkeypatch.setattr(cloud, "gdrive_direct", lambda fid: direct_called.append(fid))
+    with pytest.raises(JobStopped):
+        WS.gdrive_audio({"id": "f1", "mime": "video/mp4", "url": "https://drive.google.com/file/d/f1"})
+    assert direct_called == []
 
 
-def test_split_trailing_slash_on_folder_gives_no_subpath(ws):
-    assert cloud._ya_split(KEY + "/") == (KEY, None)
+@pytest.mark.usefixtures("isolated")
+def test_gdrive_video_plain_error_uses_source_file(monkeypatch):
+    dl_ctx()
+    monkeypatch.setattr(src_youtube, "decode_ytdlp_pipe", lambda *a, **k: (_ for _ in ()).throw(RuntimeError("no")))
+    monkeypatch.setattr(cloud, "gdrive_direct", lambda fid: ("https://x/direct", "f.mp4", {}))
+    monkeypatch.setattr(src_download, "decode_url", lambda u, h=None: AUDIO)
+    assert WS.gdrive_audio({"id": "f1", "mime": "video/mp4", "url": "u"}) is AUDIO
 
 
-def test_split_trailing_slash_on_subfolder_is_stripped(ws):
-    assert cloud._ya_split(KEY + quote("/Папка") + "/") == (KEY, "/Папка")
+# ---------------------------------------------------------------- Yandex Disk
 
-
-def test_split_query_string_on_folder(ws):
-    assert cloud._ya_split(KEY + "?w=1") == (KEY, None)
-
-
-def test_split_query_string_after_subfolder(ws):
-    assert cloud._ya_split(KEY + quote("/Папка") + "?w=1") == (KEY, "/Папка")
-
-
-def test_split_fragment(ws):
-    assert cloud._ya_split(KEY + "#frag") == (KEY, None)
-    assert cloud._ya_split(KEY + quote("/Папка") + "#x") == (KEY, "/Папка")
-
-
-def test_split_file_link_i(ws):
-    assert cloud._ya_split("https://disk.yandex.ru/i/KEY") == ("https://disk.yandex.ru/i/KEY", None)
-
-
-def test_split_short_domain_yadi_sk(ws):
-    assert cloud._ya_split("https://yadi.sk/d/KEY") == ("https://yadi.sk/d/KEY", None)
-    assert cloud._ya_split("https://yadi.sk/d/KEY/Папка") == ("https://yadi.sk/d/KEY", "/Папка")
-
-
-def test_split_file_inside_shared_folder_keeps_file_path(ws):
-    assert cloud._ya_split(KEY + "/lecture.mp3") == (KEY, "/lecture.mp3")
-
-
-def test_split_surrounding_whitespace_is_stripped(ws):
-    assert cloud._ya_split("  " + KEY + quote("/Папка") + "\n") == (KEY, "/Папка")
-
-
-@pytest.mark.parametrize("url", [
-    "https://example.com/page",
-    "https://disk.yandex.ru/",
-    "https://disk.yandex.ru/client/disk",
-    "https://youtube.com/watch?v=abc",
-    "",
+@pytest.mark.parametrize("url, expected", [
+    (KEY, (KEY, None)),
+    (KEY360 + "/%D0%97%D0%B0%D0%BF%D0%B8%D1%81%D0%B8%20%D1%81%20%D0%B7%D0%B0%D0%BD%D1%8F%D1%82%D0%B8%D0%B9",
+     (KEY360, "/Записи с занятий")),                          # percent-encoded subfolder, 360 domain
+    (KEY + "/Записи с занятий", (KEY, "/Записи с занятий")),  # raw Cyrillic with spaces
+    (KEY + quote("/Лекции/Глава 1/Часть 2"), (KEY, "/Лекции/Глава 1/Часть 2")),
+    (KEY + "/", (KEY, None)),
+    (KEY + quote("/Папка") + "/", (KEY, "/Папка")),
+    (KEY + "?w=1", (KEY, None)),
+    (KEY + quote("/Папка") + "?w=1", (KEY, "/Папка")),
+    (KEY + "#frag", (KEY, None)),
+    (KEY + quote("/Папка") + "#x", (KEY, "/Папка")),
+    ("https://disk.yandex.ru/i/KEY", ("https://disk.yandex.ru/i/KEY", None)),
+    ("https://yadi.sk/d/KEY", ("https://yadi.sk/d/KEY", None)),
+    ("https://yadi.sk/d/KEY/Папка", ("https://yadi.sk/d/KEY", "/Папка")),
+    (KEY + "/lecture.mp3", (KEY, "/lecture.mp3")),             # a file inside a shared folder keeps its path
+    ("  " + KEY + quote("/Папка") + "\n", (KEY, "/Папка")),
+    ("https://example.com/page", ("https://example.com/page", None)),
+    ("https://disk.yandex.ru/", ("https://disk.yandex.ru/", None)),
+    ("https://disk.yandex.ru/client/disk", ("https://disk.yandex.ru/client/disk", None)),
+    ("https://youtube.com/watch?v=abc", ("https://youtube.com/watch?v=abc", None)),
+    ("", ("", None)),
 ])
-def test_split_unrelated_urls_unchanged(ws, url):
-    assert cloud._ya_split(url) == (url, None)
-
+def test_ya_split(url, expected):
+    assert cloud._ya_split(url) == expected
 
 def test_yadisk_re_routes_only_yandex_links(ws):
     assert cloud.YADISK_RE.match(KEY)
