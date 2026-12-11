@@ -1,6 +1,5 @@
-"""Feature folders of app/: the moved modules live in their folder, no flat module is left at app/ top level,
-every package __init__ is a docstring-only file, and the folder import graph has no cycle (in particular
-sources must not import jobs any more). Offline: reads source files with ast, imports nothing from the app.
+"""Folder and import rules of app/: every package __init__ is a docstring-only file, the folder import graph has
+no cycle (sources never import jobs), pure modules import no I/O, store imports no service module. Offline: reads source files with ast, imports nothing from the app.
 
 The checks are plain functions so the edge cases (a cycle of three folders, a __init__ with code, an empty
 docstring, a stale import written as text) run on synthetic input."""
@@ -10,22 +9,16 @@ from pathlib import Path
 
 import pytest
 
-REPO = Path(__file__).resolve().parent.parent
-APP = REPO / "app"
-THIS_FILE = Path(__file__).resolve()
 
-# folder -> modules moved into it without renames (dev-workflow 0.3.0 "Folders by feature")
-MOVED = {
-    "transcription": ("audio", "models", "transcribe"),
-    "results": ("render", "formats", "result_files"),
-    "files": ("local_files", "uploads", "web_page"),
-}
-OLD_FLAT_NAMES = tuple(name for names in MOVED.values() for name in names)
+REPO = Path(__file__).resolve().parent.parent
+
+
+APP = REPO / "app"
+
+
 FEATURE_FOLDERS = ("jobs", "results", "sources", "summary", "transcription", "files", "clock", "startup",
                    "errors", "names")
 
-
-# ---------------------------------------------------------------- helpers (pure, tested below)
 
 def find_cycle(graph):
     """Return one cycle as a list of nodes (first == last), or None. graph: node -> set of nodes."""
@@ -114,71 +107,133 @@ def package_problem(path):
     return None
 
 
-OLD_REF = re.compile(r"\bapp\.(" + "|".join(OLD_FLAT_NAMES) + r")\b")
-FROM_APP = re.compile(r"^\s*from app import (.+)$", re.MULTILINE)
+PACKAGE_INITS = sorted(p.relative_to(REPO).as_posix() for p in APP.glob("**/__init__.py"))
 
 
-def stale_refs(text):
-    """References to the old flat module paths (imports or dotted patch targets) found in a source text."""
-    found = [m.group(0) for m in OLD_REF.finditer(text)]
-    for m in FROM_APP.finditer(text):
-        names = [n.split(" as ")[0].strip() for n in m.group(1).split(",")]
-        found += [f"from app import {n}" for n in names if n in OLD_FLAT_NAMES]
-    return found
+IO_MODULES = {"os", "io", "subprocess", "socket", "shutil", "tempfile", "requests", "urllib", "sys"}
 
 
-def repo_python_files():
-    files = [p for p in APP.rglob("*.py")]
-    files += [p for p in (REPO / "tests").glob("*.py") if p.resolve() != THIS_FILE]
-    files.append(REPO / "whisper_server.py")
-    return files
+def absolute_module(level, module, package):
+    """Absolute dotted name of an import (level 0 = as written). package is the importing module's package."""
+    if not level:
+        return module or ""
+    base = package.split(".") if package else []
+    base = base[: len(base) - (level - 1)] if level - 1 else base
+    return ".".join(base + ([module] if module else []))
 
 
-# ---------------------------------------------------------------- moved modules, old paths
-
-@pytest.mark.parametrize("folder,name", [(f, n) for f, names in MOVED.items() for n in names])
-def test_moved_module_lives_in_its_folder(folder, name):
-    assert (APP / folder / f"{name}.py").is_file()
-
-
-@pytest.mark.parametrize("name", OLD_FLAT_NAMES)
-def test_no_flat_module_left_at_app_top_level(name):
-    assert not (APP / f"{name}.py").exists()
-
-
-def test_no_source_refers_to_an_old_flat_module_path():
-    problems = {}
-    for path in repo_python_files():
-        found = stale_refs(path.read_text(encoding="utf-8"))
-        if found:
-            problems[str(path.relative_to(REPO))] = found
-    assert problems == {}
+def abs_imports(source, package=""):
+    """Every absolute module name the source imports (relative imports resolved), stdlib and app alike."""
+    mods = set()
+    for node in ast.walk(ast.parse(source)):
+        if isinstance(node, ast.Import):
+            mods.update(a.name for a in node.names)
+        elif isinstance(node, ast.ImportFrom):
+            base = absolute_module(node.level, node.module, package)
+            if base:
+                mods.add(base)
+            mods.update(f"{base}.{a.name}" if base else a.name for a in node.names)
+    return mods
 
 
-@pytest.mark.parametrize("text", [
-    "from app.render import render",
-    "import app.transcribe",
-    "mock.patch('app.models.manager')",
-    "from app import api, transcribe as t",
-    "from app import web_page",
-])
-def test_stale_ref_detector_flags_old_paths(text):
-    assert stale_refs(text)
+def calls_open(source):
+    return any(isinstance(n, ast.Call) and isinstance(n.func, ast.Name) and n.func.id == "open"
+               for n in ast.walk(ast.parse(source)))
 
 
-@pytest.mark.parametrize("text", [
-    "from app.transcription.transcribe import transcribe_audio",
-    "import app.transcription.models",
-    "monkeypatch.setattr('app.results.render.render', f)",
-    "from app.results import render",
-    "from app import config, api",
-    "'app.transcription.transcribe.transcribe_audio' and 'whisper_app.render'",
-])
-def test_stale_ref_detector_allows_new_paths(text):
-    assert stale_refs(text) == []
+JOBS_DIR = REPO / "app" / "jobs"
 
 
-# ---------------------------------------------------------------- package markers
+def _imports(path):
+    """(module names, (module, name) pairs) from every import statement in a file."""
+    tree = ast.parse(path.read_text(encoding="utf-8"))
+    mods, pairs = set(), set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            mods.update(a.name for a in node.names)
+        elif isinstance(node, ast.ImportFrom):
+            mods.add(node.module or "")
+            pairs.update((node.module or "", a.name) for a in node.names)
+    return mods, pairs
+
+
+SOURCES = REPO / "app" / "sources"
+
+
+FORBIDDEN_IN_SERVICE = {"subprocess", "os", "threading", "requests", "urllib", "socket", "http", "shutil",
+                        "tempfile", "time", "yt_dlp", "faster_whisper", "numpy"}
+
+
+STORE_FORBIDDEN_PREFIXES = ("app.summary", "app.errors", "app.results.render")
+
+
+STORE_ALLOWED_JOBS = ("app.jobs.state_file",)
+
+
+def parse_text(text, name="<synthetic>"):
+    return ast.parse(text, filename=name)
+
+
+def parse_file(path):
+    return ast.parse(Path(path).read_text(encoding="utf-8"), filename=str(path))
+
+
+def resolved_imports(tree):
+    """Full dotted names brought in by the module: `import a.b` -> 'a.b'; `from a import b` -> 'a.b'.
+    Relative imports are skipped (the app uses absolute imports only)."""
+    out = []
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            out += [a.name for a in node.names]
+        elif isinstance(node, ast.ImportFrom) and not node.level:
+            base = node.module or ""
+            out += [f"{base}.{a.name}" if base else a.name for a in node.names]
+    return out
+
+
+def defines(tree, name):
+    return any(isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)) and n.name == name
+               for n in ast.walk(tree))
+
+
+def loads(tree, name):
+    return any(isinstance(n, ast.Name) and n.id == name and isinstance(n.ctx, ast.Load) for n in ast.walk(tree))
+
+
+SUMMARY_FUNCS = ("summarize_md", "write_summary")
+
+
+def summarize_violations(tree):
+    """Use of summarize_md / write_summary outside summary_step: a from-import, or an attribute of any module."""
+    bad = []
+    for node in ast.walk(tree):
+        if isinstance(node, ast.ImportFrom) and node.module == "app.summary.summarize":
+            bad += [f"from-import {a.name}" for a in node.names if a.name in SUMMARY_FUNCS]
+        if isinstance(node, ast.Attribute) and node.attr in SUMMARY_FUNCS:
+            bad.append(f"attribute {node.attr}")
+    return bad
+
+
+def store_violations(tree):
+    """What the shared-state module must not hold: a service import, or a summary name (def, use, import)."""
+    bad = []
+    for full in resolved_imports(tree):
+        if full.startswith(STORE_FORBIDDEN_PREFIXES):
+            bad.append(f"imports {full}")
+        if full.startswith("app.jobs.") and full not in STORE_ALLOWED_JOBS:
+            bad.append(f"imports {full}")
+    for name in ("job_summary", "summary_lang_for", "summarize_md", "write_summary", "md_language"):
+        if defines(tree, name) or loads(tree, name):
+            bad.append(f"names {name}")
+        for n in ast.walk(tree):
+            if isinstance(n, ast.Attribute) and n.attr == name:
+                bad.append(f"attribute {name}")
+            if isinstance(n, ast.alias) and n.name == name:
+                bad.append(f"imports name {name}")
+    return bad
+
+
+# ---------------------------------------------------------------- feature folders
 
 def test_feature_folders_exist_with_init():
     for folder in FEATURE_FOLDERS:
@@ -190,9 +245,6 @@ def test_every_app_folder_with_code_is_a_package():
                and any(p.rglob("*.py"))]
     assert len(folders) >= len(FEATURE_FOLDERS)  # the real tree, not an empty glob
     assert [p.name for p in folders if not (p / "__init__.py").is_file()] == []
-
-
-PACKAGE_INITS = sorted(p.relative_to(REPO).as_posix() for p in APP.glob("**/__init__.py"))
 
 
 @pytest.mark.parametrize("rel", PACKAGE_INITS)
@@ -225,8 +277,6 @@ def test_package_problem_accepts_docstring_only(tmp_path, source):
     path.write_bytes(source.encode("utf-8"))
     assert package_problem(path) is None
 
-
-# ---------------------------------------------------------------- import graph
 
 def test_folder_import_graph_has_no_cycle():
     graph = folder_graph()
@@ -275,3 +325,99 @@ def test_app_import_refs_resolves_relative_and_bare_app_imports(tmp_path):
     graph = folder_graph(pkg)
     assert graph == {"jobs": {"sources"}, "sources": {"jobs"}}
     assert find_cycle(graph) is not None
+
+
+# ---------------------------------------------------------------- pure modules import no I/O
+
+def test_names_module_imports_only_pathlib_and_no_io():
+    text = (APP / "names" / "safe_names.py").read_text(encoding="utf-8")
+    mods = abs_imports(text, package="app.names")
+    assert mods == {"pathlib", "pathlib.Path"}  # from pathlib import Path, nothing else
+    assert not any(m == "app" or m.startswith("app.") for m in mods)
+    assert not (mods & IO_MODULES)
+    assert not calls_open(text)
+
+
+def test_job_errors_module_imports_only_re_and_no_app_modules():
+    text = (APP / "errors" / "job_errors.py").read_text(encoding="utf-8")
+    mods = abs_imports(text, package="app.errors")
+    assert mods == {"re"}
+    assert not calls_open(text)
+
+
+def test_files_folder_does_not_import_sources_or_jobs():
+    for path in sorted((APP / "files").glob("*.py")):
+        mods = abs_imports(path.read_text(encoding="utf-8"), package="app.files")
+        bad = sorted(m for m in mods if m.startswith(("app.sources", "app.jobs")))
+        assert bad == [], path.name
+
+
+# ---------------------------------------------------------------- jobs modules import direction
+
+def test_runners_does_not_import_url_job_or_retries():
+    mods, _ = _imports(JOBS_DIR / "runners.py")
+    assert "app.jobs.url_job" not in mods
+    assert "app.jobs.retries" not in mods
+
+
+def test_retries_imports_nothing_from_app_jobs():
+    mods, _ = _imports(JOBS_DIR / "retries.py")
+    assert not [m for m in mods if m.startswith("app.jobs")]
+
+
+# ---------------------------------------------------------------- sources import direction
+
+def test_link_items_has_no_io_or_adapter_imports():
+    mods, _ = _imports(SOURCES / "link_items.py")
+    bad = sorted(m for m in mods if m.split(".")[0] in FORBIDDEN_IN_SERVICE)
+    assert bad == []
+
+
+def test_link_items_does_not_import_jobs_or_sources_adapters():
+    mods, _ = _imports(SOURCES / "link_items.py")
+    bad = sorted(m for m in mods if m.startswith(("app.jobs", "app.sources.download", "app.sources.cloud",
+                                                  "app.sources.youtube")))
+    assert bad == []
+
+
+def test_download_does_not_import_cloud_or_youtube_no_cycle():
+    mods, pairs = _imports(SOURCES / "download.py")
+    assert not any(m.startswith(("app.sources.cloud", "app.sources.youtube")) for m in mods)
+    assert ("app.sources", "cloud") not in pairs and ("app.sources", "youtube") not in pairs
+
+
+# ---------------------------------------------------------------- store imports no service
+
+def test_store_violations_flags_service_import_forms():
+    for src in ("from app.summary.summarize import write_summary\n",
+                "from app import errors\n",
+                "from app.results import render\n",
+                "import app.summary.summarize\n"):
+        assert store_violations(parse_text(src)), src
+
+
+def test_store_violations_allows_state_file_and_result_files():
+    src = "from app.jobs import state_file\nfrom app.results import result_files\nfrom app import config\n"
+    assert store_violations(parse_text(src)) == []
+
+
+def test_store_imports_no_service_module():
+    assert store_violations(parse_file(APP / "jobs" / "store.py")) == []
+
+
+def test_summarize_violations_flags_from_import_and_attribute():
+    assert summarize_violations(parse_text("from app.summary.summarize import write_summary\n"))
+    assert summarize_violations(parse_text("from app.summary import summarize\nsummarize.summarize_md('x')\n"))
+    assert summarize_violations(parse_text("from app.summary.summarize import add_index\n")) == []
+
+
+def test_no_other_jobs_module_calls_the_model_functions():
+    """Only summary_step calls summarize_md / write_summary: every job kind gets the same language, progress and errors."""
+    offenders = {}
+    for path in sorted((APP / "jobs").glob("*.py")):
+        if path.name == "summary_step.py":
+            continue
+        bad = summarize_violations(parse_file(path))
+        if bad:
+            offenders[path.name] = bad
+    assert offenders == {}

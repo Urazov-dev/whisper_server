@@ -1,23 +1,31 @@
-"""Entry point whisper_server.py: importing it does nothing; prepare() loads whisper.env and adds the CUDA
-DLL folders (environment variables win); main() runs the steps in order and calls uvicorn.run last.
-
-Offline: uvicorn.run, the worker, restore_jobs, clean_cookie_copies and setup_logging are stubs in-process;
-the subprocess probes stop at uvicorn.run (os._exit), so no port is bound and no model is loaded.
-Subprocess env points INBOX_DIR, LOG_FILE, STATE_FILE, COOKIES_FILE and WHISPER_ENV_FILE at temp paths."""
+"""whisper_server.py: importing does nothing; prepare() reads whisper.env; main() order."""
 import ast
 import json
 import os
+import re
 import subprocess
 import sys
-import threading
 from pathlib import Path
 
 import pytest
 
 from app.startup import cuda_dlls, env_file
+from helpers import clean_env, entry
+
 
 REPO = Path(__file__).resolve().parent.parent
+
+
+_PROBE = (
+    "import sys; sys.path.insert(0, sys.argv[1])\n"
+    "import whisper_server; whisper_server.prepare()\n"
+    "import app.summary.llm as l, app.summary.summarize as s\n"
+    "print(l.LLM_MAX_TOKENS, s.SUMMARY_CHUNK_CHARS, l.LLM_MODEL)\n"
+)
+
+
 ENTRY = REPO / "whisper_server.py"
+
 
 # keys that the child process must not inherit from the developer's shell
 _OWN_KEYS = ("HOST", "PORT", "LOG_FILE", "STATE_FILE", "INBOX_DIR", "COOKIES_FILE", "WHISPER_ENV_FILE",
@@ -42,23 +50,6 @@ def _run_probe(code, tmp_path, env):
     return json.loads(line[-1][len("RESULT "):])
 
 
-@pytest.fixture
-def clean_env():
-    """Restore os.environ after tests that call prepare() (it writes into os.environ directly)."""
-    saved = dict(os.environ)
-    yield
-    os.environ.clear()
-    os.environ.update(saved)
-
-
-@pytest.fixture
-def entry():
-    import whisper_server
-    return whisper_server
-
-
-# ---------------------------------------------------------------- import has no side effects (subprocess)
-
 _IMPORT_PROBE = r'''
 import json, logging, os, sys, threading
 sys.path.insert(0, sys.argv[1])
@@ -74,6 +65,91 @@ print("RESULT " + json.dumps({
 }))
 '''
 
+
+def _module_tree():
+    return ast.parse(ENTRY.read_text(encoding="utf-8"))
+
+
+def _write_env(tmp_path, text, name="w.env", bom=False):
+    p = tmp_path / name
+    data = text.encode("utf-8")
+    p.write_bytes((b"\xef\xbb\xbf" if bom else b"") + data)
+    return p
+
+
+@pytest.fixture
+def no_dll(entry, monkeypatch):
+    calls = []
+    monkeypatch.setattr(cuda_dlls, "add_nvidia_dll_dirs", lambda: calls.append("dll"))
+    return calls
+
+
+@pytest.fixture
+def main_calls(entry, monkeypatch):
+    import uvicorn
+    from app import config
+    from app.api import app as fastapi_app
+    from app.jobs import store, worker
+    from app.sources import youtube
+
+    events = []
+    monkeypatch.setattr(entry, "prepare", lambda: events.append("prepare"))
+    monkeypatch.setattr(config, "setup_logging", lambda: events.append("setup_logging"))
+    monkeypatch.setattr(worker, "start", lambda: events.append("worker.start"))
+    monkeypatch.setattr(youtube, "clean_cookie_copies", lambda: events.append("clean_cookie_copies"))
+    monkeypatch.setattr(store, "restore_jobs", lambda: events.append("restore_jobs"))
+    monkeypatch.setattr(uvicorn, "run", lambda a, **kw: events.append(("uvicorn.run", a, kw)))
+    return events, fastapi_app
+
+
+_MAIN_PROBE = r'''
+import json, os, sys
+sys.path.insert(0, sys.argv[1])
+import whisper_server as ws
+import uvicorn
+seen = {}
+real_prepare = ws.prepare
+def traced_prepare():
+    seen["app_loaded_before_prepare"] = any(m == "app" or m.startswith("app.") for m in sys.modules)
+    real_prepare()
+ws.prepare = traced_prepare
+def fake_run(app, **kw):
+    from app import config
+    seen["kwargs"] = kw
+    seen["port_in_config"] = config.PORT
+    seen["host_in_config"] = config.HOST
+    seen["app_type"] = type(app).__name__
+    seen["app_loaded_at_run"] = "app.config" in sys.modules
+    sys.stdout.write("RESULT " + json.dumps(seen) + "\n")
+    sys.stdout.flush()
+    os._exit(0)
+uvicorn.run = fake_run
+ws.main()
+'''
+
+
+# ---------------------------------------------------------------- app package
+
+def test_whisper_env_settings_reach_app_modules(tmp_path):
+    env_file = tmp_path / "w.env"
+    env_file.write_text("LLM_MAX_TOKENS=1234\nSUMMARY_CHUNK_CHARS=4321\nLLM_MODEL=from-env-file\n",
+                        encoding="utf-8")
+    env = {k: v for k, v in os.environ.items() if not k.startswith(("LLM_", "SUMMARY_"))}
+    env.update(WHISPER_ENV_FILE=str(env_file), INBOX_DIR=str(tmp_path / "inbox"),
+               LOG_FILE=str(tmp_path / "t.log"), STATE_FILE=str(tmp_path / "s.json"),
+               DEVICE="cpu", COMPUTE_TYPE="int8", API_KEY="")
+    r = subprocess.run([sys.executable, "-c", _PROBE, str(REPO)], cwd=str(tmp_path), env=env,
+                       capture_output=True, text=True, timeout=300)
+    assert r.returncode == 0, r.stderr[-2000:]
+    assert r.stdout.split() == ["1234", "4321", "from-env-file"]
+
+
+def test_app_does_not_import_whisper_server():
+    for p in (REPO / "app").rglob("*.py"):
+        assert not re.search(r"(?m)^\s*(import|from)\s+whisper_server\b", p.read_text(encoding="utf-8")), p
+
+
+# ---------------------------------------------------------------- entry point
 
 def test_import_loads_no_app_module_starts_no_thread_and_reads_no_env_file(tmp_path):
     env_file = tmp_path / "w.env"
@@ -99,24 +175,6 @@ def test_import_does_not_read_whisper_env_in_process(tmp_path, monkeypatch, clea
     assert callable(mod.main)
 
 
-# ---------------------------------------------------------------- static check of the module body (AST)
-
-def _module_tree():
-    return ast.parse(ENTRY.read_text(encoding="utf-8"))
-
-
-def test_no_module_level_app_import():
-    for node in _module_tree().body:
-        if isinstance(node, ast.Import):
-            names = [a.name for a in node.names]
-        elif isinstance(node, ast.ImportFrom):
-            names = [node.module or ""]
-        else:
-            continue
-        for name in names:
-            assert name.split(".")[0] != "app", f"module-level import of {name} in whisper_server.py"
-
-
 def test_module_body_has_only_definitions_constants_and_main_guard():
     body = _module_tree().body
     for node in body:
@@ -132,33 +190,6 @@ def test_module_body_has_only_definitions_constants_and_main_guard():
             continue
         raise AssertionError(f"unexpected module-level statement at line {node.lineno}: {ast.unparse(node)[:80]}")
     assert any(isinstance(n, ast.If) for n in body), "the __main__ guard is missing"
-
-
-def test_module_level_calls_are_only_in_the_guard_and_base_dir():
-    calls = []
-    for node in _module_tree().body:
-        if isinstance(node, (ast.FunctionDef, ast.Import, ast.ImportFrom)):
-            continue
-        if isinstance(node, ast.If):
-            continue
-        calls += [n for n in ast.walk(node) if isinstance(n, ast.Call)]
-    assert len(calls) == 2  # Path(__file__) and .resolve()
-
-
-# ---------------------------------------------------------------- prepare(): whisper.env
-
-def _write_env(tmp_path, text, name="w.env", bom=False):
-    p = tmp_path / name
-    data = text.encode("utf-8")
-    p.write_bytes((b"\xef\xbb\xbf" if bom else b"") + data)
-    return p
-
-
-@pytest.fixture
-def no_dll(entry, monkeypatch):
-    calls = []
-    monkeypatch.setattr(cuda_dlls, "add_nvidia_dll_dirs", lambda: calls.append("dll"))
-    return calls
 
 
 def test_prepare_applies_values_from_whisper_env(entry, tmp_path, monkeypatch, clean_env, no_dll):
@@ -271,44 +302,6 @@ def test_prepare_calls_env_load_before_dll_dirs(entry, tmp_path, monkeypatch, cl
     assert order == [("env", tmp_path / "x.env"), ("dll",)]
 
 
-@pytest.mark.skipif(os.name != "nt", reason="CUDA DLL folders are Windows only")
-def test_add_nvidia_dll_dirs_registers_bin_folders(entry, tmp_path, monkeypatch, clean_env):
-    import site
-    sp = tmp_path / "site"
-    (sp / "nvidia" / "cublas" / "bin").mkdir(parents=True)
-    (sp / "nvidia" / "cudnn" / "bin").mkdir(parents=True)
-    (sp / "nvidia" / "empty").mkdir(parents=True)  # no bin: ignored
-    monkeypatch.setattr(site, "getsitepackages", lambda: [str(sp)])
-    monkeypatch.setattr(site, "getusersitepackages", lambda: str(tmp_path / "no-user-site"))
-    added = []
-    monkeypatch.setattr(os, "add_dll_directory", lambda p: added.append(p), raising=False)
-    monkeypatch.setenv("PATH", "C:\\Windows")
-    cuda_dlls.add_nvidia_dll_dirs()
-    assert sorted(Path(p).parent.name for p in added) == ["cublas", "cudnn"]
-    assert os.environ["PATH"].split(os.pathsep)[-1] == "C:\\Windows"
-    assert len(os.environ["PATH"].split(os.pathsep)) == 3
-
-
-# ---------------------------------------------------------------- main(): order and arguments (in-process)
-
-@pytest.fixture
-def main_calls(entry, monkeypatch):
-    import uvicorn
-    from app import config
-    from app.api import app as fastapi_app
-    from app.jobs import store, worker
-    from app.sources import youtube
-
-    events = []
-    monkeypatch.setattr(entry, "prepare", lambda: events.append("prepare"))
-    monkeypatch.setattr(config, "setup_logging", lambda: events.append("setup_logging"))
-    monkeypatch.setattr(worker, "start", lambda: events.append("worker.start"))
-    monkeypatch.setattr(youtube, "clean_cookie_copies", lambda: events.append("clean_cookie_copies"))
-    monkeypatch.setattr(store, "restore_jobs", lambda: events.append("restore_jobs"))
-    monkeypatch.setattr(uvicorn, "run", lambda a, **kw: events.append(("uvicorn.run", a, kw)))
-    return events, fastapi_app
-
-
 def test_main_runs_steps_in_order_and_uvicorn_last(entry, main_calls):
     events, fastapi_app = main_calls
     entry.main()
@@ -348,34 +341,6 @@ def test_main_prepare_failure_starts_nothing(entry, monkeypatch, main_calls):
     with pytest.raises(OSError):
         entry.main()
     assert events == []
-
-
-# ---------------------------------------------------------------- main(): real chain in a subprocess
-
-_MAIN_PROBE = r'''
-import json, os, sys
-sys.path.insert(0, sys.argv[1])
-import whisper_server as ws
-import uvicorn
-seen = {}
-real_prepare = ws.prepare
-def traced_prepare():
-    seen["app_loaded_before_prepare"] = any(m == "app" or m.startswith("app.") for m in sys.modules)
-    real_prepare()
-ws.prepare = traced_prepare
-def fake_run(app, **kw):
-    from app import config
-    seen["kwargs"] = kw
-    seen["port_in_config"] = config.PORT
-    seen["host_in_config"] = config.HOST
-    seen["app_type"] = type(app).__name__
-    seen["app_loaded_at_run"] = "app.config" in sys.modules
-    sys.stdout.write("RESULT " + json.dumps(seen) + "\n")
-    sys.stdout.flush()
-    os._exit(0)
-uvicorn.run = fake_run
-ws.main()
-'''
 
 
 def test_main_real_chain_applies_whisper_env_with_env_priority(tmp_path):

@@ -1,9 +1,4 @@
-"""Logging is configured by an explicit call, not at import: app.config adds no handler and opens no LOG_FILE
-on import; setup_logging() adds console + rotating file (or console only when LOG_FILE is empty), INFO level,
-and the _QuietPolling filter on uvicorn.access exactly once.
-
-The handler checks run in a fresh subprocess: pytest keeps its own handlers on the root logger, so
-basicConfig in-process would be a no-op and prove nothing. The filter checks are in-process (pure function)."""
+"""app/config.py: logging is set up by an explicit call, the quiet polling filter."""
 import json
 import logging
 import os
@@ -13,7 +8,9 @@ from pathlib import Path
 
 import pytest
 
+
 REPO = Path(__file__).resolve().parent.parent
+
 
 _OWN_KEYS = ("HOST", "PORT", "LOG_FILE", "STATE_FILE", "INBOX_DIR", "COOKIES_FILE", "WHISPER_ENV_FILE",
              "DEVICE", "COMPUTE_TYPE", "API_KEY", "LLM_URL")
@@ -37,8 +34,6 @@ def _run(code, cwd, env):
     return json.loads(line[-1][len("RESULT "):])
 
 
-# ---------------------------------------------------------------- import of app.config: no logging side effects
-
 _IMPORT_PROBE = r'''
 import json, logging, sys
 sys.path.insert(0, sys.argv[1])
@@ -51,24 +46,6 @@ print("RESULT " + json.dumps({
 }))
 '''
 
-
-def test_importing_app_config_adds_no_root_handler_and_no_access_filter(tmp_path):
-    log_file = tmp_path / "never.log"
-    res = _run(_IMPORT_PROBE, tmp_path, _child_env(tmp_path, LOG_FILE=str(log_file)))
-    assert res["root_handlers"] == []
-    assert res["access_filters"] == []
-    assert res["log_file"] == str(log_file)
-    assert not log_file.exists(), "LOG_FILE must not be opened at import"
-
-
-def test_default_log_file_is_next_to_the_code_and_not_created_by_import(tmp_path):
-    env = _child_env(tmp_path)  # LOG_FILE is not in env: the default applies (the probe never calls setup_logging)
-    res = _run(_IMPORT_PROBE, tmp_path, env)
-    assert res["log_file"] == str(REPO / "whisper.log")
-    assert res["root_handlers"] == []
-
-
-# ---------------------------------------------------------------- setup_logging() in a fresh process
 
 _SETUP_PROBE = r'''
 import json, logging, sys
@@ -86,6 +63,32 @@ print("RESULT " + json.dumps({
     "polling_filters": sum(1 for f in access.filters if isinstance(f, config._QuietPolling)),
 }))
 '''
+
+
+def _record(msg, args=None):
+    return logging.LogRecord("uvicorn.access", logging.INFO, __file__, 1, msg, args, None)
+
+
+@pytest.fixture
+def quiet_filter():
+    from app import config
+    return config._QuietPolling()
+
+
+def test_importing_app_config_adds_no_root_handler_and_no_access_filter(tmp_path):
+    log_file = tmp_path / "never.log"
+    res = _run(_IMPORT_PROBE, tmp_path, _child_env(tmp_path, LOG_FILE=str(log_file)))
+    assert res["root_handlers"] == []
+    assert res["access_filters"] == []
+    assert res["log_file"] == str(log_file)
+    assert not log_file.exists(), "LOG_FILE must not be opened at import"
+
+
+def test_default_log_file_is_next_to_the_code_and_not_created_by_import(tmp_path):
+    env = _child_env(tmp_path)  # LOG_FILE is not in env: the default applies (the probe never calls setup_logging)
+    res = _run(_IMPORT_PROBE, tmp_path, env)
+    assert res["log_file"] == str(REPO / "whisper.log")
+    assert res["root_handlers"] == []
 
 
 def test_setup_logging_creates_file_writes_info_and_is_idempotent(tmp_path):
@@ -115,18 +118,6 @@ def test_setup_logging_log_file_in_missing_folder_fails_loudly(tmp_path):
                        env=_child_env(tmp_path, LOG_FILE=str(bad)), capture_output=True, encoding="utf-8", errors="replace", timeout=300)
     assert r.returncode != 0
     assert "FileNotFoundError" in r.stderr or "No such file" in r.stderr
-
-
-# ---------------------------------------------------------------- _QuietPolling filter (pure, in-process)
-
-def _record(msg, args=None):
-    return logging.LogRecord("uvicorn.access", logging.INFO, __file__, 1, msg, args, None)
-
-
-@pytest.fixture
-def quiet_filter():
-    from app import config
-    return config._QuietPolling()
 
 
 def test_quiet_polling_drops_job_list_and_health_polls(quiet_filter):

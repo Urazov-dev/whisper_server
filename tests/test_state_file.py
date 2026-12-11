@@ -3,28 +3,15 @@
 Everything works on tmp_path. The replace and the retry pause are faked inside state_file only
 (a fake module object): the global time.sleep and os.replace are never patched, because background
 threads of the test session use them too (see PROJECT_CONTEXT.md §14)."""
-import ast
 import json
-import logging
 import os
-import queue
 from datetime import datetime
 from pathlib import Path
 
 import pytest
 
-from app import config
-from app.jobs import state_file, store
-
-
-class FakeTime:
-    """Stands in for the time module inside state_file: records the pauses instead of sleeping."""
-
-    def __init__(self):
-        self.sleeps = []
-
-    def sleep(self, seconds):
-        self.sleeps.append(seconds)
+from app.jobs import state_file
+from helpers import FlakyRead, fake_time, locked_error, make_job, permission_error, saved_text
 
 
 class FlakyReplace:
@@ -41,44 +28,6 @@ class FlakyReplace:
             raise self.make_exc()
         os.replace(src, dst)  # the real function: os.replace itself is not patched
 
-
-@pytest.fixture
-def fake_time(monkeypatch):
-    """Replaces the time module as seen by state_file only."""
-    ft = FakeTime()
-    monkeypatch.setattr(state_file, "time", ft)
-    return ft
-
-
-@pytest.fixture
-def store_state(monkeypatch, tmp_path):
-    """store.py pointed at its own state file and an empty queue; JOBS is restored afterwards."""
-    path = tmp_path / "jobs_state.json"
-    monkeypatch.setattr(config, "STATE_FILE", str(path))
-    monkeypatch.setattr(store, "JOB_QUEUE", queue.Queue())
-    monkeypatch.setattr(config, "INBOX_DIR", str(tmp_path / "inbox"))
-    monkeypatch.setattr(store, "_state_unread", False)
-    monkeypatch.setattr(store, "_state_held_logged", False)
-    with store.JOBS_LOCK:
-        before = dict(store.JOBS)
-        store.JOBS.clear()
-    yield path
-    with store.JOBS_LOCK:
-        store.JOBS.clear()
-        store.JOBS.update(before)
-
-
-def make_job(jid, status="queued", **kw):
-    job = {"id": jid, "status": status, "path": f"C:\\media\\{jid}.mp3", "created": "2026-12-01T10:00:00"}
-    job.update(kw)
-    return job
-
-
-def permission_error():
-    return PermissionError(13, "Access is denied", None, 5)
-
-
-# ---------------------------------------------------------------- round trip and reading
 
 def test_round_trip_keeps_cyrillic_as_text(tmp_path):
     path = str(tmp_path / "jobs_state.json")
@@ -201,8 +150,6 @@ def test_write_unserializable_job_raises_before_touching_disk(tmp_path):
     assert not Path(str(path) + ".tmp").exists()
 
 
-# ---------------------------------------------------------------- quarantine
-
 def test_quarantine_renames_broken_file_to_bad(tmp_path):
     path = tmp_path / "jobs_state.json"
     path.write_text("{broken", encoding="utf-8")
@@ -236,8 +183,6 @@ def test_quarantine_failure_is_ignored(monkeypatch, tmp_path):
     state_file.quarantine(str(path))  # swallowed, the file stays where it is
     assert path.exists()
 
-
-# ---------------------------------------------------------------- replace retries
 
 def test_transient_permission_error_is_retried(monkeypatch, fake_time, tmp_path):
     path = str(tmp_path / "jobs_state.json")
@@ -296,122 +241,6 @@ def test_write_failure_keeps_previous_file(monkeypatch, fake_time, tmp_path):
     with pytest.raises(OSError):
         state_file.write_jobs(path, [make_job("new")], "t2")
     assert Path(path).read_text(encoding="utf-8") == before
-
-
-# ---------------------------------------------------------------- store uses the adapter
-
-def test_store_has_no_file_writing_code_left():
-    # the retry helper and the json import moved to state_file; store must not keep its own copies
-    assert not hasattr(store, "_replace_with_retry")
-    assert not hasattr(store, "json")
-    tree = ast.parse(Path(store.__file__).read_text(encoding="utf-8"))
-    names = {n.attr for n in ast.walk(tree) if isinstance(n, ast.Attribute)}
-    assert "dumps" not in names
-    assert "replace" not in names
-    assert "fsync" not in names
-
-
-def test_save_jobs_goes_through_state_file(monkeypatch, store_state):
-    calls = []
-    monkeypatch.setattr(state_file, "write_jobs", lambda path, jobs, saved: calls.append((path, jobs, saved)))
-    with store.JOBS_LOCK:
-        store.JOBS["q1"] = make_job("q1", status="done")
-        store.JOBS["r1"] = make_job("r1", status="removed")  # not persisted
-    store.save_jobs()
-    assert len(calls) == 1
-    path, jobs, saved = calls[0]
-    assert path == str(store_state)
-    assert [j["id"] for j in jobs] == ["q1"]
-    assert isinstance(saved, str) and saved
-
-
-def test_save_then_restore_round_trip(store_state):
-    with store.JOBS_LOCK:
-        store.JOBS["d1"] = make_job("d1", status="done", outputs=["C:\\out\\ж.md"])
-    store.save_jobs()
-    with store.JOBS_LOCK:
-        store.JOBS.clear()
-    assert store.restore_jobs() == 0  # done job comes back, nothing to resume
-    with store.JOBS_LOCK:
-        assert store.JOBS["d1"]["outputs"] == ["C:\\out\\ж.md"]
-
-
-def test_save_jobs_logs_and_does_not_raise_when_folder_missing(store_state, caplog, tmp_path, monkeypatch):
-    monkeypatch.setattr(config, "STATE_FILE", str(tmp_path / "missing_dir" / "jobs_state.json"))
-    with store.JOBS_LOCK:
-        store.JOBS["q1"] = make_job("q1")
-    with caplog.at_level(logging.ERROR, logger="whisper"):
-        store.save_jobs()  # must not raise outward
-    assert "Cannot save job state" in caplog.text
-
-
-def test_restore_missing_file_returns_zero_without_bad(store_state):
-    assert not store_state.exists()
-    assert store.restore_jobs() == 0
-    assert not Path(str(store_state) + ".bad").exists()
-
-
-def test_restore_empty_jobs_list_returns_zero_and_keeps_file(store_state):
-    store_state.write_text('{"version": 1, "jobs": []}', encoding="utf-8")
-    assert store.restore_jobs() == 0
-    assert store_state.exists()
-    assert not Path(str(store_state) + ".bad").exists()
-
-
-@pytest.mark.parametrize("content", [
-    "{broken json",
-    '{"version": 1, "jobs": "not a list"}',
-    "[1, 2]",
-])
-def test_restore_broken_file_is_quarantined(store_state, caplog, content):
-    store_state.write_text(content, encoding="utf-8")
-    with caplog.at_level(logging.ERROR, logger="whisper"):
-        assert store.restore_jobs() == 0
-    assert not store_state.exists()
-    bad = Path(str(store_state) + ".bad")
-    assert bad.read_text(encoding="utf-8") == content
-    assert "renaming it to .bad" in caplog.text
-
-
-def test_restore_skips_non_dict_and_bad_ids_but_resumes_queued(store_state):
-    saved = [
-        "junk",
-        {"id": 5, "status": "queued"},          # id is not a string
-        make_job("ok1", status="queued"),
-        make_job("ok2", status="running"),       # interrupted: resumed
-    ]
-    store_state.write_text(json.dumps({"version": 1, "jobs": saved}, ensure_ascii=False), encoding="utf-8")
-    assert store.restore_jobs() == 2
-    with store.JOBS_LOCK:
-        assert set(store.JOBS) == {"ok1", "ok2"}
-        assert store.JOBS["ok2"]["resumed"] == 1
-    assert store.JOB_QUEUE.qsize() == 2
-
-
-# ---------------------------------------------------------------- read retries (state_file._read_text patched)
-
-class FlakyRead:
-    """Stands in for state_file._read_text: raises `make_exc()` for the first `failures` calls, then returns text."""
-
-    def __init__(self, failures, make_exc, text):
-        self.failures = failures
-        self.make_exc = make_exc
-        self.text = text
-        self.calls = 0
-
-    def __call__(self, path):
-        self.calls += 1
-        if self.calls <= self.failures:
-            raise self.make_exc()
-        return self.text
-
-
-def locked_error():
-    return PermissionError(13, "The process cannot access the file", None, 32)
-
-
-def saved_text(*jobs):
-    return json.dumps({"version": 1, "saved": "t", "jobs": list(jobs)}, ensure_ascii=False)
 
 
 def test_read_transient_errors_then_success_returns_jobs(monkeypatch, fake_time, tmp_path):
@@ -504,8 +333,6 @@ def test_read_decode_error_is_value_error_and_not_retried(monkeypatch, fake_time
     assert fake_time.sleeps == []
 
 
-# ---------------------------------------------------------------- read: invalid bytes and top-level shapes
-
 @pytest.mark.parametrize("raw", [
     b"\xff\xfe{\x00",                                       # UTF-16 LE start, not UTF-8
     b'{"version": 1, "jobs": [{"id": "\xd0"}]}',            # truncated multi-byte sequence inside a value
@@ -538,110 +365,6 @@ def test_read_utf8_bom_state_file_is_accepted(tmp_path):
     assert [j["id"] for j in state_file.read_jobs(str(path))] == ["bom1"]
 
 
-# ---------------------------------------------------------------- restore_jobs: unreadable state file
-
-def test_restore_keeps_file_on_persistent_permission_error(monkeypatch, fake_time, store_state, caplog):
-    store_state.write_text(saved_text(make_job("keep1", status="queued")), encoding="utf-8")
-    before = store_state.read_bytes()
-    flaky = FlakyRead(10**6, locked_error, "")
-    monkeypatch.setattr(state_file, "_read_text", flaky)
-    with caplog.at_level(logging.ERROR, logger="whisper"):
-        assert store.restore_jobs() == 0
-    assert flaky.calls == 10
-    assert store_state.read_bytes() == before  # untouched
-    assert not Path(str(store_state) + ".bad").exists()
-    assert store.JOB_QUEUE.qsize() == 0
-    with store.JOBS_LOCK:
-        assert store.JOBS == {}
-    assert "keeping the file" in caplog.text
-
-
-def test_restore_transient_lock_then_success_resumes_jobs(monkeypatch, fake_time, store_state):
-    store_state.write_text(saved_text(make_job("w1", status="queued"), make_job("w2", status="running")),
-                           encoding="utf-8")
-    real = state_file._read_text  # real read after the faked lock is released
-    calls = {"n": 0}
-
-    def locked_then_real(path):
-        calls["n"] += 1
-        if calls["n"] <= 4:
-            raise locked_error()
-        return real(path)
-
-    monkeypatch.setattr(state_file, "_read_text", locked_then_real)
-    assert store.restore_jobs() == 2
-    assert calls["n"] == 5
-    assert fake_time.sleeps == [0.2] * 4
-    with store.JOBS_LOCK:
-        assert set(store.JOBS) == {"w1", "w2"}
-
-
-def test_restore_oserror_does_not_quarantine(monkeypatch, fake_time, store_state):
-    store_state.write_text(saved_text(make_job("n1")), encoding="utf-8")
-    monkeypatch.setattr(state_file, "_read_text", FlakyRead(10**6, lambda: OSError(5, "EIO"), ""))
-    assert store.restore_jobs() == 0
-    assert store_state.exists()
-    assert not Path(str(store_state) + ".bad").exists()
-
-
-def test_restore_invalid_utf8_is_quarantined(store_state, caplog):
-    store_state.write_bytes(b'{"version": 1, "jobs": [{"id": "\xff"}]}')
-    with caplog.at_level(logging.ERROR, logger="whisper"):
-        assert store.restore_jobs() == 0
-    assert not store_state.exists()
-    assert Path(str(store_state) + ".bad").read_bytes() == b'{"version": 1, "jobs": [{"id": "\xff"}]}'
-    assert "renaming it to .bad" in caplog.text
-
-
-def test_restore_top_level_list_is_quarantined(store_state):
-    store_state.write_text('[{"id": "x", "status": "queued"}]', encoding="utf-8")
-    assert store.restore_jobs() == 0
-    assert not store_state.exists()
-    assert Path(str(store_state) + ".bad").exists()
-
-
-def test_locked_state_is_set_aside_before_next_save(monkeypatch, fake_time, store_state):
-    store_state.write_text(saved_text(make_job("old1", status="queued")), encoding="utf-8")
-    real = state_file._read_text
-    monkeypatch.setattr(state_file, "_read_text", FlakyRead(10**6, locked_error, ""))
-    assert store.restore_jobs() == 0
-    assert store_state.exists()  # not quarantined, not touched
-    # the lock is released (the real reader is back); a new job is submitted before the old one was read
-    monkeypatch.setattr(state_file, "_read_text", real)
-    store.add_job(make_job("new1", status="queued"))
-    store.save_jobs()
-    kept = list(store_state.parent.glob("jobs_state.json.locked-*"))
-    assert len(kept) == 1
-    assert [j["id"] for j in state_file.read_jobs(str(kept[0]))] == ["old1"]
-    assert [j["id"] for j in state_file.read_jobs(str(store_state))] == ["new1"]
-    assert store._state_unread is False
-
-
-def test_still_locked_state_is_not_overwritten(monkeypatch, fake_time, store_state):
-    store_state.write_text(saved_text(make_job("old1", status="queued")), encoding="utf-8")
-    real_read, real_replace = state_file._read_text, state_file._replace
-    monkeypatch.setattr(state_file, "_read_text", FlakyRead(10**6, locked_error, ""))
-    assert store.restore_jobs() == 0
-    calls = []
-
-    def held(src, dst):
-        calls.append((src, dst))
-        raise permission_error()
-
-    monkeypatch.setattr(state_file, "_replace", held)
-    store.add_job(make_job("new1", status="queued"))
-    store.save_jobs()
-    assert calls and all(src == str(store_state) and ".locked-" in dst for src, dst in calls)
-    monkeypatch.setattr(state_file, "_read_text", real_read)
-    assert [j["id"] for j in state_file.read_jobs(str(store_state))] == ["old1"]  # the save was skipped
-    assert store._state_unread is True
-    # the lock goes away: the next save sets the file aside and writes
-    monkeypatch.setattr(state_file, "_replace", real_replace)
-    store.save_jobs()
-    assert len(list(store_state.parent.glob("jobs_state.json.locked-*"))) == 1
-    assert [j["id"] for j in state_file.read_jobs(str(store_state))] == ["new1"]
-
-
 def test_set_aside_missing_file_returns_none(tmp_path):
     assert state_file.set_aside(str(tmp_path / "jobs_state.json")) is None
 
@@ -662,19 +385,3 @@ def test_set_aside_picks_a_free_name_in_the_same_second(tmp_path, monkeypatch):
                      "jobs_state.json.locked-20261210-030405_3"]
     assert (tmp_path / names[0]).read_text(encoding="utf-8") == "first"
     assert not path.exists()
-
-
-def test_still_locked_state_is_logged_once(monkeypatch, fake_time, store_state, caplog):
-    store_state.write_text(saved_text(make_job("old1", status="queued")), encoding="utf-8")
-    monkeypatch.setattr(state_file, "_read_text", FlakyRead(10**6, locked_error, ""))
-    assert store.restore_jobs() == 0
-
-    def held(src, dst):
-        raise permission_error()
-
-    monkeypatch.setattr(state_file, "_replace", held)
-    caplog.clear()
-    with caplog.at_level("ERROR", logger="whisper"):
-        for _ in range(3):
-            store.save_jobs()
-    assert sum("still unreadable" in r.getMessage() for r in caplog.records) == 1
