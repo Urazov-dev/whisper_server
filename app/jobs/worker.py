@@ -166,7 +166,10 @@ def _finish_job(job_id, job, stopped, deferred):
     elif job.get("summary") and not _more_summary_jobs():
         unload_llm_async()  # a file or a batch with summaries is done — the text model is no longer needed
     if not unload and config.UNLOAD_AFTER_QUEUE and not store.work_left():
-        models.manager.unload()  # the GPU is shared with the text model; a request being served keeps its model
+        try:
+            models.manager.unload()  # the GPU is shared with the text model; a request being served keeps its model
+        except Exception:
+            log.exception("Whisper was not unloaded after the queue")  # the worker and a waiting caller go on
     if deferred and pdel is None:
         store.JOB_QUEUE.put(job_id)  # a caller waiting for the result (wait) gets it after the summary
     else:

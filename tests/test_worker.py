@@ -2593,8 +2593,9 @@ def test_rerun_while_worker_still_running_does_not_double_queue(ws, monkeypatch)
     ({}, True, 1),
     ({"status": "queued"}, True, 0),
     ({"status": "queued", "retry_at": 9e12}, True, 1),
+    ({"status": "queued", "summary_deferred": True}, True, 0),
     ({}, False, 0),
-], ids=["queue-empty", "next-job-waits", "only-a-blocked-link", "switched-off"])
+], ids=["queue-empty", "next-job-waits", "only-a-blocked-link", "summary-still-to-come", "switched-off"])
 def test_whisper_leaves_the_gpu_when_the_queue_is_empty(ws, monkeypatch, env, other, on, unloads):
     # Risk: Whisper holds 4 GB for half an hour next to the text model, or is loaded again for every file.
     manager = _use_mgr(monkeypatch, ws)
@@ -2605,3 +2606,15 @@ def test_whisper_leaves_the_gpu_when_the_queue_is_empty(ws, monkeypatch, env, ot
     put_live(j)
     worker._finish_job("g1", j, False, False)
     assert manager.unloads == unloads
+
+
+def test_a_failed_unload_after_the_queue_does_not_leave_a_caller_waiting(ws, monkeypatch, env):
+    # Risk: the error ends the worker thread, and no job runs until a restart of the server.
+    manager = _use_mgr(monkeypatch, ws)
+    monkeypatch.setattr(config, "UNLOAD_AFTER_QUEUE", True)
+    monkeypatch.setattr(manager, "unload", lambda *a, **k: 1 / 0)
+    j = job("g1", status="done")
+    put_live(j)
+    done = ws.JOB_EVENTS["g1"] = threading.Event()
+    worker._finish_job("g1", j, False, False)
+    assert done.is_set()

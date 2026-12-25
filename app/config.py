@@ -26,7 +26,7 @@ ALLOWED_MODELS = [m.strip() for m in os.getenv(
 LANGUAGES = [l.strip() for l in os.getenv("LANGUAGES", "ru,en,he").split(",") if l.strip()]
 IDLE_TIMEOUT = int(os.getenv("IDLE_TIMEOUT", "1800"))
 # free VRAM as soon as the queue of jobs is empty; 0 — only after IDLE_TIMEOUT
-UNLOAD_AFTER_QUEUE = os.getenv("UNLOAD_AFTER_QUEUE", "1").strip() not in ("0", "false", "no")
+UNLOAD_AFTER_QUEUE = os.getenv("UNLOAD_AFTER_QUEUE", "1").strip().lower() not in ("0", "false", "no", "off")
 DEVICE = os.getenv("DEVICE", "auto")
 COMPUTE_TYPE = os.getenv("COMPUTE_TYPE", "")
 CPU_THREADS = int(os.getenv("CPU_THREADS", "0"))

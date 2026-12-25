@@ -442,7 +442,7 @@ Hints for terms and names (`prompt`, `hotwords`, glossary files) — section 17.
 - Every 30 s the server checks for idleness. If a model was not used for `IDLE_TIMEOUT` seconds and there are no
   active requests, it is unloaded and the VRAM is freed (checked on an RTX 3090: about 0.7 GB stays after unload).
 - When the last job of the queue is done the model is unloaded at once (`UNLOAD_AFTER_QUEUE`), so the GPU is free for other
-  models. After a direct request (`/v1/audio/transcriptions`) it stays until `IDLE_TIMEOUT`.
+  models; a link that waits for a YouTube block to lift does not keep it. After a direct request (`/v1/audio/transcriptions`) it stays until `IDLE_TIMEOUT`.
 - A model is never unloaded during a transcription, even one that lasts for hours.
 - Manual unload: `curl.exe -X POST http://localhost:9000/unload`.
 - Not enough VRAM: `COMPUTE_TYPE=int8_float16` or the `large-v3-turbo` model.
