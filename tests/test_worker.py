@@ -1340,7 +1340,8 @@ def test_running_local_job_stopped_mid_transcription_by_endpoint(worker_stop_rer
     _wait_status(wait_for, ws, "loc", "stopped")
     job = ws.JOBS["loc"]
     assert eng.produced <= 3  # stop before the fifth segment
-    assert mgr.unloads == 1 and mgr.released == 1  # the model is unloaded from VRAM
+    wait_for(lambda: mgr.unloads == 1, msg="model unloaded from VRAM")  # a moment after the status changes
+    assert mgr.released == 1
     assert not out.exists() or not any(out.iterdir())  # no results
     assert job["stage"] == "" and job["progress"] < 100
     assert "stop_requested" not in job and "planned_outputs" not in job
@@ -2586,3 +2587,21 @@ def test_rerun_while_worker_still_running_does_not_double_queue(ws, monkeypatch)
     assert ws.JOBS["dup1"]["status"] == "queued"
     assert call(ws, "POST", "/v1/jobs/dup1/rerun")["status"] == 200
     assert store.JOB_QUEUE.qsize() == 1
+
+
+@pytest.mark.parametrize("other, on, unloads", [
+    ({}, True, 1),
+    ({"status": "queued"}, True, 0),
+    ({"status": "queued", "retry_at": 9e12}, True, 1),
+    ({}, False, 0),
+], ids=["queue-empty", "next-job-waits", "only-a-blocked-link", "switched-off"])
+def test_whisper_leaves_the_gpu_when_the_queue_is_empty(ws, monkeypatch, env, other, on, unloads):
+    # Risk: Whisper holds 4 GB for half an hour next to the text model, or is loaded again for every file.
+    manager = _use_mgr(monkeypatch, ws)
+    monkeypatch.setattr(config, "UNLOAD_AFTER_QUEUE", on)
+    if other:
+        put_live(job("g2", **other))
+    j = job("g1", status="done")
+    put_live(j)
+    worker._finish_job("g1", j, False, False)
+    assert manager.unloads == unloads

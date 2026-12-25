@@ -5,8 +5,8 @@ LLM_* settings are read from the environment at import: the app package must be 
 whisper.env is loaded in whisper_server.py, otherwise settings from whisper.env silently do not apply.
 Main: TextLLM (ensure / chat / using / unload_if_idle / free_vram_for_whisper), LLMTruncated, the single instance llm.
 Depends on: app.errors.job_errors (JobStopped), the "whisper" logger (same handlers and log file).
-Easy to break: access LLM_* and llm only through the module (llm_mod.LLM_URL), otherwise patches
-in tests do not apply; answer progress depends on SUMMARY_EXPECTED_TOKENS.
+Easy to break: a server with several names (the shared profile) is used but never stopped; access LLM_* and llm
+only through the module (llm_mod.LLM_URL), otherwise patches in tests do not apply; answer progress depends on SUMMARY_EXPECTED_TOKENS.
 """
 import contextlib
 import json
@@ -48,6 +48,17 @@ class LLMTruncated(RuntimeError):
         self.text = text
 
 
+def _names(model):
+    """All names of a served model: `id`, and `aliases` when one server works for several projects."""
+    aliases = model.get("aliases")
+    return [n for n in (model.get("id"), *(aliases if isinstance(aliases, list) else [])) if n]
+
+
+def _shared(ids):
+    """One server under several names belongs to other projects too: never stop or restart it."""
+    return bool(ids) and len(ids) > 1
+
+
 class TextLLM:
     """llama-server client: start the qwen-text profile, ask (streaming, with stop checks),
     unload — only if nobody uses the model right now (neither we nor other clients)."""
@@ -62,17 +73,17 @@ class TextLLM:
             return json.loads(r.read().decode("utf-8"))
 
     def models(self):
-        """Model ids on the port, or None if the server does not answer."""
+        """Model names on the port, or None if the server does not answer."""
         try:
             data = self._get("/v1/models")
         except Exception:
             return None
-        return [m.get("id") for m in data.get("data", []) if isinstance(m, dict)]
+        return list(dict.fromkeys(name for m in data.get("data", []) if isinstance(m, dict) for name in _names(m)))
 
     def n_ctx(self):
         try:
             for m in self._get("/v1/models").get("data", []):
-                if m.get("id") == LLM_MODEL:
+                if LLM_MODEL in _names(m):
                     return int((m.get("meta") or {}).get("n_ctx") or 0) or None
         except Exception:
             pass
@@ -107,6 +118,9 @@ class TextLLM:
         with self._lock:
             ids = self.models()
             if ids and LLM_MODEL in ids:
+                if _shared(ids):
+                    self.full_gpu = False
+                    return
                 if not full_gpu or self.full_gpu or not LLM_BATCH_ARGS or self.active or self.busy():
                     return  # already as needed, no mode set, or the model is answering someone right now
                 log.info("LLM: restarting %s with all layers on GPU", LLM_MODEL)
@@ -197,6 +211,9 @@ class TextLLM:
             if self.active:
                 return False
             ids = self.models()
+            if _shared(ids):
+                self.full_gpu = False  # it sleeps by itself; Whisper fits next to it
+                return False
             if not ids or LLM_MODEL not in ids:
                 return False
             for _ in range(10):  # the server does not drop a request we aborted instantly

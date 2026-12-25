@@ -63,6 +63,8 @@ def clean_jobs(ws, monkeypatch):
     monkeypatch.setattr(url_job, "run_url_job", _noop_job)
     monkeypatch.setattr(importlib.import_module("app.jobs.md_summary"), "run_md_job", _noop_job)
     monkeypatch.setattr(config, "API_KEY", "")
+    # a test that is about something else counts only the unloads it causes itself
+    monkeypatch.setattr(config, "UNLOAD_AFTER_QUEUE", False)
     # llm_mod — the module that really holds the llm instance (the facade does not have it); imported after the env above
     llm_mod = importlib.import_module("app.summary.llm")
     monkeypatch.setattr(llm_mod.llm, "_script", _no_powershell)  # safety net: never run ps1 without a fake
