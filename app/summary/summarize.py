@@ -282,7 +282,7 @@ def add_index(title, text, lang):
             f"| {col_s} | {col_l} | {col_a} | {col_o} |", "|---|---|---|---|"]
     off = len(head) + len(secs) + 1  # lines before the text: header, table rows, blank line
     ends = [s[0] for s in secs[1:]] + [len(lines)]
-    for (i, h, about), end in zip(secs, ends):
+    for (i, h, about), end in zip(secs, ends, strict=False):
         while end > i + 1 and not lines[end - 1].strip():
             end -= 1
         about = about.replace("|", "\\|")

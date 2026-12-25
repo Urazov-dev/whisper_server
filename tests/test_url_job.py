@@ -14,16 +14,55 @@ import app.summary.summarize as summ
 from app import config
 from app.errors.job_errors import JobStopped, YtBlocked
 from app.jobs import retries, runners, store, summary_step, url_job, worker as worker_mod
-from app.jobs.url_job import _UrlRun, _item_key
+from app.jobs.url_job import _item_key, _UrlRun
 from app.sources import download as src_download
 from app.transcription import transcribe as transcribe_mod
 from helpers import (
-    AUDIO, Crash, DE_SEGS, ITEM as ITEM_stop_download, ORIG_RUN_URL, REAL_RUN_URL, Rec, TimeStub, _WS,
-    _idle_worker, _isolate, _real_runners, _wait_status, _ws_module, asgi_call, drain, fake_transcribe,
-    fake_transcribe_summary, fine_progress, isolated, llm_srv, make_job_summary, make_url_job, put_job,
-    put_job_youtube_block, real_runners, record_calls, replace_summary, rerun, run_worker, scripts, sleep_download,
-    state, state_stop_rerun, stop, stop_later, stop_when_chatting, url_env, url_items, url_job_dict,
-    url_job_dict as url_job_dict_stop_rerun, worker_stop_rerun, write_state, youtube_job)
+    _WS,
+    AUDIO,
+    DE_SEGS,
+    ITEM as ITEM_stop_download,
+    ORIG_RUN_URL,
+    REAL_RUN_URL,
+    Crash,
+    Rec,
+    TimeStub,
+    _idle_worker,
+    _isolate,
+    _real_runners,
+    _wait_status,
+    _ws_module,
+    asgi_call,
+    drain,
+    fake_transcribe,
+    fake_transcribe_summary,
+    fine_progress,
+    isolated,
+    llm_srv,
+    make_job_summary,
+    make_url_job,
+    put_job,
+    put_job_youtube_block,
+    real_runners,
+    record_calls,
+    replace_summary,
+    rerun,
+    run_worker,
+    scripts,
+    sleep_download,
+    state,
+    state_stop_rerun,
+    stop,
+    stop_later,
+    stop_when_chatting,
+    url_env,
+    url_items,
+    url_job_dict,
+    url_job_dict as url_job_dict_stop_rerun,
+    worker_stop_rerun,
+    write_state,
+    youtube_job,
+)
 
 
 def marked_transcribe(monkeypatch, fail=(), calls=None):
@@ -93,7 +132,6 @@ ITEMS = [
 
 @pytest.fixture
 def web(state, _ws_module, monkeypatch):
-    ws = _ws_module
     w = FakeWeb([dict(i) for i in ITEMS])
     sleeps = []
 
@@ -362,7 +400,6 @@ def test_url_batch_without_md_summarises_each_item_right_away(ws, url_env, monke
 # ---------------------------------------------------------------- batched mode and resume after a restart
 
 def test_run_url_job_passes_batched_from_job(state, _ws_module, monkeypatch):
-    ws = _ws_module
     seen = []
     monkeypatch.setattr(url_job, "list_url_items", lambda url: ("Видео", [{"rel": "a.mp3", "url": "u"}]))
     monkeypatch.setattr(url_job, "item_audio", lambda it: AUDIO)

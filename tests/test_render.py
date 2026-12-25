@@ -9,7 +9,6 @@ from app.results import render as render_mod
 from app.results.render import _md_body, _md_head, _md_index_rows, _md_paragraphs, render_md
 from helpers import DE_SEGS, UK_SEGS, llm_srv
 
-
 ROW = re.compile(r"^\| (\d+)–(\d+) \| (.+) \|$")
 
 
@@ -235,7 +234,10 @@ def test_render_md_is_deterministic_for_same_segments(duration):
     segs = [seg(0, 2, "раз"), seg(3, 5, "two")]
     a = render_md(segs, info(duration), meta())
     b = render_md(segs, info(duration), meta())
-    strip = lambda t: "\n".join(l for l in t.split("\n") if not l.startswith("transcribed:"))
+
+    def strip(t):
+        return "\n".join(l for l in t.split("\n") if not l.startswith("transcribed:"))
+
     assert strip(a) == strip(b)
     assert render_mod.render("md", segs, info(duration), meta()).startswith("---\n")
 

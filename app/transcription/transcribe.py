@@ -15,8 +15,8 @@ from faster_whisper import BatchedInferencePipeline
 
 import app.summary.llm as llm_mod
 from app import config
-from app.transcription import models
 from app.errors.job_errors import JobStopped
+from app.transcription import models
 
 log = logging.getLogger("whisper")
 

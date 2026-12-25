@@ -33,7 +33,7 @@ os.environ["LLM_URL"] = "http://127.0.0.1:0"
 
 # only after the environment and sys.path: app.config reads settings at import
 from app import config  # noqa: E402
-from app.jobs import runners, url_job
+from app.jobs import runners, url_job  # noqa: E402
 
 
 @pytest.fixture(scope="session")

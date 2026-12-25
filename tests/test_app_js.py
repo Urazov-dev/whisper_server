@@ -12,9 +12,17 @@ import pytest
 from app.errors.job_errors import YtBlocked
 from app.jobs import url_job
 from helpers import (
-    WS, _block_run, _isolate, _real_runners, _ws_module, isolated, llm_srv, put_job_youtube_block, run_worker,
-    youtube_job)
-
+    WS,
+    _block_run,
+    _isolate,
+    _real_runners,
+    _ws_module,
+    isolated,
+    llm_srv,
+    put_job_youtube_block,
+    run_worker,
+    youtube_job,
+)
 
 RUNNER_JS = r"""
 const fs = require('fs');

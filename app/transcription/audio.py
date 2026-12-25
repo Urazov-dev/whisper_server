@@ -14,6 +14,7 @@ from faster_whisper import decode_audio
 
 from app import config
 
+
 def load_audio(path):
     """Decodes any audio/video file into mono 16 kHz float32. ffmpeg if present; otherwise PyAV."""
     if config.FFMPEG:

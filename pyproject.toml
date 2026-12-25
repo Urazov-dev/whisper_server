@@ -1,0 +1,20 @@
+# Tool settings only: the server has no Python package to build.
+[tool.ruff]
+line-length = 120
+target-version = "py312"
+src = [".", "tests"]
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "B"]
+# E741: "l" for a line in short comprehensions is fine here. E501: ruff format wraps the code; what stays longer
+# is prose (module headers are held to 10 lines by tests/test_module_size_guards.py, comments, messages).
+ignore = ["E741", "E501"]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/*" = ["F401", "F811"]  # fixtures are imported by name from tests/helpers.py
+
+[tool.ruff.lint.flake8-bugbear]
+extend-immutable-calls = ["fastapi.File", "fastapi.Form", "fastapi.Header"]  # FastAPI declares parameters this way
+
+[tool.ruff.lint.isort]
+combine-as-imports = true  # one line for several "import x as y" from the same package

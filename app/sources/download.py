@@ -13,8 +13,8 @@ import subprocess
 import threading
 import time
 
-from app.transcription.audio import ffmpeg_cmd, pcm_audio
 from app.errors.job_errors import JobStopped
+from app.transcription.audio import ffmpeg_cmd, pcm_audio
 
 HTTP_TIMEOUT = 60
 BROWSER_UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "

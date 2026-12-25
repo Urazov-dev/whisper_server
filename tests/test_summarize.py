@@ -16,7 +16,6 @@ import app.summary.summarize as summ
 from app.summary import summarize
 from helpers import fine_progress, llm_srv
 
-
 ws = importlib.import_module("server_facade")
 
 

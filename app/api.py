@@ -19,17 +19,16 @@ from fastapi import FastAPI, File, Form, Header, HTTPException, Request, UploadF
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, PlainTextResponse
 from pydantic import BaseModel
 
-from app.transcription import audio as audio_mod, models, transcribe as transcribe_mod
 from app import config
-from app.files import local_files, uploads, web_page as web_page_mod
 from app.auth import check_auth
-from app.results.formats import OUTPUT_FORMATS
-from app.jobs import local_submit, store, worker
+from app.files import local_files, uploads, web_page as web_page_mod
+from app.jobs import local_submit, md_summary_route, store, worker
 from app.jobs.store import JOBS
-from app.jobs import md_summary_route
-from app.results.render import render
 from app.results import result_files
+from app.results.formats import OUTPUT_FORMATS
+from app.results.render import render
 from app.sources.youtube import NotSignedIn, has_cookies, write_cookies_file
+from app.transcription import audio as audio_mod, models, transcribe as transcribe_mod
 
 log = logging.getLogger("whisper")
 app = FastAPI(title="Whisper server")
@@ -99,8 +98,8 @@ def local_transcribe(req: LocalRequest, authorization: str = Header(None)):
             overwrite=req.overwrite, formats=formats, model=model, language=req.language, task=req.task,
             prompt=req.prompt, hotwords=req.hotwords, vad_filter=req.vad_filter, batched=req.batched,
             summary=req.summary, summary_lang=req.summary_lang)
-    except local_submit.NoAudioFiles:
-        raise HTTPException(404, f"No audio/video files in folder: {req.path}")
+    except local_submit.NoAudioFiles as e:
+        raise HTTPException(404, f"No audio/video files in folder: {req.path}") from e
     if req.wait:
         for ev in events:
             ev.wait()
@@ -245,10 +244,10 @@ def put_cookies(req: CookiesRequest, request: Request, origin: str = Header(None
         raise HTTPException(409, "COOKIES_FILE is empty")
     try:
         count = write_cookies_file(req.cookies)
-    except NotSignedIn:  # logged out: do not overwrite the previous cookies
-        raise HTTPException(422, "Not signed in to YouTube")
-    except PermissionError:
-        raise HTTPException(503, "cookies file is busy")
+    except NotSignedIn as e:  # logged out: do not overwrite the previous cookies
+        raise HTTPException(422, "Not signed in to YouTube") from e
+    except PermissionError as e:
+        raise HTTPException(503, "cookies file is busy") from e
     # jobs that hit the block without cookies — start them now
     released = worker.release_blocked(lambda j: j.get("need_cookies"))
     log.info("YouTube cookies updated (%d), %d job(s) released", count, len(released))
@@ -325,7 +324,7 @@ def transcriptions(
         with upload as tmp_path:  # a copy or decode error is the client's file (400)
             audio = audio_mod.load_audio(tmp_path)
     except Exception as e:
-        raise HTTPException(400, f"Cannot decode audio: {e}")
+        raise HTTPException(400, f"Cannot decode audio: {e}") from e
 
     segs, info = transcribe_mod.transcribe_audio(audio, name, language, task, prompt, vad_filter, temperature,
                                   label=f"upload {file.filename}", hotwords=hotwords, batched=batched)

@@ -6,7 +6,6 @@ module, dunder, names not defined in the target) run on synthetic source text.""
 import ast
 from pathlib import Path
 
-
 REPO = Path(__file__).resolve().parent.parent
 
 

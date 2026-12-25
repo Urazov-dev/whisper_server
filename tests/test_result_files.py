@@ -15,7 +15,6 @@ import pytest
 
 from app.results import result_files
 
-
 REPO = Path(__file__).resolve().parent.parent
 
 

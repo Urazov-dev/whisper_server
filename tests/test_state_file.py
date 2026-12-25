@@ -90,14 +90,14 @@ def test_read_jobs_top_level_list_raises(tmp_path):
     # a JSON list has no .get(): the file is broken for this adapter and must raise (not return jobs)
     path = tmp_path / "jobs_state.json"
     path.write_text("[1, 2, 3]", encoding="utf-8")
-    with pytest.raises(Exception):
+    with pytest.raises(Exception):  # noqa: B017 - any error will do
         state_file.read_jobs(str(path))
 
 
 def test_read_jobs_top_level_null_raises(tmp_path):
     path = tmp_path / "jobs_state.json"
     path.write_text("null", encoding="utf-8")
-    with pytest.raises(Exception):
+    with pytest.raises(Exception):  # noqa: B017 - any error will do
         state_file.read_jobs(str(path))
 
 

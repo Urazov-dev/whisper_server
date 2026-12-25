@@ -5,7 +5,6 @@ from app import config
 from app.jobs import local_submit
 from helpers import fake, touch
 
-
 FORMATS = ["md"]
 
 

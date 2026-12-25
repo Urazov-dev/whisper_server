@@ -6,7 +6,6 @@ import pytest
 from app.errors import job_errors
 from helpers import _isolate, _ws_module
 
-
 JOBSTOPPED_HOLDERS = (
     "app.summary.llm", "app.transcription.transcribe", "app.jobs.worker", "app.jobs.url_job",
     "app.jobs.runners", "app.jobs.retries", "app.jobs.summary_step", "app.sources.download",

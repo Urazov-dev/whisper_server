@@ -6,7 +6,7 @@ import pytest
 
 from app.errors.job_errors import JobStopped
 from app.jobs import runners, summary_step
-from helpers import DE_SEGS, META, Rec, UK_SEGS, _segs, fine_progress, llm_srv, make_job_summary
+from helpers import DE_SEGS, META, UK_SEGS, Rec, _segs, fine_progress, llm_srv, make_job_summary
 
 
 def plain_job(**kw):

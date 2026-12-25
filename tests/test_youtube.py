@@ -8,12 +8,12 @@ import subprocess
 import sys
 import tempfile
 import time
-import yt_dlp
 from pathlib import Path
 from types import SimpleNamespace
 
 import numpy as np
 import pytest
+import yt_dlp
 
 from app import config
 from app.errors.job_errors import JobStopped, YtBlocked
@@ -21,9 +21,24 @@ from app.jobs import url_job
 from app.sources import download, download as src_download, youtube, youtube as src_youtube
 from app.transcription import transcribe as transcribe_mod
 from helpers import (
-    AUDIO, ITEM, WS, _isolate, _ws_module, dl_ctx, fake_transcribe, ff_sleep, isolated, make_url_job, scripts,
-    set_ff, spawn_sleep, stop_later, wait_status_stop_download, wait_until, worker_stop_download)
-
+    AUDIO,
+    ITEM,
+    WS,
+    _isolate,
+    _ws_module,
+    dl_ctx,
+    fake_transcribe,
+    ff_sleep,
+    isolated,
+    make_url_job,
+    scripts,
+    set_ff,
+    spawn_sleep,
+    stop_later,
+    wait_status_stop_download,
+    wait_until,
+    worker_stop_download,
+)
 
 PASS_THROUGH = "import sys; sys.stdout.buffer.write(sys.stdin.buffer.read())"
 

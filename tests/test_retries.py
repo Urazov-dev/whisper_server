@@ -4,8 +4,7 @@ import pytest
 from app import config
 from app.errors.job_errors import JobStopped
 from app.jobs import retries, url_job
-from helpers import Crash, TimeStub, WS, _real_runners, _ws_module, dl_job, isolated
-
+from helpers import WS, Crash, TimeStub, _real_runners, _ws_module, dl_job, isolated
 
 # ---------------------------------------------------------------- batched mode and resume after a restart
 
@@ -109,7 +108,6 @@ def test_with_retries_never_retries_JobStopped(monkeypatch):
 
 @pytest.mark.usefixtures("_real_runners")
 def test_retry_pause_steps_and_total(_ws_module, monkeypatch):
-    ws = _ws_module
     t = TimeStub()
     monkeypatch.setattr(retries, "time", t)
     retries.retry_pause({"id": "p"}, 2.5)
@@ -118,7 +116,6 @@ def test_retry_pause_steps_and_total(_ws_module, monkeypatch):
 
 @pytest.mark.usefixtures("_real_runners")
 def test_retry_pause_zero_delay_does_not_sleep(_ws_module, monkeypatch):
-    ws = _ws_module
     t = TimeStub()
     monkeypatch.setattr(retries, "time", t)
     retries.retry_pause({"id": "p"}, 0)

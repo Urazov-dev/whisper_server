@@ -15,18 +15,67 @@ import pytest
 from app import config
 from app.errors.job_errors import JobStopped, YtBlocked
 from app.jobs import md_summary, runners, store, url_job, worker, worker as worker_mod
-from app.jobs.store import JOBS, JOBS_LOCK, JOB_EVENTS
+from app.jobs.store import JOB_EVENTS, JOBS, JOBS_LOCK
 from app.transcription import audio as audio_mod, models as models_mod, transcribe as transcribe_mod
 from helpers import (
-    AUDIO, CONFLICT_RERUN_RUNNING, CountingEngine, FakeManager_summary, MgrFake, ORIG_RUN_LOCAL, WS, _add_job,
-    _block_run, _idle_worker, _isolate, _real_runners, _wait_status, _ws_module, asgi_call, call, deferred_job,
-    drain, enqueue, enqueue_jobs_delete, enqueue_local, enqueue_md, fake_transcribe_summary, gate,
-    gate_jobs_delete, hold_audio, http_delete, inbox, isolated, job_dict_stop_rerun, llm_srv, local_env,
-    make_url_job, md_file, parked, put_job, put_job_youtube_block, read_state, real_runners, rerun, run_worker,
-    scripted_transcribe, scripts, sleep_download, state_stop_rerun, status_of, stop, url_env, url_items,
-    url_job_dict, wait_status, wait_status_stop_download, wait_until as wait_until_stop_download,
-    worker as worker_job_service_errors, worker_stop_download, worker_stop_rerun, youtube_job)
-
+    AUDIO,
+    CONFLICT_RERUN_RUNNING,
+    ORIG_RUN_LOCAL,
+    WS,
+    CountingEngine,
+    FakeManager_summary,
+    MgrFake,
+    _add_job,
+    _block_run,
+    _idle_worker,
+    _isolate,
+    _real_runners,
+    _wait_status,
+    _ws_module,
+    asgi_call,
+    call,
+    deferred_job,
+    drain,
+    enqueue,
+    enqueue_jobs_delete,
+    enqueue_local,
+    enqueue_md,
+    fake_transcribe_summary,
+    gate,
+    gate_jobs_delete,
+    hold_audio,
+    http_delete,
+    inbox,
+    isolated,
+    job_dict_stop_rerun,
+    llm_srv,
+    local_env,
+    make_url_job,
+    md_file,
+    parked,
+    put_job,
+    put_job_youtube_block,
+    read_state,
+    real_runners,
+    rerun,
+    run_worker,
+    scripted_transcribe,
+    scripts,
+    sleep_download,
+    state_stop_rerun,
+    status_of,
+    stop,
+    url_env,
+    url_items,
+    url_job_dict,
+    wait_status,
+    wait_status_stop_download,
+    wait_until as wait_until_stop_download,
+    worker as worker_job_service_errors,
+    worker_stop_download,
+    worker_stop_rerun,
+    youtube_job,
+)
 
 WORKER_PATH = Path(worker_job_service_errors.__file__)
 
@@ -1331,7 +1380,6 @@ def test_running_local_job_stopped_mid_transcription_by_endpoint(worker_stop_rer
     ws = _ws_module
     monkeypatch.setattr(audio_mod, "load_audio", lambda p: AUDIO)
     out = tmp_path / "out"
-    unloads = {}
     eng = CountingEngine(n=5, on_yield=lambda i: stop(ws, "loc") if i == 1 else None)
     mgr = MgrFake(eng)
     monkeypatch.setattr(models_mod, "manager", mgr)

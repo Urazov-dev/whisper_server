@@ -14,9 +14,9 @@ import threading
 from pathlib import Path
 
 from app import config
-from app.results import result_files
 from app.clock.timestamps import now_iso
 from app.jobs import state_file
+from app.results import result_files
 
 log = logging.getLogger("whisper")
 

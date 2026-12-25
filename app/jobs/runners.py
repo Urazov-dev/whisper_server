@@ -12,14 +12,14 @@ from datetime import datetime
 from pathlib import Path
 
 import app.summary.llm as llm_mod
-from app.transcription import audio as audio_mod, models, transcribe as transcribe_mod
-from app.results import result_files
+from app.clock.timestamps import now_iso
 from app.errors.job_errors import JobStopped
-from app.results.formats import OUTPUT_FORMATS
 from app.jobs import store, summary_step
 from app.jobs.store import JOBS_LOCK, stop_check
-from app.clock.timestamps import now_iso
+from app.results import result_files
+from app.results.formats import OUTPUT_FORMATS
 from app.results.render import language_shares, main_language, render
+from app.transcription import audio as audio_mod, models, transcribe as transcribe_mod
 
 log = logging.getLogger("whisper")
 
@@ -147,7 +147,7 @@ def _transcribe_to_files(job, src, reuse_stem):
     job["planned_outputs"] = [str(x) for x in paths]  # names may carry a date suffix —
     store.save_jobs()                                        # after a failure the resume finds exactly them
     outputs = []
-    for f, p in zip(job["formats"], paths):
+    for f, p in zip(job["formats"], paths, strict=False):
         result_files.write_text(p, render(f, segs, info, meta))
         outputs.append(str(p))
     shares = language_shares(segs)

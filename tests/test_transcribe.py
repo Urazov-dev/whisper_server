@@ -174,7 +174,6 @@ def test_empty_result_is_returned_not_error(tx, monkeypatch):
 
 def test_batched_keeps_segment_timestamps(_ws_module, monkeypatch):
     """Batched mode asks for timestamps inside chunks (otherwise SRT gets 30 s blocks)."""
-    ws = _ws_module
     calls = []
 
     class FakePipe:

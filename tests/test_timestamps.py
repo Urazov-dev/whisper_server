@@ -6,7 +6,6 @@ from types import SimpleNamespace
 from app.clock import timestamps
 from app.jobs import runners
 
-
 STAMP = re.compile(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}")
 
 

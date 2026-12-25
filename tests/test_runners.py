@@ -18,9 +18,29 @@ from app.jobs import runners, store, worker as worker_mod
 from app.jobs.store import JOBS, JOBS_LOCK
 from app.transcription import audio as audio_mod, models as models_mod, transcribe as transcribe_mod
 from helpers import (
-    AUDIO, DE_SEGS, FakeManager_summary, ORIG_RUN_LOCAL, Rec, UK_SEGS, _idle_worker, _ws_module, deferred_job,
-    enqueue_local, fake_transcribe_summary, fine_progress, job_dict, llm_srv, local_env, make_job_summary,
-    real_runners, record_calls, replace_summary, scripted_transcribe, state, stop_when_chatting)
+    AUDIO,
+    DE_SEGS,
+    ORIG_RUN_LOCAL,
+    UK_SEGS,
+    FakeManager_summary,
+    Rec,
+    _idle_worker,
+    _ws_module,
+    deferred_job,
+    enqueue_local,
+    fake_transcribe_summary,
+    fine_progress,
+    job_dict,
+    llm_srv,
+    local_env,
+    make_job_summary,
+    real_runners,
+    record_calls,
+    replace_summary,
+    scripted_transcribe,
+    state,
+    stop_when_chatting,
+)
 
 
 def _local_env(state, monkeypatch, tmp_path, ws):
@@ -181,7 +201,6 @@ def test_enter_summary_phase_whisper_still_busy_no_full_gpu(ws, monkeypatch):
 # ---------------------------------------------------------------- batched mode and resume after a restart
 
 def test_run_local_job_passes_batched_from_job(_ws_module, monkeypatch, tmp_path):
-    ws = _ws_module
     seen = []
 
     def fake(audio, *a, **kw):

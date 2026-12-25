@@ -18,7 +18,6 @@ from app.errors.job_errors import JobStopped
 from app.jobs import runners, summary_step, worker as worker_mod
 from helpers import META, _segs, fine_progress, llm_srv, make_job_summary, settle_llm
 
-
 MODULE = "app.summary.llm"
 
 

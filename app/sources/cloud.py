@@ -16,10 +16,10 @@ import urllib.parse
 import requests
 
 from app.errors.job_errors import JobStopped
+from app.names.safe_names import name_part
 from app.sources import download, youtube
 from app.sources.download import BROWSER_UA, HTTP_TIMEOUT
-from app.names.safe_names import name_part
-from app.sources.link_items import is_media, check_item_limit
+from app.sources.link_items import check_item_limit, is_media
 
 log = logging.getLogger("whisper")
 

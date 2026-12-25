@@ -21,12 +21,12 @@ import uuid
 from pathlib import Path
 
 from app import config
-from app.transcription.audio import ffmpeg_cmd, pcm_audio
 from app.errors.job_errors import JobStopped, YtBlocked, err_text
+from app.names.safe_names import name_part
 from app.sources import download
 from app.sources.download import killable
-from app.names.safe_names import name_part
 from app.sources.link_items import check_item_limit
+from app.transcription.audio import ffmpeg_cmd, pcm_audio
 
 log = logging.getLogger("whisper")
 
@@ -68,8 +68,8 @@ def write_cookies_file(cookies):
         if not c.name or any(ch < " " or ch == "\x7f" for ch in c.domain + c.name + c.value + c.path):
             continue
         names.add(c.name)
-        yn = lambda v: "TRUE" if v else "FALSE"
-        lines.append("\t".join([c.domain, yn(c.domain.startswith(".")), c.path, yn(c.secure),
+        subdomains, secure = ("TRUE" if v else "FALSE" for v in (c.domain.startswith("."), c.secure))
+        lines.append("\t".join([c.domain, subdomains, c.path, secure,
                                 str(int(c.expires) if 0 < c.expires < 1e12 else 0), c.name, c.value]))
     if not {"LOGIN_INFO", "SAPISID"} & names:
         raise NotSignedIn()

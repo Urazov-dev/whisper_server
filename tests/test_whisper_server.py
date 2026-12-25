@@ -12,7 +12,6 @@ import pytest
 from app.startup import cuda_dlls, env_file
 from helpers import clean_env, entry
 
-
 REPO = Path(__file__).resolve().parent.parent
 
 
@@ -87,6 +86,7 @@ def no_dll(entry, monkeypatch):
 @pytest.fixture
 def main_calls(entry, monkeypatch):
     import uvicorn
+
     from app import config
     from app.api import app as fastapi_app
     from app.jobs import store, worker
@@ -320,6 +320,7 @@ def test_main_passes_app_host_port_and_disables_uvicorn_logging(entry, main_call
 
 def test_main_restore_failure_stops_before_uvicorn(entry, monkeypatch, main_calls):
     import uvicorn
+
     from app.jobs import store
     events, _ = main_calls
 

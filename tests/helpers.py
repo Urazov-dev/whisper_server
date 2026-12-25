@@ -24,8 +24,15 @@ import app.summary.llm as llm_mod
 from app import config
 from app.errors.job_errors import JobStopped
 from app.jobs import (
-    md_summary, runners, state_file, store, summary_step, url_job, worker as worker_local_submit,
-    worker as worker_mod)
+    md_summary,
+    runners,
+    state_file,
+    store,
+    summary_step,
+    url_job,
+    worker as worker_local_submit,
+    worker as worker_mod,
+)
 from app.sources import download as src_download, youtube as src_youtube
 from app.transcription import audio as audio_mod, models as models_mod, transcribe as transcribe_mod
 
@@ -103,7 +110,6 @@ def _ws_module():
 @pytest.fixture
 def state(_ws_module, monkeypatch, tmp_path):
     """Isolation: own STATE_FILE, own queue (the worker does not touch the test's jobs), own INBOX_DIR."""
-    ws = _ws_module
     path = tmp_path / "jobs_state.json"
     q = queue.Queue()
     monkeypatch.setattr(config, "STATE_FILE", str(path))
@@ -744,7 +750,6 @@ class MgrFake:
 @pytest.fixture
 def state_stop_rerun(_ws_module, monkeypatch, tmp_path):
     """Own STATE_FILE, own queue, own INBOX_DIR — no worker (the test reads the queue itself)."""
-    ws = _ws_module
     path = tmp_path / "jobs_state.json"
     q = queue.Queue()
     monkeypatch.setattr(config, "STATE_FILE", str(path))
@@ -876,7 +881,7 @@ def settle_llm(timeout=10):
     while llm_mod.llm.active > 0 and time.time() < deadline:
         time.sleep(0.02)
     if llm_mod.llm.active > 0:
-        warnings.warn(f"llm.active={llm_mod.llm.active} after {timeout} s: a thread of an earlier test is stuck in the LLM")
+        warnings.warn(f"llm.active={llm_mod.llm.active} after {timeout} s: a thread of an earlier test is stuck in the LLM", stacklevel=2)
     llm_mod.llm.active = 0
     llm_mod.llm.full_gpu = False  # also set by ensure() in job threads: plain reset, not monkeypatch
 
@@ -1121,7 +1126,6 @@ def _listing(d):
 
 @pytest.fixture
 def _isolate(_ws_module, monkeypatch, tmp_path):
-    ws = _ws_module
     monkeypatch.setattr(config, "COOKIES_FILE", str(tmp_path / "cookies.txt"))
     monkeypatch.setattr(config, "STATE_FILE", str(tmp_path / "jobs_state.json"))
     monkeypatch.setattr(config, "INBOX_DIR", str(tmp_path / "inbox"))

@@ -12,6 +12,7 @@ from pathlib import Path
 from app import config
 from app.clock.timestamps import now_iso
 
+
 def ts(sec, sep):
     ms = int(round(sec * 1000))
     h, ms = divmod(ms, 3_600_000)

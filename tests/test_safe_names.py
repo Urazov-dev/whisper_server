@@ -6,7 +6,6 @@ import pytest
 from app.names import safe_names
 from helpers import _ws_module
 
-
 # ---------------------------------------------------------------- batched mode and resume after a restart
 
 @pytest.mark.xfail(reason="BUG: safe_name() берёт Path(name).name, поэтому «/» в заголовке "

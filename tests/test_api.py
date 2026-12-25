@@ -19,11 +19,36 @@ from app import api as api_batch_summary, api as api_mod, config
 from app.jobs import md_summary, store
 from app.transcription import audio as audio_mod, transcribe as transcribe_mod
 from helpers import (
-    AUDIO, CONFLICT_RERUN_RUNNING, _add_job, _idle_worker, _isolate, _listing, _ws_module, asgi_call, call,
-    enqueue_jobs_delete, enqueue_md, fake, gate_jobs_delete, hold_audio, llm_srv, local_env, make_done_summary_job,
-    md_file, multipart, put_job, put_job_youtube_block, read_state, real_runners, state, status_of, tmp_dir, touch,
-    worker, youtube_job)
-
+    AUDIO,
+    CONFLICT_RERUN_RUNNING,
+    _add_job,
+    _idle_worker,
+    _isolate,
+    _listing,
+    _ws_module,
+    asgi_call,
+    call,
+    enqueue_jobs_delete,
+    enqueue_md,
+    fake,
+    gate_jobs_delete,
+    hold_audio,
+    llm_srv,
+    local_env,
+    make_done_summary_job,
+    md_file,
+    multipart,
+    put_job,
+    put_job_youtube_block,
+    read_state,
+    real_runners,
+    state,
+    status_of,
+    tmp_dir,
+    touch,
+    worker,
+    youtube_job,
+)
 
 api = importlib.import_module("app.api")
 
@@ -633,7 +658,7 @@ def test_result_summary_404_when_job_has_no_summary(ws, tmp_path):
     out = tmp_path / "out"
     out.mkdir()
     (out / "lec.md").write_text("T", encoding="utf-8")
-    job = put_job(ws, id="nosum", summary=False, output_dir=str(out), outputs=[str(out / "lec.md")])
+    put_job(ws, id="nosum", summary=False, output_dir=str(out), outputs=[str(out / "lec.md")])
     r = asgi_call(ws, "GET", "/v1/jobs/nosum/result?summary=1&fmt=md")
     assert r["status"] == 404
     assert asgi_call(ws, "GET", "/v1/jobs/nosum/result?fmt=md")["status"] == 200

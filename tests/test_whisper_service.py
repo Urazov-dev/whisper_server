@@ -2,7 +2,6 @@
 import re
 from pathlib import Path
 
-
 SCRIPT = Path(__file__).resolve().parent.parent / "whisper_service.ps1"
 
 
