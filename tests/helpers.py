@@ -787,6 +787,7 @@ class FakeLLM:
 
     def __init__(self):
         self.models = ["qwen-text"]    # None: the server does not answer (503)
+        self.shared = False            # True: `models` are the names of one server
         self.n_ctx = 8192              # None: the /v1/models response has no n_ctx
         self.busy = False
         self.busy_seq = []             # /slots answers in turn, then self.busy
@@ -832,6 +833,9 @@ class _Handler(BaseHTTPRequestHandler):
             if st.models is None:
                 return self._json(503, {"error": "unavailable"})
             meta = {"n_ctx": st.n_ctx} if st.n_ctx else {}
+            if st.shared:  # one server under several names, as llama-server --alias a,b,c answers
+                one = {"id": st.models[0], "aliases": st.models, "meta": meta}
+                return self._json(200, {"data": [one]})
             return self._json(200, {"data": [{"id": m, "meta": meta} for m in st.models]})
         if self.path == "/slots":
             if st.slots_code != 200:

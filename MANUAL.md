@@ -106,6 +106,7 @@ if set, win over the file. After a change: `.\whisper_service.ps1 restart`.
 | `ALLOWED_MODELS` | `large-v3,large-v3-turbo,ivrit-ai/whisper-large-v3-turbo-ct2` | models that may be requested; empty = any |
 | `LANGUAGES` | `ru,en,he` | languages to choose from when auto-detecting |
 | `IDLE_TIMEOUT` | `1800` | seconds idle before the model is unloaded |
+| `UNLOAD_AFTER_QUEUE` | `1` | unload the model as soon as no job is running or waiting; `0`, `false`, `no`, `off` — only after `IDLE_TIMEOUT` |
 | `DEVICE` | `auto` | `auto` / `cuda` / `cpu` |
 | `COMPUTE_TYPE` | `float16` on GPU, `int8` on CPU | `int8_float16` — half the VRAM, almost the same quality |
 | `BEAM_SIZE` | `5` | search width; 1 = faster, slightly worse |
@@ -440,6 +441,8 @@ Hints for terms and names (`prompt`, `hotwords`, glossary files) — section 17.
 - A model is loaded on the first request to it (10–30 s from disk; on the very first run it is downloaded too).
 - Every 30 s the server checks for idleness. If a model was not used for `IDLE_TIMEOUT` seconds and there are no
   active requests, it is unloaded and the VRAM is freed (checked on an RTX 3090: about 0.7 GB stays after unload).
+- When the last job of the queue is done the model is unloaded at once (`UNLOAD_AFTER_QUEUE`), so the GPU is free for other
+  models; a link that waits for a YouTube block to lift does not keep it. After a direct request (`/v1/audio/transcriptions`) it stays until `IDLE_TIMEOUT`.
 - A model is never unloaded during a transcription, even one that lasts for hours.
 - Manual unload: `curl.exe -X POST http://localhost:9000/unload`.
 - Not enough VRAM: `COMPUTE_TYPE=int8_float16` or the `large-v3-turbo` model.
@@ -725,6 +728,9 @@ the job goes back to the queue after transcription with the status "queued" and 
 after the other files" (the `summary_deferred` field; the transcript is already on disk); after a service restart such jobs
 go after the others. Before the next transcription the model that occupies the whole GPU is unloaded; if another client
 is using it, Whisper waits up to `LLM_TIMEOUT`. An empty `LLM_BATCH_ARGS` — the model is not restarted.
+
+**A shared server.** When llama-server answers under several names (`--alias a,b,c`) and one of them is `LLM_MODEL`, it is
+used as it is: never stopped, never restarted for a batch.
 
 **Unloading the text model** (`LLM_STOP_SCRIPT`, only `qwen-text` and only if nobody uses it — neither our
 request nor another client per `/slots`): right after a job with a summary if no more jobs with summaries are queued

@@ -568,3 +568,16 @@ def test_chat_checks_finish_reason(ws, monkeypatch, finish):
             llm_mod.llm.chat([])
         assert e.value.text == "текст"
     assert llm_mod.llm.active == 0
+
+
+def test_shared_server_is_used_but_never_stopped_or_restarted(llm_srv):
+    # Risk: a summary stops the model that other projects are using, or refuses to work with it.
+    llm_srv.models, llm_srv.shared, llm_srv.n_ctx = ["qwen-coder", "qwen-text", "qwen-vision"], True, 65536
+    llm_mod.llm.ensure()
+    llm_mod.llm.ensure(full_gpu=True)
+    llm_mod.llm.full_gpu = True                                 # left from the time before the shared server
+    assert llm_mod.llm.unload_if_idle() is False
+    llm_mod.llm.full_gpu = True
+    llm_mod.llm.free_vram_for_whisper()
+    assert llm_srv.scripts == [] and not llm_mod.llm.full_gpu
+    assert llm_mod.llm.n_ctx() == 65536
