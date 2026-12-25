@@ -81,7 +81,9 @@ Upload and link results — `D:\Storage\Whisper\<date>\`, without drive D: — `
 ## Tests
 
 ```powershell
-pip install pytest
+pip install -r requirements-test.txt
+python -m ruff check .
+python -m ruff format --check .
 $env:PYTHONIOENCODING = 'utf-8'; python -m pytest -q tests
 ```
 The tests are offline: no network, model or GPU needed. The page tests need Node.js and are skipped without it.

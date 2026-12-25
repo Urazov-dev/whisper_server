@@ -1,0 +1,15 @@
+# What the tests and the lint need (no GPU, no model, no ffmpeg; node is used by tests/test_app_js.py).
+# faster-whisper is here because app/ imports it at module level; it does not pull torch.
+av==19.0.2
+ctranslate2==4.9.1
+fastapi==0.165.0
+faster-whisper==1.2.1
+numpy==2.5.5
+pydantic==2.14.4
+pytest==9.2.0
+python-multipart==0.0.34
+requests==2.34.2
+ruff==0.17.7
+starlette==1.10.0
+uvicorn==0.55.0
+yt-dlp==2026.12.12
