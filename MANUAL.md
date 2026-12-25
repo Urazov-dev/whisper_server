@@ -106,7 +106,7 @@ if set, win over the file. After a change: `.\whisper_service.ps1 restart`.
 | `ALLOWED_MODELS` | `large-v3,large-v3-turbo,ivrit-ai/whisper-large-v3-turbo-ct2` | models that may be requested; empty = any |
 | `LANGUAGES` | `ru,en,he` | languages to choose from when auto-detecting |
 | `IDLE_TIMEOUT` | `1800` | seconds idle before the model is unloaded |
-| `UNLOAD_AFTER_QUEUE` | `1` | unload the model as soon as no job is running or waiting; `0` — only after `IDLE_TIMEOUT` |
+| `UNLOAD_AFTER_QUEUE` | `1` | unload the model as soon as no job is running or waiting; `0`, `false`, `no`, `off` — only after `IDLE_TIMEOUT` |
 | `DEVICE` | `auto` | `auto` / `cuda` / `cpu` |
 | `COMPUTE_TYPE` | `float16` on GPU, `int8` on CPU | `int8_float16` — half the VRAM, almost the same quality |
 | `BEAM_SIZE` | `5` | search width; 1 = faster, slightly worse |
