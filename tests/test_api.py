@@ -398,9 +398,6 @@ def test_job_result_existing_file_is_served(ws, tmp_path):
     assert res["body"].decode("utf-8") == "текст"
 
 
-@pytest.mark.xfail(strict=True, reason="BUG: api.py job_result takes the first output with the ext "
-                   "(next(...)) and does not skip a folder, so a folder named *.md listed first "
-                   "hides the real result file and gives 404")
 def test_job_result_folder_and_file_both_listed_picks_file(ws, tmp_path):
     """The folder with the ".md" name comes first; the real file behind it is still served."""
     folder = tmp_path / "a.md"

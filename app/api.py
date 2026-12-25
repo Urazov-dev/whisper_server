@@ -211,8 +211,8 @@ def job_result(job_id: str, fmt: str = "md", authorization: str = Header(None), 
     ext = ".zip" if fmt == "zip" else OUTPUT_FORMATS.get(fmt)
     sm = job.get("summary_outputs") or []
     files = sm if summary else [o for o in job["outputs"] if o not in sm]
-    path = next((o for o in files if ext and o.endswith(ext)), None)
-    if not path or not result_files.is_file(path):
+    path = next((o for o in files if ext and o.endswith(ext) and result_files.is_file(o)), None)
+    if not path:
         raise HTTPException(404, f"No {fmt} output for this job")
     if fmt == "zip":
         return FileResponse(path, media_type="application/zip", filename=Path(path).name)
