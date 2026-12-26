@@ -326,7 +326,7 @@ Everything above comes from a shared kit and is not edited here, as are `web/tok
 
 One page, `web/index.html`. `web/tokens.css`, `web/components.css` and `web/style.css` are inlined into it.
 
-- `--page-width` is 800px, set in `web/style.css`: the page is a form and one list.
+- `--page-width` is 800px here and not 1200px, set in `web/style.css`: the page is a form and one list.
 - The fonts are not bundled, the page shows the system font: it is one self-contained document without file routes.
 - Languages: English and Russian.
 
