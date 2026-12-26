@@ -143,7 +143,7 @@ components:
 # Design system: Neutral
 
 The one entry point for the look of a project. The values above are binding, the text says how to use them. The same
-values as CSS are in `tokens.css`, the components in `components.css`, a whole page in `example.html`.
+values as CSS are in `tokens.css`, the components in `components.css`.
 
 ## Overview
 

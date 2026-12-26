@@ -17,4 +17,3 @@ check_doc_refs.py
 verify_quotes.py
 .\jobs_state.json
 .\cookies.txt
-example.html

@@ -215,7 +215,7 @@ async function poll(){
    const errs=(j.errors||[]).length?" <span class=err title='"+esc(j.errors.join("\n"))+"'>"+t("errsN")+j.errors.length+t("errsZip")+"</span>":"";
    const part=j.items_total>1?t("doneFiles")+(j.items_done||0)+t("of")+j.items_total:"";
    const serr=j.summary_error?"<br><span class=err>"+t("sumErr")+esc(j.summary_error)+"</span>":"";
-   const badge=(kind,text)=>"<span class='badge badge-"+kind+"'>"+text+"</span>";
+   const badge=(kind,text)=>"<span class='badge badge-"+kind+"'>"+esc(text)+"</span>";
    const stage=j.stage?"<br><span class=muted>"+esc(tStage(j.stage))+"</span>":"", bar="<div class=bar aria-hidden=true><i style='width:"+j.progress+"%'></i></div>";
    const st=j.status=="done"?badge("success",t("done"))+errs+serr:
      j.status=="error"?badge("danger",t("error"))+"<br><span class=err>"+esc(tStage(j.error))+"</span>":
