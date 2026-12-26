@@ -8,6 +8,7 @@ Used by: runners, url_job, md_summary as summary_step.job_summary (tests patch i
 Depends on: app.jobs.store (stop_check), app.summary.summarize, app.errors.job_errors.
 Easy to break: a stop (JobStopped, or any error after "Stop") is re-raised, never stored as summary_error.
 """
+
 import logging
 import re
 
@@ -41,8 +42,12 @@ def job_summary(job, md_text, out_dir, stem, where, base=50, span=50, detected=N
     # job progress: transcription is the first half, the summary the second (base..base+span)
     job["progress"] = int(base)
     try:
-        text = summarize_md(md_text, lang, should_stop=store.stop_check(job),
-                            progress=lambda f: job.__setitem__("progress", int(base + span * f)))
+        text = summarize_md(
+            md_text,
+            lang,
+            should_stop=store.stop_check(job),
+            progress=lambda f: job.__setitem__("progress", int(base + span * f)),
+        )
         if not text:
             raise RuntimeError("модель вернула пустой ответ")
         return write_summary(text, out_dir, stem, job["formats"], lang, where)

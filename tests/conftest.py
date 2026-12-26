@@ -2,6 +2,7 @@
 
 Environment variables are set BEFORE the app package (and tests/server_facade.py) is imported: storage and log go to a temp folder,
 whisper.env is not read, API_KEY is empty (authentication off by default)."""
+
 import importlib
 import os
 import sys
@@ -83,6 +84,7 @@ def clean_jobs(ws, monkeypatch):
 @pytest.fixture
 def wait_for():
     """Waits for a condition (polling every 10 ms), otherwise fails on timeout."""
+
     def _wait(pred, timeout=5.0, msg="condition"):
         end = time.time() + timeout
         while time.time() < end:
@@ -90,4 +92,5 @@ def wait_for():
                 return
             time.sleep(0.01)
         raise AssertionError(f"timeout waiting for {msg}")
+
     return _wait

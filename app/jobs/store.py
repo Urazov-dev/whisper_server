@@ -7,6 +7,7 @@ module and no service (the summary step is app.jobs.summary_step).
 Easy to break: JOBS/JOBS_LOCK/JOB_EVENTS — one object per process (never recreate); tests patch JOB_QUEUE, so read
 it as store.JOB_QUEUE; save_jobs only through this module and never under JOBS_LOCK.
 """
+
 import logging
 import os
 import queue
@@ -40,8 +41,20 @@ def stop_check(job):
 def public(job):
     """A job for the API response: without the internal resume state."""
     job = dict(job)  # a snapshot: the worker may be adding keys right now
-    return {k: v for k, v in job.items() if k not in ("resume", "planned_outputs", "stop_requested",
-                                                     "transcript_done", "replaces", "pending_delete", "written_files")}
+    return {
+        k: v
+        for k, v in job.items()
+        if k
+        not in (
+            "resume",
+            "planned_outputs",
+            "stop_requested",
+            "transcript_done",
+            "replaces",
+            "pending_delete",
+            "written_files",
+        )
+    }
 
 
 def save_jobs():
@@ -154,8 +167,12 @@ def _requeue_unfinished(j):
         j["interrupts"] = (j.get("interrupts", j.get("resumed")) or 0) + 1
         j["resumed"] = (j.get("resumed") or 0) + 1
     if (j.get("interrupts", j.get("resumed")) or 0) > config.MAX_RESUMES:
-        j.update(status="error", stage="", finished=now_iso(),
-                 error=f"задача прерывалась {j.get('interrupts', j.get('resumed'))} раз подряд — пропущена")
+        j.update(
+            status="error",
+            stage="",
+            finished=now_iso(),
+            error=f"задача прерывалась {j.get('interrupts', j.get('resumed'))} раз подряд — пропущена",
+        )
         j.pop("resume", None)
         j.pop("planned_outputs", None)
         return False
@@ -178,22 +195,25 @@ def add_job(job):
 def summary_jobs_queued(exclude=None):
     """The queue has jobs with a summary (except exclude) that are not waiting for a YouTube block to lift."""
     with JOBS_LOCK:
-        return any(j.get("summary") and j["status"] == "queued" and not j.get("retry_at")
-                   and j["id"] != exclude for j in JOBS.values())
+        return any(
+            j.get("summary") and j["status"] == "queued" and not j.get("retry_at") and j["id"] != exclude
+            for j in JOBS.values()
+        )
 
 
 def work_left():
     """A job is running or queued (not one that waits for a YouTube block to lift)."""
     with JOBS_LOCK:
-        return any(j["status"] == "running" or (j["status"] == "queued" and not j.get("retry_at"))
-                   for j in JOBS.values())
+        return any(
+            j["status"] == "running" or (j["status"] == "queued" and not j.get("retry_at")) for j in JOBS.values()
+        )
 
 
 def prune_jobs():
     with JOBS_LOCK:
         # stopped jobs are not pruned: they will be run again
         finished = [j for j in JOBS.values() if j["status"] in ("done", "error")]
-        for j in sorted(finished, key=lambda j: j["created"])[:max(0, len(JOBS) - config.MAX_JOBS_KEPT)]:
+        for j in sorted(finished, key=lambda j: j["created"])[: max(0, len(JOBS) - config.MAX_JOBS_KEPT)]:
             JOBS.pop(j["id"], None)
     save_jobs()
 

@@ -7,6 +7,7 @@ through for_job, so this folder never imports app.jobs and app.jobs.store never 
 Easy to break: tests patch _DL, subprocess, time, ffmpeg_cmd HERE and call download.decode_url; url_job passes
 store.JOBS_LOCK itself (never a new lock).
 """
+
 import contextlib
 import os
 import subprocess
@@ -17,8 +18,9 @@ from app.errors.job_errors import JobStopped
 from app.transcription.audio import ffmpeg_cmd, pcm_audio
 
 HTTP_TIMEOUT = 60
-BROWSER_UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
-              "(KHTML, like Gecko) Chrome/131.0 Safari/537.36")
+BROWSER_UA = (
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Safari/537.36"
+)
 
 
 _DL = threading.local()  # .job, .lock — the job this thread is downloading audio for right now and the jobs lock

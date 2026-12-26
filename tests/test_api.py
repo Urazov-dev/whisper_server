@@ -1,6 +1,7 @@
 """app/api.py: HTTP endpoints through ASGI or direct calls — request validation, auth, status codes,
 the mapping of job service errors to 404 / 409, result downloads, uploads and cookies.
 """
+
 import asyncio
 import importlib
 import json
@@ -61,10 +62,20 @@ def asgi_request(ws, method, path, query=""):
     the ASGI "path" key gets the decoded text, as uvicorn sends it. Returns status, body, JSON (or None)."""
     raw = path.encode("ascii")
     headers = [(b"host", b"testserver")]
-    scope = {"type": "http", "asgi": {"version": "3.0"}, "http_version": "1.1", "method": method,
-             "scheme": "http", "path": unquote(path), "raw_path": raw, "root_path": "",
-             "query_string": query.encode("ascii"), "headers": headers, "client": ("127.0.0.1", 5555),
-             "server": ("testserver", 80)}
+    scope = {
+        "type": "http",
+        "asgi": {"version": "3.0"},
+        "http_version": "1.1",
+        "method": method,
+        "scheme": "http",
+        "path": unquote(path),
+        "raw_path": raw,
+        "root_path": "",
+        "query_string": query.encode("ascii"),
+        "headers": headers,
+        "client": ("127.0.0.1", 5555),
+        "server": ("testserver", 80),
+    }
     resp = {"status": None, "body": b""}
 
     async def run():
@@ -104,10 +115,20 @@ def call_endpoint(path, **kw):
 def _asgi_status(application, method, path):
     """Status code of one request to the ASGI app (no server, no httpx)."""
     sent = []
-    scope = {"type": "http", "asgi": {"version": "3.0"}, "http_version": "1.1", "method": method,
-             "scheme": "http", "path": path, "raw_path": path.encode("utf-8"), "root_path": "",
-             "query_string": b"", "headers": [(b"host", b"testserver"), (b"content-length", b"0")],
-             "client": ("127.0.0.1", 5555), "server": ("testserver", 80)}
+    scope = {
+        "type": "http",
+        "asgi": {"version": "3.0"},
+        "http_version": "1.1",
+        "method": method,
+        "scheme": "http",
+        "path": path,
+        "raw_path": path.encode("utf-8"),
+        "root_path": "",
+        "query_string": b"",
+        "headers": [(b"host", b"testserver"), (b"content-length", b"0")],
+        "client": ("127.0.0.1", 5555),
+        "server": ("testserver", 80),
+    }
 
     async def receive():
         return {"type": "http.request", "body": b"", "more_body": False}
@@ -178,6 +199,7 @@ def ck(domain=".youtube.com", name="LOGIN_INFO", value="v1", **kw):
 
 # ---------------------------------------------------------------- batch summaries (variant A)
 
+
 def test_wait_true_folder_returns_only_after_both_summaries(ws, local_env, monkeypatch, wait_for):
     monkeypatch.setattr(api_batch_summary, "check_allowed_path", lambda p: None)
     _idle_worker(ws)
@@ -188,9 +210,16 @@ def test_wait_true_folder_returns_only_after_both_summaries(ws, local_env, monke
     gate = threading.Event()
     local_env.gates["alpha.mp3"] = gate  # hold the alpha transcription until both jobs are queued
     box = {}
-    th = threading.Thread(target=lambda: box.update(r=asgi_call(
-        ws, "POST", "/v1/local/transcribe",
-        json_body={"path": str(folder), "formats": "md", "summary": True, "wait": True})))
+    th = threading.Thread(
+        target=lambda: box.update(
+            r=asgi_call(
+                ws,
+                "POST",
+                "/v1/local/transcribe",
+                json_body={"path": str(folder), "formats": "md", "summary": True, "wait": True},
+            )
+        )
+    )
     th.start()
     wait_for(lambda: len(ws.JOBS) >= 2, msg="обе задачи поставлены")
     gate.set()
@@ -205,6 +234,7 @@ def test_wait_true_folder_returns_only_after_both_summaries(ws, local_env, monke
 
 
 # ---------------------------------------------------------------- batched mode and resume after a restart
+
 
 def test_request_models_default_and_coerce_batched(_ws_module):
     ws = _ws_module
@@ -232,8 +262,7 @@ def test_local_transcribe_stores_batched_flag(state, _ws_module, tmp_path):
 
 def test_url_transcribe_stores_batched_flag(state, _ws_module):
     ws = _ws_module
-    r = asgi_call(ws, "POST", "/v1/url/transcribe",
-                  {"url": "https://www.youtube.com/watch?v=abc", "batched": True})
+    r = asgi_call(ws, "POST", "/v1/url/transcribe", {"url": "https://www.youtube.com/watch?v=abc", "batched": True})
     assert r["status"] == 200 and r["json"]["jobs"][0]["batched"] is True
     r = asgi_call(ws, "POST", "/v1/url/transcribe", {"url": "https://www.youtube.com/watch?v=abc"})
     assert r["json"]["jobs"][0]["batched"] is False
@@ -283,8 +312,7 @@ def test_url_endpoint_rejects_empty_and_non_http(state, _ws_module):
 def test_url_endpoint_accepts_encoded_cyrillic_and_splits_lines(state, _ws_module):
     ws = _ws_module
     enc = "https://disk.yandex.ru/d/%D0%97%D0%B0%D0%BF%D0%B8%D1%81%D1%8C?x=1#frag"
-    r = asgi_call(ws, "POST", "/v1/url/transcribe",
-                  {"url": f"{enc}\n  https://www.youtube.com/watch?v=abc&t=10  "})
+    r = asgi_call(ws, "POST", "/v1/url/transcribe", {"url": f"{enc}\n  https://www.youtube.com/watch?v=abc&t=10  "})
     assert r["status"] == 200
     assert [j["path"] for j in r["json"]["jobs"]] == [enc, "https://www.youtube.com/watch?v=abc&t=10"]
 
@@ -297,6 +325,7 @@ def test_duplicate_url_requests_create_separate_jobs(state, _ws_module):
 
 
 # ---------------------------------------------------------------- job service errors
+
 
 def test_job_errors_passes_normal_return_value():
     with api._job_errors():
@@ -345,18 +374,22 @@ def test_job_errors_does_not_swallow_http_exception():
 def test_endpoint_wrong_key_is_401_before_job_lookup(monkeypatch):
     """check_auth runs first: with a key set, a missing job is not reported as 404."""
     from app import config
+
     monkeypatch.setattr(config, "API_KEY", "secret")
     with pytest.raises(HTTPException) as e:
         api.stop_job("ghost", authorization="Bearer wrong")
     assert e.value.status_code == 401
 
 
-@pytest.mark.parametrize("method, path", [
-    ("POST", "/v1/jobs/ghost/stop"), ("DELETE", "/v1/jobs/ghost?files=true"), ("POST", "/v1/jobs/ghost/rerun")])
+@pytest.mark.parametrize(
+    "method, path",
+    [("POST", "/v1/jobs/ghost/stop"), ("DELETE", "/v1/jobs/ghost?files=true"), ("POST", "/v1/jobs/ghost/rerun")],
+)
 def test_asgi_unknown_job_is_404_with_body(ws, method, path):
     res = asgi_request(ws, method, path)
     assert res["status"] == 404
     assert res["json"] == {"detail": "Job not found"}
+
 
 def test_asgi_stop_done_job_409_exact_text(ws):
     _add_job("a-done", "done")
@@ -437,6 +470,7 @@ def test_job_result_folder_and_file_both_listed_picks_file(ws, tmp_path):
 
 # ---------------------------------------------------------------- delete
 
+
 def test_route_registered_for_delete_and_get(ws):
     routes = [r for r in ws.app.routes if isinstance(r, APIRoute) and r.path == "/v1/jobs/{job_id}"]
     methods = set().union(*(r.methods for r in routes))
@@ -474,6 +508,7 @@ def test_no_auth_needed_when_api_key_empty(ws, gate_jobs_delete, wait_for):
 
 # ---------------------------------------------------------------- local submit
 
+
 def test_endpoint_missing_path_returns_404_with_text(tmp_path, fake):
     missing = str(tmp_path / "нет такой папки" / "file.mp3")
     with pytest.raises(HTTPException) as exc:
@@ -505,7 +540,7 @@ def test_endpoint_file_returns_jobs_and_skipped(tmp_path, fake):
 @pytest.mark.parametrize("blank", ["", "   "])
 def test_endpoint_empty_path_is_not_scanned_as_cwd(tmp_path, fake, monkeypatch, blank):
     # Path("") is "." — an empty path used to scan the server's working folder
-    monkeypatch.chdir(tmp_path)                # empty folder as cwd: expected 404 "Path not found"
+    monkeypatch.chdir(tmp_path)  # empty folder as cwd: expected 404 "Path not found"
     with pytest.raises(HTTPException) as exc:
         call_endpoint(blank)
     assert exc.value.status_code == 404
@@ -525,11 +560,13 @@ def test_endpoint_blank_output_dir_means_next_to_the_audio(tmp_path, fake, monke
 
 # ---------------------------------------------------------------- summary from a ready .md
 
+
 def test_upload_endpoint_same_names_in_one_request_all_kept(ws, monkeypatch, tmp_path):
     """Shared save_upload: /v1/upload with three same-named files — three different files and three jobs."""
     monkeypatch.setattr(config, "INBOX_DIR", str(tmp_path / "inbox"))
-    body, ctype = multipart({"formats": "md"}, files=[("files", "a.wav", b"one"), ("files", "a.wav", b"two"),
-                                                      ("files", "a.wav", b"three")])
+    body, ctype = multipart(
+        {"formats": "md"}, files=[("files", "a.wav", b"one"), ("files", "a.wav", b"two"), ("files", "a.wav", b"three")]
+    )
     r = asgi_call(ws, "POST", "/v1/upload", multipart=(body, ctype))
     assert r["status"] == 200
     paths = [Path(j["path"]) for j in r["json"]["jobs"]]
@@ -539,11 +576,12 @@ def test_upload_endpoint_same_names_in_one_request_all_kept(ws, monkeypatch, tmp
 
 # ---------------------------------------------------------------- summary from a ready .md
 
+
 def test_md_job_result_plain_404_summary_200(ws, local_env):
     _idle_worker(ws)
     job, ev = enqueue_md(local_env, "res.md")
     assert ev.wait(10) and job["status"] == "done", job.get("error")
-    assert asgi_call(ws, "GET", f"/v1/jobs/{job['id']}/result?fmt=md")["status"] == 404   # there is no transcript
+    assert asgi_call(ws, "GET", f"/v1/jobs/{job['id']}/result?fmt=md")["status"] == 404  # there is no transcript
     summ = asgi_call(ws, "GET", f"/v1/jobs/{job['id']}/result?summary=1&fmt=md")
     assert summ["status"] == 200
     assert summ["body"] == (local_env.tmp / "summary_res.md").read_bytes()
@@ -561,6 +599,7 @@ def test_md_job_result_404_while_queued(ws, local_env):
 
 # ---------------------------------------------------------------- router registration
 
+
 def test_no_method_and_path_pair_is_registered_twice(ws):
     seen = {}
     for r in _flat_api_routes(ws.app.routes):
@@ -577,14 +616,18 @@ def test_summary_md_post_is_reachable_without_files(ws):
 
 # ---------------------------------------------------------------- summaries through the text model
 
-@pytest.mark.parametrize("extra,summary,lang", [
-    ({"summary": True, "summary_lang": "ru"}, True, "ru"),
-    ({"summary": True, "summary_lang": "fr"}, True, "en"),
-    ({"summary": True}, True, "en"),
-    ({"summary": True, "summary_lang": " RU "}, True, "ru"),  # case and spaces ignored
-    ({"summary_lang": "ru"}, False, "ru"),                    # without the flag no summary is made
-    ({}, False, "en"),
-])
+
+@pytest.mark.parametrize(
+    "extra,summary,lang",
+    [
+        ({"summary": True, "summary_lang": "ru"}, True, "ru"),
+        ({"summary": True, "summary_lang": "fr"}, True, "en"),
+        ({"summary": True}, True, "en"),
+        ({"summary": True, "summary_lang": " RU "}, True, "ru"),  # case and spaces ignored
+        ({"summary_lang": "ru"}, False, "ru"),  # without the flag no summary is made
+        ({}, False, "en"),
+    ],
+)
 def test_url_endpoint_summary_fields(ws, extra, summary, lang):
     body = {"url": "https://example.com/a", **extra}
     r = asgi_call(ws, "POST", "/v1/url/transcribe", json_body=body)
@@ -595,8 +638,12 @@ def test_url_endpoint_summary_fields(ws, extra, summary, lang):
 
 
 def test_url_endpoint_summary_lang_null_is_422(ws):
-    r = asgi_call(ws, "POST", "/v1/url/transcribe", json_body={"url": "https://example.com/a", "summary": True,
-                                                               "summary_lang": None})
+    r = asgi_call(
+        ws,
+        "POST",
+        "/v1/url/transcribe",
+        json_body={"url": "https://example.com/a", "summary": True, "summary_lang": None},
+    )
     assert r["status"] == 422
 
 
@@ -604,8 +651,12 @@ def test_local_endpoint_summary_fields(ws, monkeypatch, tmp_path):
     monkeypatch.setattr(api_batch_summary, "check_allowed_path", lambda p: None)
     f = tmp_path / "lec.mp3"
     f.write_bytes(b"ID3")
-    r = asgi_call(ws, "POST", "/v1/local/transcribe",
-                  json_body={"path": str(f), "formats": "md", "summary": True, "summary_lang": "ru"})
+    r = asgi_call(
+        ws,
+        "POST",
+        "/v1/local/transcribe",
+        json_body={"path": str(f), "formats": "md", "summary": True, "summary_lang": "ru"},
+    )
     assert r["status"] == 200, r["body"]
     job = r["json"]["jobs"][0]
     assert job["summary"] is True and job["summary_lang"] == "ru"
@@ -613,8 +664,9 @@ def test_local_endpoint_summary_fields(ws, monkeypatch, tmp_path):
 
 def test_upload_endpoint_summary_fields_and_cyrillic_name(ws, monkeypatch, tmp_path):
     monkeypatch.setattr(config, "INBOX_DIR", str(tmp_path / "inbox"))
-    body, ctype = multipart({"summary": "true", "summary_lang": "ru", "formats": "md"},
-                            files=[("files", "Лекция 1.mp3", b"ID3data")])
+    body, ctype = multipart(
+        {"summary": "true", "summary_lang": "ru", "formats": "md"}, files=[("files", "Лекция 1.mp3", b"ID3data")]
+    )
     r = asgi_call(ws, "POST", "/v1/upload", multipart=(body, ctype))
     assert r["status"] == 200, r["body"]
     job = r["json"]["jobs"][0]
@@ -637,17 +689,22 @@ def test_result_summary_download_and_transcript_separation(ws, tmp_path):
     r = asgi_call(ws, "GET", f"/v1/jobs/{jid}/result?summary=1&fmt=md")
     assert r["status"] == 200 and r["body"].decode("utf-8") == "САММАРИ"
     r = asgi_call(ws, "GET", f"/v1/jobs/{jid}/result?fmt=md")
-    assert r["status"] == 200 and r["body"].decode("utf-8") == "ТРАНСКРИПТ"  # the summary does not replace the transcript
+    assert (
+        r["status"] == 200 and r["body"].decode("utf-8") == "ТРАНСКРИПТ"
+    )  # the summary does not replace the transcript
     r = asgi_call(ws, "GET", f"/v1/jobs/{jid}/result")
-    assert r["body"].decode("utf-8") == "ТРАНСКРИПТ"                       # fmt default — md
+    assert r["body"].decode("utf-8") == "ТРАНСКРИПТ"  # fmt default — md
 
 
-@pytest.mark.parametrize("path", [
-    "/v1/jobs/{jid}/result?summary=1&fmt=srt",   # no summary in srt
-    "/v1/jobs/{jid}/result?summary=1&fmt=json",  # no json summary
-    "/v1/jobs/{jid}/result?summary=1&fmt=zip",
-    "/v1/jobs/{jid}/result?fmt=json",            # no json transcript
-])
+@pytest.mark.parametrize(
+    "path",
+    [
+        "/v1/jobs/{jid}/result?summary=1&fmt=srt",  # no summary in srt
+        "/v1/jobs/{jid}/result?summary=1&fmt=json",  # no json summary
+        "/v1/jobs/{jid}/result?summary=1&fmt=zip",
+        "/v1/jobs/{jid}/result?fmt=json",  # no json transcript
+    ],
+)
 def test_result_404_for_missing_kinds(ws, tmp_path, path):
     job = make_done_summary_job(ws, tmp_path)
     r = asgi_call(ws, "GET", path.format(jid=job["id"]))
@@ -684,6 +741,7 @@ def test_result_summary_file_deleted_from_disk_404(ws, tmp_path):
 
 # ---------------------------------------------------------------- summary progress, summary language, rerun of finished jobs
 
+
 @pytest.mark.usefixtures("llm_srv")
 @pytest.mark.parametrize("lang, target", [("ru", "ru"), ("en", "en"), ("fr", "auto"), ("auto", "auto"), (None, "auto")])
 def test_url_endpoint_stores_asked_summary_language(ws, monkeypatch, lang, target):
@@ -704,19 +762,19 @@ def test_local_endpoint_summary_lang_field_accepted(ws, monkeypatch, tmp_path, l
     monkeypatch.setattr(config, "STATE_FILE", str(tmp_path / "st.json"))
     f = tmp_path / "a.mp3"
     f.write_bytes(b"x")
-    r = asgi_call(ws, "POST", "/v1/local/transcribe",
-                  json_body={"path": str(f), "summary": True, "summary_lang": lang})
+    r = asgi_call(ws, "POST", "/v1/local/transcribe", json_body={"path": str(f), "summary": True, "summary_lang": lang})
     assert r["status"] == 200, r["body"]
     assert ws.JOBS[r["json"]["jobs"][0]["id"]]["summary_target"] == "auto"
 
 
 # ---------------------------------------------------------------- temp uploads
 
+
 def test_transcriptions_success_leaves_tmp_dir_empty(ws, tmp_dir, transcribe_stubs):
     r = _post_audio(ws, "clip.mp3")
     assert r["status"] == 200 and r["json"] == {"text": "тест"}
     assert transcribe_stubs.transcribed == ["AUDIO"]
-    assert transcribe_stubs.existed == [True]              # the file existed while decoding
+    assert transcribe_stubs.existed == [True]  # the file existed while decoding
     assert transcribe_stubs.suffixes == [".mp3"]
     assert not Path(transcribe_stubs.paths[0]).exists()
     assert _listing(tmp_dir) == []
@@ -732,7 +790,7 @@ def test_transcriptions_decode_error_is_400_and_tmp_empty(ws, tmp_dir, transcrib
     r = _post_audio(ws, "clip.mp3", b"not audio")
     assert r["status"] == 400
     assert "Cannot decode audio: bad header" in r["body"].decode("utf-8")
-    assert transcribe_stubs.transcribed == []              # Whisper never starts
+    assert transcribe_stubs.transcribed == []  # Whisper never starts
     assert _listing(tmp_dir) == []
 
 
@@ -766,7 +824,7 @@ def test_transcriptions_no_extension_uses_bin(ws, tmp_dir, transcribe_stubs):
 def test_transcriptions_no_file_part_is_422_and_no_tmp_created(ws, tmp_dir, transcribe_stubs):
     r = asgi_call(ws, "POST", "/v1/audio/transcriptions", multipart=multipart({"model": "large-v3"}))
     assert r["status"] == 422
-    assert not tmp_dir.exists()                            # validation fails before temp_upload runs
+    assert not tmp_dir.exists()  # validation fails before temp_upload runs
 
 
 def test_transcriptions_bad_key_is_401_and_no_tmp_created(ws, tmp_dir, transcribe_stubs, monkeypatch):
@@ -778,6 +836,7 @@ def test_transcriptions_bad_key_is_401_and_no_tmp_created(ws, tmp_dir, transcrib
 
 # ---------------------------------------------------------------- page
 
+
 def test_root_route_returns_html_page(ws):
     routes = [r for r in ws.app.routes if isinstance(r, APIRoute) and r.path == "/"]
     assert routes and "GET" in routes[0].methods
@@ -788,6 +847,7 @@ def test_root_route_returns_html_page(ws):
 
 # ---------------------------------------------------------------- YouTube block, cookies and the waiting queue
 
+
 @pytest.mark.usefixtures("_isolate")
 def test_cookies_rejects_non_local_client(ws):
     r = post_cookies(ws, [ck()], client=("192.168.1.20", 5555))
@@ -796,8 +856,7 @@ def test_cookies_rejects_non_local_client(ws):
 
 @pytest.mark.usefixtures("_isolate")
 def test_cookies_rejects_missing_client(ws):
-    r = call(ws, "POST", "/v1/cookies", {"cookies": [ck()]}, client=None,
-             headers=[("origin", ORIGIN)])
+    r = call(ws, "POST", "/v1/cookies", {"cookies": [ck()]}, client=None, headers=[("origin", ORIGIN)])
     assert r["status"] == 403
 
 
@@ -807,15 +866,18 @@ def test_cookies_accepts_ipv6_loopback(ws):
 
 
 @pytest.mark.usefixtures("_isolate")
-@pytest.mark.parametrize("origin", [
-    None,
-    "",
-    "https://www.youtube.com",
-    "chrome-extension://" + "a" * 32,
-    ORIGIN + "/",
-    ORIGIN.upper(),
-    "chrome-extension://piofoippdcapfejdhdenldhoocpifhka.evil",
-])
+@pytest.mark.parametrize(
+    "origin",
+    [
+        None,
+        "",
+        "https://www.youtube.com",
+        "chrome-extension://" + "a" * 32,
+        ORIGIN + "/",
+        ORIGIN.upper(),
+        "chrome-extension://piofoippdcapfejdhdenldhoocpifhka.evil",
+    ],
+)
 def test_cookies_rejects_foreign_origin(ws, origin):
     r = post_cookies(ws, [ck()], origin=origin)
     assert r["status"] == 403
@@ -874,9 +936,10 @@ def test_cookies_uppercase_domain_is_kept(ws):
 
 @pytest.mark.usefixtures("_isolate")
 def test_cookies_netscape_format_and_flags(ws):
-    cookies = [ck(domain=".youtube.com", name="LOGIN_INFO", value="v", path="/", secure=True,
-                  expires=1893456000.7),
-               ck(domain="www.youtube.com", name="PREF", value="p", secure=False, expires=0)]
+    cookies = [
+        ck(domain=".youtube.com", name="LOGIN_INFO", value="v", path="/", secure=True, expires=1893456000.7),
+        ck(domain="www.youtube.com", name="PREF", value="p", secure=False, expires=0),
+    ]
     assert post_cookies(ws, cookies)["status"] == 200
     lines = Path(config.COOKIES_FILE).read_text(encoding="utf-8").split("\n")
     assert lines[0] == COOKIE_LINE_MARK
@@ -941,8 +1004,9 @@ def test_cookies_overwrites_previous_file_on_success(ws):
 
 @pytest.mark.usefixtures("_isolate")
 def test_cookies_releases_only_jobs_waiting_for_cookies(ws):
-    put_job_youtube_block(ws, youtube_job("ck1", retry_at=time.time() + 3600, need_cookies=True, block_retries=1,
-                            stage="x"))
+    put_job_youtube_block(
+        ws, youtube_job("ck1", retry_at=time.time() + 3600, need_cookies=True, block_retries=1, stage="x")
+    )
     put_job_youtube_block(ws, youtube_job("ck2", retry_at=time.time() + 3600, need_cookies=False, block_retries=1))
     put_job_youtube_block(ws, youtube_job("ck3", status="stopped", need_cookies=True))
     r = post_cookies(ws, [ck()])

@@ -7,6 +7,7 @@ Depends on: app.config (FFMPEG), numpy, faster_whisper.decode_audio.
 Easy to break: output parameters (-ac 1 -ar 16000 -f f32le) must match what the transcriber
 expects; read FFMPEG as config.FFMPEG, otherwise test patches do not apply.
 """
+
 import subprocess
 
 import numpy as np
@@ -18,8 +19,23 @@ from app import config
 def load_audio(path):
     """Decodes any audio/video file into mono 16 kHz float32. ffmpeg if present; otherwise PyAV."""
     if config.FFMPEG:
-        cmd = [config.FFMPEG, "-nostdin", "-hide_banner", "-loglevel", "error", "-i", str(path),
-               "-vn", "-ac", "1", "-ar", "16000", "-f", "f32le", "-"]
+        cmd = [
+            config.FFMPEG,
+            "-nostdin",
+            "-hide_banner",
+            "-loglevel",
+            "error",
+            "-i",
+            str(path),
+            "-vn",
+            "-ac",
+            "1",
+            "-ar",
+            "16000",
+            "-f",
+            "f32le",
+            "-",
+        ]
         r = subprocess.run(cmd, capture_output=True)
         if r.returncode != 0:
             raise RuntimeError("ffmpeg: " + r.stderr.decode("utf-8", "replace").strip()[-500:])
@@ -33,8 +49,18 @@ def ffmpeg_cmd(inp, headers=None):
         raise RuntimeError("Для ссылок нужен ffmpeg (FFMPEG_PATH или PATH)")
     cmd = [config.FFMPEG, "-nostdin", "-hide_banner", "-loglevel", "error"]
     if inp.startswith(("http://", "https://")):
-        cmd += ["-reconnect", "1", "-reconnect_streamed", "1", "-reconnect_on_network_error", "1",
-                "-reconnect_delay_max", "30", "-rw_timeout", "120000000"]
+        cmd += [
+            "-reconnect",
+            "1",
+            "-reconnect_streamed",
+            "1",
+            "-reconnect_on_network_error",
+            "1",
+            "-reconnect_delay_max",
+            "30",
+            "-rw_timeout",
+            "120000000",
+        ]
         if headers:
             cmd += ["-headers", "".join(f"{k}: {v}\r\n" for k, v in headers.items())]
     return cmd + ["-i", inp, "-vn", "-ac", "1", "-ar", "16000", "-f", "f32le", "-"]

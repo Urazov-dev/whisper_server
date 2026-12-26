@@ -1,4 +1,5 @@
 """app/sources/cloud.py: Google Drive and Yandex Disk links and folder listings (requests faked)."""
+
 import json
 from urllib.parse import quote
 
@@ -70,8 +71,14 @@ def install_disk(monkeypatch, ws, public_key, nodes, page=2):
             return FakeResp(200, {"type": "file", "name": node["name"]})
         offset = int(params.get("offset", 0))
         kids = node["children"]
-        return FakeResp(200, {"type": "dir", "name": node["name"], "_embedded": {
-            "items": kids[offset:offset + page], "total": len(kids), "offset": offset}})
+        return FakeResp(
+            200,
+            {
+                "type": "dir",
+                "name": node["name"],
+                "_embedded": {"items": kids[offset : offset + page], "total": len(kids), "offset": offset},
+            },
+        )
 
     monkeypatch.setattr(requests, "get", fake_get)
     return calls
@@ -79,10 +86,14 @@ def install_disk(monkeypatch, ws, public_key, nodes, page=2):
 
 # ---------------------------------------------------------------- download adapter calls
 
+
 def test_yadisk_audio_calls_patched_download_decode_url(monkeypatch):
     calls = []
-    monkeypatch.setattr(requests, "get", lambda url, params=None, timeout=None:
-                        _FakeResp(200, {"href": "https://dl.example.invalid/f.mp3"}))
+    monkeypatch.setattr(
+        requests,
+        "get",
+        lambda url, params=None, timeout=None: _FakeResp(200, {"href": "https://dl.example.invalid/f.mp3"}),
+    )
     monkeypatch.setattr(download, "decode_url", lambda url, headers=None: calls.append((url, headers)) or "PCM")
     item = {"public_key": "https://disk.yandex.ru/d/KEY", "path": "/Папка/Лекция 1.mp3"}
     assert cloud.yadisk_audio(item) == "PCM"
@@ -94,7 +105,9 @@ def test_yadisk_audio_calls_patched_download_decode_url(monkeypatch):
 
 def test_gdrive_audio_audio_mime_goes_straight_to_download_decode_url(monkeypatch):
     calls = []
-    monkeypatch.setattr(cloud, "gdrive_direct", lambda fid: ("https://dl.example.invalid/g", "x.mp3", {"Cookie": "a=b"}))
+    monkeypatch.setattr(
+        cloud, "gdrive_direct", lambda fid: ("https://dl.example.invalid/g", "x.mp3", {"Cookie": "a=b"})
+    )
     monkeypatch.setattr(download, "decode_url", lambda url, headers=None: calls.append((url, headers)) or "PCM")
     monkeypatch.setattr(youtube, "decode_ytdlp_pipe", lambda *a, **k: pytest.fail("pipe must not run for audio"))
     assert cloud.gdrive_audio({"id": "f1", "mime": "audio/mpeg", "url": "u"}) == "PCM"
@@ -106,6 +119,7 @@ def test_gdrive_video_pipe_failure_falls_back_to_download_decode_url(monkeypatch
 
     def pipe_fails(*a, **k):
         raise RuntimeError("no audio-only stream")
+
     monkeypatch.setattr(youtube, "decode_ytdlp_pipe", pipe_fails)
     monkeypatch.setattr(cloud, "gdrive_direct", lambda fid: ("https://dl.example.invalid/v", "v.mp4", {}))
     monkeypatch.setattr(download, "decode_url", lambda url, headers=None: calls.append(url) or "PCM")
@@ -114,6 +128,7 @@ def test_gdrive_video_pipe_failure_falls_back_to_download_decode_url(monkeypatch
 
 
 # ---------------------------------------------------------------- stop while a link downloads
+
 
 @pytest.mark.usefixtures("isolated")
 def test_gdrive_video_JobStopped_not_swallowed(monkeypatch):
@@ -137,31 +152,38 @@ def test_gdrive_video_plain_error_uses_source_file(monkeypatch):
 
 # ---------------------------------------------------------------- Yandex Disk
 
-@pytest.mark.parametrize("url, expected", [
-    (KEY, (KEY, None)),
-    (KEY360 + "/%D0%97%D0%B0%D0%BF%D0%B8%D1%81%D0%B8%20%D1%81%20%D0%B7%D0%B0%D0%BD%D1%8F%D1%82%D0%B8%D0%B9",
-     (KEY360, "/Записи с занятий")),                          # percent-encoded subfolder, 360 domain
-    (KEY + "/Записи с занятий", (KEY, "/Записи с занятий")),  # raw Cyrillic with spaces
-    (KEY + quote("/Лекции/Глава 1/Часть 2"), (KEY, "/Лекции/Глава 1/Часть 2")),
-    (KEY + "/", (KEY, None)),
-    (KEY + quote("/Папка") + "/", (KEY, "/Папка")),
-    (KEY + "?w=1", (KEY, None)),
-    (KEY + quote("/Папка") + "?w=1", (KEY, "/Папка")),
-    (KEY + "#frag", (KEY, None)),
-    (KEY + quote("/Папка") + "#x", (KEY, "/Папка")),
-    ("https://disk.yandex.ru/i/KEY", ("https://disk.yandex.ru/i/KEY", None)),
-    ("https://yadi.sk/d/KEY", ("https://yadi.sk/d/KEY", None)),
-    ("https://yadi.sk/d/KEY/Папка", ("https://yadi.sk/d/KEY", "/Папка")),
-    (KEY + "/lecture.mp3", (KEY, "/lecture.mp3")),             # a file inside a shared folder keeps its path
-    ("  " + KEY + quote("/Папка") + "\n", (KEY, "/Папка")),
-    ("https://example.com/page", ("https://example.com/page", None)),
-    ("https://disk.yandex.ru/", ("https://disk.yandex.ru/", None)),
-    ("https://disk.yandex.ru/client/disk", ("https://disk.yandex.ru/client/disk", None)),
-    ("https://youtube.com/watch?v=abc", ("https://youtube.com/watch?v=abc", None)),
-    ("", ("", None)),
-])
+
+@pytest.mark.parametrize(
+    "url, expected",
+    [
+        (KEY, (KEY, None)),
+        (
+            KEY360 + "/%D0%97%D0%B0%D0%BF%D0%B8%D1%81%D0%B8%20%D1%81%20%D0%B7%D0%B0%D0%BD%D1%8F%D1%82%D0%B8%D0%B9",
+            (KEY360, "/Записи с занятий"),
+        ),  # percent-encoded subfolder, 360 domain
+        (KEY + "/Записи с занятий", (KEY, "/Записи с занятий")),  # raw Cyrillic with spaces
+        (KEY + quote("/Лекции/Глава 1/Часть 2"), (KEY, "/Лекции/Глава 1/Часть 2")),
+        (KEY + "/", (KEY, None)),
+        (KEY + quote("/Папка") + "/", (KEY, "/Папка")),
+        (KEY + "?w=1", (KEY, None)),
+        (KEY + quote("/Папка") + "?w=1", (KEY, "/Папка")),
+        (KEY + "#frag", (KEY, None)),
+        (KEY + quote("/Папка") + "#x", (KEY, "/Папка")),
+        ("https://disk.yandex.ru/i/KEY", ("https://disk.yandex.ru/i/KEY", None)),
+        ("https://yadi.sk/d/KEY", ("https://yadi.sk/d/KEY", None)),
+        ("https://yadi.sk/d/KEY/Папка", ("https://yadi.sk/d/KEY", "/Папка")),
+        (KEY + "/lecture.mp3", (KEY, "/lecture.mp3")),  # a file inside a shared folder keeps its path
+        ("  " + KEY + quote("/Папка") + "\n", (KEY, "/Папка")),
+        ("https://example.com/page", ("https://example.com/page", None)),
+        ("https://disk.yandex.ru/", ("https://disk.yandex.ru/", None)),
+        ("https://disk.yandex.ru/client/disk", ("https://disk.yandex.ru/client/disk", None)),
+        ("https://youtube.com/watch?v=abc", ("https://youtube.com/watch?v=abc", None)),
+        ("", ("", None)),
+    ],
+)
 def test_ya_split(url, expected):
     assert cloud._ya_split(url) == expected
+
 
 def test_yadisk_re_routes_only_yandex_links(ws):
     assert cloud.YADISK_RE.match(KEY)
@@ -171,9 +193,14 @@ def test_yadisk_re_routes_only_yandex_links(ws):
 
 
 def test_list_plain_folder_sends_public_key_and_no_path(ws, monkeypatch):
-    calls = install_disk(monkeypatch, ws, KEY, {
-        "/": {"type": "dir", "name": "Курс", "children": [F("a.mp3", "/a.mp3", media="audio")]},
-    })
+    calls = install_disk(
+        monkeypatch,
+        ws,
+        KEY,
+        {
+            "/": {"type": "dir", "name": "Курс", "children": [F("a.mp3", "/a.mp3", media="audio")]},
+        },
+    )
     title, items = cloud.yadisk_list(KEY)
     assert title == "Курс"
     assert [i["rel"] for i in items] == ["a.mp3"]
@@ -186,11 +213,20 @@ def test_list_plain_folder_sends_public_key_and_no_path(ws, monkeypatch):
 def test_list_subfolder_sends_key_without_subpath_and_path_separately(ws, monkeypatch):
     sub = "/Записи с занятий"
     url = KEY360 + quote(sub)
-    calls = install_disk(monkeypatch, ws, KEY360, {
-        sub: {"type": "dir", "name": "Записи с занятий", "children": [
-            F("урок 1.mp3", sub + "/урок 1.mp3", media="audio"),
-        ]},
-    })
+    calls = install_disk(
+        monkeypatch,
+        ws,
+        KEY360,
+        {
+            sub: {
+                "type": "dir",
+                "name": "Записи с занятий",
+                "children": [
+                    F("урок 1.mp3", sub + "/урок 1.mp3", media="audio"),
+                ],
+            },
+        },
+    )
     title, items = cloud.yadisk_list(url)
     assert title == "Записи с занятий"
     assert calls[0]["params"]["public_key"] == KEY360
@@ -205,9 +241,14 @@ def test_list_subfolder_sends_key_without_subpath_and_path_separately(ws, monkey
 
 def test_list_subfolder_with_query_and_trailing_slash(ws, monkeypatch):
     sub = "/Папка"
-    calls = install_disk(monkeypatch, ws, KEY, {
-        sub: {"type": "dir", "name": "Папка", "children": [F("a.wav", sub + "/a.wav", media="audio")]},
-    })
+    calls = install_disk(
+        monkeypatch,
+        ws,
+        KEY,
+        {
+            sub: {"type": "dir", "name": "Папка", "children": [F("a.wav", sub + "/a.wav", media="audio")]},
+        },
+    )
     _, items = cloud.yadisk_list(KEY + quote(sub) + "/?w=1#x")
     assert calls[0]["params"]["public_key"] == KEY
     assert calls[0]["params"]["path"] == sub
@@ -215,9 +256,14 @@ def test_list_subfolder_with_query_and_trailing_slash(ws, monkeypatch):
 
 
 def test_list_file_inside_shared_folder_returns_single_item(ws, monkeypatch):
-    calls = install_disk(monkeypatch, ws, KEY, {
-        "/lecture 1.mp3": {"type": "file", "name": "lecture 1.mp3"},
-    })
+    calls = install_disk(
+        monkeypatch,
+        ws,
+        KEY,
+        {
+            "/lecture 1.mp3": {"type": "file", "name": "lecture 1.mp3"},
+        },
+    )
     title, items = cloud.yadisk_list(KEY + "/lecture 1.mp3")
     assert title is None
     assert len(items) == 1
@@ -228,9 +274,14 @@ def test_list_file_inside_shared_folder_returns_single_item(ws, monkeypatch):
 
 
 def test_list_single_file_link_i(ws, monkeypatch):
-    calls = install_disk(monkeypatch, ws, "https://disk.yandex.ru/i/KEY", {
-        "/": {"type": "file", "name": "record.ogg"},
-    })
+    calls = install_disk(
+        monkeypatch,
+        ws,
+        "https://disk.yandex.ru/i/KEY",
+        {
+            "/": {"type": "file", "name": "record.ogg"},
+        },
+    )
     title, items = cloud.yadisk_list("https://disk.yandex.ru/i/KEY")
     assert title is None
     assert items[0]["rel"] == "record.ogg"
@@ -251,8 +302,7 @@ def test_list_pagination_collects_all_pages(ws, monkeypatch):
 def test_list_pagination_inside_subdir(ws, monkeypatch):
     sub = "/Тема"
     kids = [F(f"f{i}.mp3", f"{sub}/f{i}.mp3", media="audio") for i in range(3)]
-    calls = install_disk(monkeypatch, ws, KEY, {
-        sub: {"type": "dir", "name": "Тема", "children": kids}}, page=2)
+    calls = install_disk(monkeypatch, ws, KEY, {sub: {"type": "dir", "name": "Тема", "children": kids}}, page=2)
     _, items = cloud.yadisk_list(KEY + quote(sub))
     assert [i["rel"] for i in items] == ["f0.mp3", "f1.mp3", "f2.mp3"]
     paged = [c for c in calls if "offset" in c["params"]]
@@ -261,44 +311,77 @@ def test_list_pagination_inside_subdir(ws, monkeypatch):
 
 def test_list_recurses_into_subdirs_with_prefixes(ws, monkeypatch):
     nodes = {
-        "/": {"type": "dir", "name": "Курс", "children": [
-            D("Лекции", "/Лекции"),
-            F("intro.mp4", "/intro.mp4", media="video"),
-            F("notes.pdf", "/notes.pdf", mime="application/pdf"),
-        ]},
-        "/Лекции": {"type": "dir", "name": "Лекции", "children": [
-            F("a.mp3", "/Лекции/a.mp3", media="audio"),
-            D("Глава 1", "/Лекции/Глава 1"),
-        ]},
-        "/Лекции/Глава 1": {"type": "dir", "name": "Глава 1", "children": [
-            F("b.wav", "/Лекции/Глава 1/b.wav", media="audio"),
-        ]},
+        "/": {
+            "type": "dir",
+            "name": "Курс",
+            "children": [
+                D("Лекции", "/Лекции"),
+                F("intro.mp4", "/intro.mp4", media="video"),
+                F("notes.pdf", "/notes.pdf", mime="application/pdf"),
+            ],
+        },
+        "/Лекции": {
+            "type": "dir",
+            "name": "Лекции",
+            "children": [
+                F("a.mp3", "/Лекции/a.mp3", media="audio"),
+                D("Глава 1", "/Лекции/Глава 1"),
+            ],
+        },
+        "/Лекции/Глава 1": {
+            "type": "dir",
+            "name": "Глава 1",
+            "children": [
+                F("b.wav", "/Лекции/Глава 1/b.wav", media="audio"),
+            ],
+        },
     }
     install_disk(monkeypatch, ws, KEY, nodes)
     _, items = cloud.yadisk_list(KEY)
-    assert sorted(i["rel"] for i in items) == sorted([
-        "intro.mp4", "Лекции/a.mp3", "Лекции/Глава 1/b.wav"])
+    assert sorted(i["rel"] for i in items) == sorted(["intro.mp4", "Лекции/a.mp3", "Лекции/Глава 1/b.wav"])
     by_rel = {i["rel"]: i for i in items}
     assert by_rel["Лекции/Глава 1/b.wav"]["path"] == "/Лекции/Глава 1/b.wav"
 
 
 def test_list_skips_non_media_files(ws, monkeypatch):
-    install_disk(monkeypatch, ws, KEY, {"/": {"type": "dir", "name": "R", "children": [
-        F("slides.pdf", "/slides.pdf", mime="application/pdf"),
-        F("photo.jpg", "/photo.jpg", media="image", mime="image/jpeg"),
-        F("readme.txt", "/readme.txt"),
-        F("real.mp3", "/real.mp3", media="audio"),
-    ]}})
+    install_disk(
+        monkeypatch,
+        ws,
+        KEY,
+        {
+            "/": {
+                "type": "dir",
+                "name": "R",
+                "children": [
+                    F("slides.pdf", "/slides.pdf", mime="application/pdf"),
+                    F("photo.jpg", "/photo.jpg", media="image", mime="image/jpeg"),
+                    F("readme.txt", "/readme.txt"),
+                    F("real.mp3", "/real.mp3", media="audio"),
+                ],
+            }
+        },
+    )
     _, items = cloud.yadisk_list(KEY)
     assert [i["rel"] for i in items] == ["real.mp3"]
 
 
 def test_list_media_detected_by_extension_or_mime_when_media_type_missing(ws, monkeypatch):
-    install_disk(monkeypatch, ws, KEY, {"/": {"type": "dir", "name": "R", "children": [
-        F("talk.m4a", "/talk.m4a"),
-        F("blob.bin", "/blob.bin", mime="audio/mpeg"),
-        F("clip.MOV", "/clip.MOV"),
-    ]}})
+    install_disk(
+        monkeypatch,
+        ws,
+        KEY,
+        {
+            "/": {
+                "type": "dir",
+                "name": "R",
+                "children": [
+                    F("talk.m4a", "/talk.m4a"),
+                    F("blob.bin", "/blob.bin", mime="audio/mpeg"),
+                    F("clip.MOV", "/clip.MOV"),
+                ],
+            }
+        },
+    )
     _, items = cloud.yadisk_list(KEY)
     assert sorted(i["rel"] for i in items) == ["blob.bin", "clip.MOV", "talk.m4a"]
 
@@ -311,6 +394,7 @@ def test_list_empty_folder_and_missing_embedded(ws, monkeypatch):
 def test_list_missing_embedded_key_returns_empty(ws, monkeypatch):
     def fake_get(url, params=None, timeout=None):
         return FakeResp(200, {"type": "dir", "name": "X"})
+
     monkeypatch.setattr(requests, "get", fake_get)
     assert cloud.yadisk_list(KEY) == ("X", [])
 
@@ -335,17 +419,30 @@ def test_list_other_http_error_raises_runtime_error(ws, monkeypatch):
 
 def test_list_too_many_items_raises(ws, monkeypatch):
     monkeypatch.setattr(config, "URL_MAX_ITEMS", 2)
-    install_disk(monkeypatch, ws, KEY, {"/": {"type": "dir", "name": "R", "children": [
-        F(f"m{i}.mp3", f"/m{i}.mp3", media="audio") for i in range(3)]}})
+    install_disk(
+        monkeypatch,
+        ws,
+        KEY,
+        {
+            "/": {
+                "type": "dir",
+                "name": "R",
+                "children": [F(f"m{i}.mp3", f"/m{i}.mp3", media="audio") for i in range(3)],
+            }
+        },
+    )
     with pytest.raises(RuntimeError, match="Больше 2"):
         cloud.yadisk_list(KEY)
 
 
 def test_list_url_items_routes_yandex_subfolder_link(ws, monkeypatch):
     sub = "/Записи с занятий"
-    calls = install_disk(monkeypatch, ws, KEY360, {
-        sub: {"type": "dir", "name": "Записи с занятий", "children": [
-            F("x.mp3", sub + "/x.mp3", media="audio")]}})
+    calls = install_disk(
+        monkeypatch,
+        ws,
+        KEY360,
+        {sub: {"type": "dir", "name": "Записи с занятий", "children": [F("x.mp3", sub + "/x.mp3", media="audio")]}},
+    )
     title, items = url_job.list_url_items(KEY360 + quote(sub))
     assert title == "Записи с занятий"
     assert items[0]["kind"] == "yadisk"

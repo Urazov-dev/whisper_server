@@ -1,4 +1,5 @@
 """app/jobs/local_submit.py: folder scan, skip of done files, output_dir, prompt and hotwords hints."""
+
 import pytest
 
 from app import config
@@ -9,9 +10,22 @@ FORMATS = ["md"]
 
 
 def submit(src, **kw):
-    args = dict(output_dir=None, recursive=False, skip_existing=None, overwrite=False, formats=FORMATS,
-                model="m", language=None, task="transcribe", prompt=None, hotwords=None, vad_filter=True,
-                batched=False, summary=False, summary_lang="en")
+    args = dict(
+        output_dir=None,
+        recursive=False,
+        skip_existing=None,
+        overwrite=False,
+        formats=FORMATS,
+        model="m",
+        language=None,
+        task="transcribe",
+        prompt=None,
+        hotwords=None,
+        vad_filter=True,
+        batched=False,
+        summary=False,
+        summary_lang="en",
+    )
     args.update(kw)
     return local_submit.submit_local(src, **args)
 
@@ -28,7 +42,7 @@ def test_folder_skips_files_with_existing_results(tmp_path, fake):
 
 def test_existing_result_of_unrequested_format_does_not_skip(tmp_path, fake):
     f = touch(tmp_path / "a.mp3")
-    touch(tmp_path / "a.txt")                  # result exists, but only "md" is requested
+    touch(tmp_path / "a.txt")  # result exists, but only "md" is requested
     _, _, skipped = submit(tmp_path)
     assert skipped == [] and len(fake.calls) == 1
     assert fake.calls[0]["path"] == str(f.resolve())
@@ -76,8 +90,8 @@ def test_output_dir_mirrors_subfolders_below_src(tmp_path, fake):
 def test_output_dir_skip_checks_mirrored_location(tmp_path, fake):
     src, out = tmp_path / "src", tmp_path / "out"
     touch(src / "a" / "x.mp3")
-    touch(src / "a" / "x.md")                  # result next to the source: must NOT count
-    touch(out / "a" / "x.md", b"result")       # result in the mirrored output folder: counts
+    touch(src / "a" / "x.md")  # result next to the source: must NOT count
+    touch(out / "a" / "x.md", b"result")  # result in the mirrored output folder: counts
     touch(src / "a" / "y.mp3")
     _, _, skipped = submit(src, recursive=True, output_dir=str(out))
     assert skipped == [str((src / "a" / "x.mp3").resolve())]
@@ -140,7 +154,7 @@ def test_hint_above_request_folder_is_not_used(tmp_path, fake):
     touch(root / "sub" / "a.mp3")
     (tmp_path / config.PROMPT_FILE).write_text("outside", encoding="utf-8")
     (root / config.HOTWORDS_FILE).write_text("outside hot", encoding="utf-8")
-    submit(root / "sub")                       # request folder is "sub": root and above are out of reach
+    submit(root / "sub")  # request folder is "sub": root and above are out of reach
     job = fake.calls[0]
     assert job["prompt"] is None and job["prompt_source"] is None
     assert job["hotwords"] is None
@@ -149,14 +163,13 @@ def test_hint_above_request_folder_is_not_used(tmp_path, fake):
 def test_single_file_takes_hint_only_from_its_own_folder(tmp_path, fake):
     touch(tmp_path / "sub" / "a.mp3")
     (tmp_path / config.PROMPT_FILE).write_text("parent hint", encoding="utf-8")
-    submit(tmp_path / "sub" / "a.mp3")         # no request folder: search stops at the file's folder
+    submit(tmp_path / "sub" / "a.mp3")  # no request folder: search stops at the file's folder
     assert fake.calls[0]["prompt"] is None
 
 
 def test_hint_with_bom_and_extra_whitespace_is_collapsed(tmp_path, fake):
     touch(tmp_path / "a.mp3")
-    (tmp_path / config.PROMPT_FILE).write_bytes(
-        "﻿  Иван   Петров\r\n\tDeepSeek \r\n\r\n  Qwen  ".encode("utf-8"))
+    (tmp_path / config.PROMPT_FILE).write_bytes("﻿  Иван   Петров\r\n\tDeepSeek \r\n\r\n  Qwen  ".encode("utf-8"))
     submit(tmp_path)
     assert fake.calls[0]["prompt"] == "Иван Петров DeepSeek Qwen"
 

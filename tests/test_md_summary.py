@@ -1,4 +1,5 @@
 """app/jobs/md_summary.py: summary-only jobs from a ready .md — read_md checks, run, batch, errors."""
+
 import pytest
 
 import app.summary.llm as llm_mod
@@ -30,7 +31,7 @@ def spy(monkeypatch, env):
     real_unload = env.mgr.unload
 
     def tr(audio, *a, label="", **kw):
-        name = label.split(" ")[-1]                          # label: "job <id> <name>"
+        name = label.split(" ")[-1]  # label: "job <id> <name>"
         order.append(("tr", name))
         return prev_tr(audio, *a, label=label, **kw)
 
@@ -53,15 +54,16 @@ MD_OK = "# Лекция\n\n[00:00:00] текст\n".encode("utf-8")
 
 # ---------------------------------------------------------------- summary from a ready .md
 
+
 def test_md_job_writes_summary_without_whisper(ws, local_env):
     _idle_worker(ws)
     job, ev = enqueue_md(local_env, "lec.md")
     assert ev.wait(10) and job["status"] == "done", job.get("error")
     out = local_env.tmp / "summary_lec.md"
     assert out.is_file() and job["outputs"] == [str(out)] == job["summary_outputs"]
-    assert local_env.calls == []                                  # Whisper was not called
+    assert local_env.calls == []  # Whisper was not called
     assert local_env.mgr.unloads == 0 and local_env.llm.start_args == []
-    assert local_env.unloads == [1]                               # the model is unloaded after the last summary
+    assert local_env.unloads == [1]  # the model is unloaded after the last summary
 
 
 def test_md_batch_unloads_whisper_and_uses_full_gpu(ws, local_env):
@@ -72,7 +74,7 @@ def test_md_batch_unloads_whisper_and_uses_full_gpu(ws, local_env):
     assert j1["status"] == j2["status"] == "done"
     assert local_env.mgr.unloads >= 1
     assert local_env.llm.start_args == [llm_mod.LLM_BATCH_ARGS]
-    assert local_env.unloads == [1]                               # unload — once, after the second
+    assert local_env.unloads == [1]  # unload — once, after the second
 
 
 def test_md_job_summary_failure_is_job_error(ws, local_env):
@@ -101,7 +103,7 @@ def test_md_job_rerun_after_done_makes_summary_again(ws, local_env, wait_for):
     worker_mod.rerun(job["id"])
     wait_for(lambda: job["status"] in ("done", "error"), timeout=10)
     assert job["status"] == "done", job.get("error")
-    assert out.is_file()                                           # recreated; the previous result has the same path
+    assert out.is_file()  # recreated; the previous result has the same path
 
 
 def test_md_batch_job_prepares_gpu_and_clears_flag_when_done(ws, local_env):
@@ -113,6 +115,7 @@ def test_md_batch_job_prepares_gpu_and_clears_flag_when_done(ws, local_env):
 
 
 # ---------------------------------------------------------------- summary from a ready .md
+
 
 def test_md_summary_language_from_request_is_used(ws, local_env):
     _idle_worker(ws)
@@ -135,7 +138,7 @@ def test_md_summary_language_asked_or_from_frontmatter(ws, local_env, asked, exp
 
 def test_md_job_emptied_after_enqueue_is_error(ws, local_env):
     _idle_worker(ws)
-    _, gate = hold_audio(ws, local_env, "blocker.mp3")      # the worker is busy, the md waits in the queue
+    _, gate = hold_audio(ws, local_env, "blocker.mp3")  # the worker is busy, the md waits in the queue
     p = md_file(local_env.tmp, "emptied.md")
     job, ev = md_summary.enqueue_md_summary(p, local_env.tmp, "ru")
     p.write_bytes(b"  \n")
@@ -147,14 +150,14 @@ def test_md_job_too_big_at_run_is_error(ws, local_env, monkeypatch):
     _idle_worker(ws)
     _, gate = hold_audio(ws, local_env, "blocker2.mp3")
     job, ev = md_summary.enqueue_md_summary(md_file(local_env.tmp, "grew.md"), local_env.tmp, "ru")
-    monkeypatch.setattr(md_summary, "MAX_MD_BYTES", 5)      # the limit was tightened after queueing
+    monkeypatch.setattr(md_summary, "MAX_MD_BYTES", 5)  # the limit was tightened after queueing
     gate.set()
     assert ev.wait(10) and job["status"] == "error" and "больше" in job["error"]
 
 
 def test_md_summary_empty_model_reply_is_error_without_file(ws, local_env):
     _idle_worker(ws)
-    local_env.llm.reply = []                                # the model answered with nothing
+    local_env.llm.reply = []  # the model answered with nothing
     job, ev = enqueue_md(local_env, "empty_reply.md")
     assert ev.wait(10) and job["status"] == "error"
     assert "пуст" in job["error"]
@@ -190,8 +193,8 @@ def test_mixed_queue_audio_then_md_batch_then_audio_summary(ws, local_env, monke
     assert order[0] == ("tr", "gate.mp3")
     i = order.index
     assert i(("sum", "m1.md")) < i(("sum", "m2.md")) < i(("tr", "y.mp3")) < i(("sum", "y.mp3"))
-    assert i(("whisper_unload",)) < i(("sum", "m1.md"))     # Whisper is unloaded before the batch summary
-    assert local_env.unloads == [1]                         # the model is unloaded once — after the last summary
+    assert i(("whisper_unload",)) < i(("sum", "m1.md"))  # Whisper is unloaded before the batch summary
+    assert local_env.unloads == [1]  # the model is unloaded once — after the last summary
     assert local_env.llm.start_args[0] == llm_mod.LLM_BATCH_ARGS
 
 
@@ -202,7 +205,7 @@ def test_md_batch_only_unloads_llm_once_and_md_not_transcribed(ws, local_env, mo
     m2, e2 = enqueue_md(local_env, "bb2.md", deferred=True)
     assert e1.wait(10) and e2.wait(10)
     assert m1["status"] == m2["status"] == "done"
-    assert [o for o in order if o[0] == "tr"] == []         # .md files are not transcribed
+    assert [o for o in order if o[0] == "tr"] == []  # .md files are not transcribed
     assert local_env.unloads == [1]
 
 
@@ -215,6 +218,7 @@ def test_single_md_does_not_switch_model_to_full_gpu(ws, local_env):
 
 
 # ---------------------------------------------------------------- result files
+
 
 def test_read_md_missing_file_is_md_error(tmp_path):
     with pytest.raises(md_summary.MdError, match="не найден"):
@@ -321,6 +325,7 @@ def test_read_md_file_removed_before_read_is_not_found(tmp_path):
 
 # ---------------------------------------------------------------- callers go through summary_step
 
+
 def test_md_job_goes_through_summary_step(ws, local_env, monkeypatch):
     _idle_worker(ws)
     calls = record_calls(monkeypatch)
@@ -337,6 +342,7 @@ def test_md_job_summary_error_from_step_fails_the_job(ws, local_env, monkeypatch
     def failing(job, md_text, out_dir, stem, where, **kw):
         job["summary_error"] = "модель вернула пустой ответ"
         return []
+
     replace_summary(monkeypatch, failing)
     job, ev = enqueue_md(local_env, "lec2.md")
     assert ev.wait(10)
@@ -349,6 +355,7 @@ def test_md_job_stop_raised_in_step_is_a_stop_not_an_error(ws, local_env, monkey
 
     def stopping(job, md_text, out_dir, stem, where, **kw):
         raise JobStopped()
+
     replace_summary(monkeypatch, stopping)
     job, ev = enqueue_md(local_env, "lec3.md")
     assert ev.wait(10)

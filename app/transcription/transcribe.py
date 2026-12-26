@@ -7,6 +7,7 @@ Depends on: app.transcription.models, app.config, app.errors.job_errors, app.sum
 Easy to break: manager as models.manager, BatchedInferencePipeline/pick_language/gc/time through this module (tests
 patch them here); JobStopped must not be confused with the OOM fallback.
 """
+
 import gc
 import logging
 import time
@@ -51,8 +52,13 @@ def _decode_segments(engine, audio, kwargs, progress, label, should_stop=None):
             log.warning("faster-whisper does not support %s; upgrade it. Ignoring.", bad)
             for k in bad:
                 kwargs.pop(k)
-    log.info("Start %s: %.0fs audio, lang=%s, mode=%s", label, info.duration, info.language,
-             f"batched x{kwargs['batch_size']}" if "batch_size" in kwargs else "sequential")
+    log.info(
+        "Start %s: %.0fs audio, lang=%s, mode=%s",
+        label,
+        info.duration,
+        info.language,
+        f"batched x{kwargs['batch_size']}" if "batch_size" in kwargs else "sequential",
+    )
     segs, last_logged = [], 0
     for s in segments:
         if should_stop and should_stop():
@@ -74,6 +80,8 @@ def _is_oom(e):
     return "out of memory" in t or "cudaerrormemoryallocation" in t
 
 
+# Kept compact: formatted, the function would pass the 60-line limit.
+# fmt: off
 def transcribe_audio(audio, model_name, language=None, task="transcribe", prompt=None,
                      vad_filter=True, temperature=None, progress=None, label="", hotwords=None,
                      batched=False, should_stop=None):
@@ -119,3 +127,4 @@ def transcribe_audio(audio, model_name, language=None, task="transcribe", prompt
     finally:
         models.manager.release(slot)
     return segs, info
+# fmt: on

@@ -7,6 +7,7 @@ Depends on: app.config, app.errors.job_errors, app.transcription.audio, app.sour
 Easy to break: _yt_blocked_until is reassigned — read/patch it as youtube._yt_blocked_until; tests patch
 decode_ytdlp_pipe/direct, subprocess, time and ffmpeg_cmd in this module.
 """
+
 import contextlib
 import logging
 import os
@@ -69,8 +70,19 @@ def write_cookies_file(cookies):
             continue
         names.add(c.name)
         subdomains, secure = ("TRUE" if v else "FALSE" for v in (c.domain.startswith("."), c.secure))
-        lines.append("\t".join([c.domain, subdomains, c.path, secure,
-                                str(int(c.expires) if 0 < c.expires < 1e12 else 0), c.name, c.value]))
+        lines.append(
+            "\t".join(
+                [
+                    c.domain,
+                    subdomains,
+                    c.path,
+                    secure,
+                    str(int(c.expires) if 0 < c.expires < 1e12 else 0),
+                    c.name,
+                    c.value,
+                ]
+            )
+        )
     if not {"LOGIN_INFO", "SAPISID"} & names:
         raise NotSignedIn()
     tmp = f"{config.COOKIES_FILE}.{uuid.uuid4().hex[:8]}.tmp"
@@ -135,11 +147,27 @@ def decode_ytdlp_pipe(url, fmt, cookies=None):
 def _decode_ytdlp_pipe(url, fmt, cookies, cwd):
     """yt-dlp -o - | ffmpeg -i pipe:0. yt-dlp downloads in chunks/fragments itself (YouTube, HLS, DASH)."""
     ydl = subprocess.Popen(
-        [sys.executable, "-m", "yt_dlp", "-f", fmt, "-o", "-", "--no-playlist", "--no-part",
-         "--quiet", "--no-warnings", "--no-progress", *(["--cookies", cookies] if cookies else []), url],
-        stdout=subprocess.PIPE, stderr=subprocess.PIPE, cwd=cwd)
-    ff = subprocess.Popen(ffmpeg_cmd("pipe:0"), stdin=ydl.stdout,
-                          stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        [
+            sys.executable,
+            "-m",
+            "yt_dlp",
+            "-f",
+            fmt,
+            "-o",
+            "-",
+            "--no-playlist",
+            "--no-part",
+            "--quiet",
+            "--no-warnings",
+            "--no-progress",
+            *(["--cookies", cookies] if cookies else []),
+            url,
+        ],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        cwd=cwd,
+    )
+    ff = subprocess.Popen(ffmpeg_cmd("pipe:0"), stdin=ydl.stdout, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
     ydl.stdout.close()  # so yt-dlp gets EPIPE if ffmpeg exits first
     ydl_err = []
     t = threading.Thread(target=lambda: ydl_err.append(ydl.stderr.read()), daemon=True)
@@ -160,8 +188,17 @@ def _decode_ytdlp_pipe(url, fmt, cookies, cwd):
 def decode_ytdlp_direct(url, fmt, cookies=None):
     """Fallback: the direct URL of the chosen format -> ffmpeg (can seek if moov is at the end of the mp4)."""
     from yt_dlp import YoutubeDL
-    with YoutubeDL({"quiet": True, "no_warnings": True, "format": fmt, "noplaylist": True,
-                    "socket_timeout": 30, **({"cookiefile": cookies} if cookies else {})}) as ydl:
+
+    with YoutubeDL(
+        {
+            "quiet": True,
+            "no_warnings": True,
+            "format": fmt,
+            "noplaylist": True,
+            "socket_timeout": 30,
+            **({"cookiefile": cookies} if cookies else {}),
+        }
+    ) as ydl:
         info = ydl.extract_info(url, download=False)
     fmts = info.get("requested_formats") or [info]
     f = next((x for x in fmts if x.get("acodec") not in (None, "none")), fmts[0])
@@ -198,16 +235,29 @@ def ytdlp_list(url):
 
 def _ytdlp_list(url, cookies):
     from yt_dlp import YoutubeDL
-    opts = {"quiet": True, "no_warnings": True, "extract_flat": "in_playlist", "skip_download": True,
-            "socket_timeout": 30}
+
+    opts = {
+        "quiet": True,
+        "no_warnings": True,
+        "extract_flat": "in_playlist",
+        "skip_download": True,
+        "socket_timeout": 30,
+    }
     if cookies:
         opts["cookiefile"] = cookies
     with YoutubeDL(opts) as ydl:
         info = ydl.extract_info(url, download=False)
         if info.get("_type") != "playlist":
             title = info.get("title") or info.get("id") or "video"
-            return None, [{"rel": name_part(title), "title": title, "kind": "ytdlp",
-                           "live_status": info.get("live_status"), "url": info.get("webpage_url") or url}]
+            return None, [
+                {
+                    "rel": name_part(title),
+                    "title": title,
+                    "kind": "ytdlp",
+                    "live_status": info.get("live_status"),
+                    "url": info.get("webpage_url") or url,
+                }
+            ]
         items = []
 
         def walk(pl, prefix, depth):
@@ -219,13 +269,21 @@ def _ytdlp_list(url, cookies):
                 ie_key = (e.get("ie_key") or "").lower()
                 nested = e.get("_type") == "playlist" or (
                     e.get("_type") in ("url", "url_transparent")
-                    and any(k in ie_key for k in ("tab", "playlist", "folder", "album", "channel")))
+                    and any(k in ie_key for k in ("tab", "playlist", "folder", "album", "channel"))
+                )
                 if nested and depth < 3:
                     sub = e if e.get("_type") == "playlist" else ydl.extract_info(eurl, download=False)
                     walk(sub, f"{prefix}{name_part(title)}/", depth + 1)
                 elif eurl:
-                    items.append({"rel": prefix + name_part(title), "title": title, "kind": "ytdlp", "url": eurl,
-                                  "live_status": e.get("live_status")})
+                    items.append(
+                        {
+                            "rel": prefix + name_part(title),
+                            "title": title,
+                            "kind": "ytdlp",
+                            "url": eurl,
+                            "live_status": e.get("live_status"),
+                        }
+                    )
                     check_item_limit(items)
 
         walk(info, "", 0)

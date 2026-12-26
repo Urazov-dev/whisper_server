@@ -4,6 +4,7 @@ retry_loop, as importing whisper_server did before (the model is not loaded); co
 first. Names tests patch (transcribe_audio, load_audio, JOB_QUEUE, save_jobs, run_*_job, item_audio,
 retry_pause, ...) are NOT patched here: patch them in the modules where they are called.
 """
+
 import logging
 
 from fastapi import HTTPException  # noqa: F401

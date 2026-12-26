@@ -8,6 +8,7 @@ Depends on: nothing in app (callers pass INBOX_DIR).
 Easy to break: text is UTF-8 without a BOM (read_bytes is for callers that decode themselves);
 remove_file and the readers raise OSError, each caller decides whether to log or ignore it.
 """
+
 import zipfile
 from datetime import datetime
 from pathlib import Path

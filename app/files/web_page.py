@@ -8,6 +8,7 @@ Depends on: app.config (BASE_DIR).
 Easy to break: the placeholders must stay exactly once in index.html (tests/test_web_page.py); app.js must not
 contain "</script>".
 """
+
 from app import config
 
 
@@ -15,7 +16,7 @@ def _read(name):
     return (config.BASE_DIR / "web" / name).read_text(encoding="utf-8")
 
 
-_STYLES = ("tokens.css", "components.css", "style.css")   # this order: later rules use and override earlier ones
+_STYLES = ("tokens.css", "components.css", "style.css")  # this order: later rules use and override earlier ones
 
 
 def build():

@@ -1,4 +1,5 @@
 """app/jobs/worker.py: the job worker and the stop / rerun / delete services, YouTube block retries."""
+
 import ast
 import asyncio
 import copy
@@ -87,6 +88,7 @@ def hold_chat(llm):
     def hook():
         entered.set()
         release.wait(10)
+
     llm.before_stream = hook
     return entered, release
 
@@ -130,10 +132,20 @@ def _call(ws, method, path, json_body=None, authorization=None):
         headers.append((b"content-type", b"application/json"))
     if authorization is not None:
         headers.append((b"authorization", authorization.encode("latin-1")))
-    scope = {"type": "http", "asgi": {"version": "3.0"}, "http_version": "1.1", "method": method,
-             "scheme": "http", "path": path, "raw_path": path.encode(), "root_path": "",
-             "query_string": b"", "headers": headers, "client": ("127.0.0.1", 5555),
-             "server": ("testserver", 80)}
+    scope = {
+        "type": "http",
+        "asgi": {"version": "3.0"},
+        "http_version": "1.1",
+        "method": method,
+        "scheme": "http",
+        "path": path,
+        "raw_path": path.encode(),
+        "root_path": "",
+        "query_string": b"",
+        "headers": headers,
+        "client": ("127.0.0.1", 5555),
+        "server": ("testserver", 80),
+    }
     pending = [{"type": "http.request", "body": body, "more_body": False}]
 
     async def receive():
@@ -174,12 +186,14 @@ def gate_engine(n=5):
 
 
 def _local(tmp, jid, status="queued", **kw):
-    return job_dict_stop_rerun(jid, path=str(tmp / f"{jid}.mp3"), output_dir=str(tmp / "out" / jid),
-                    status=status, **kw)
+    return job_dict_stop_rerun(
+        jid, path=str(tmp / f"{jid}.mp3"), output_dir=str(tmp / "out" / jid), status=status, **kw
+    )
 
 
 def _sentinel_runner(monkeypatch, ws):
     """End-of-queue marker: the 'sentinel' job is done at once; the others run the real run_local_job."""
+
     def run(job):
         if job["id"] == "sentinel":
             job.update(status="done", progress=100)
@@ -209,11 +223,25 @@ def _done_with_leftovers(ws, tmp_path, **kw):
     md = tmp_path / "out" / "lec.md"
     md.parent.mkdir(parents=True, exist_ok=True)
     md.write_text("old", encoding="utf-8")
-    base = dict(id="dn1", status="done", started="2026-12-01T10:00:00", resumed=1, progress=100,
-                outputs=[str(md)], summary_outputs=[str(md)], planned_outputs=[str(md)], errors=["x"],
-                items_done=3, summary_error="old error", output_dir=str(md.parent),
-                transcript_done={"outputs": [str(md)], "stem": "lec", "info": {}},
-                resume={"done": ["k"]}, reruns=0, error=None, finished="2026-12-01T10:05:00")
+    base = dict(
+        id="dn1",
+        status="done",
+        started="2026-12-01T10:00:00",
+        resumed=1,
+        progress=100,
+        outputs=[str(md)],
+        summary_outputs=[str(md)],
+        planned_outputs=[str(md)],
+        errors=["x"],
+        items_done=3,
+        summary_error="old error",
+        output_dir=str(md.parent),
+        transcript_done={"outputs": [str(md)], "stem": "lec", "info": {}},
+        resume={"done": ["k"]},
+        reruns=0,
+        error=None,
+        finished="2026-12-01T10:05:00",
+    )
     base.update(kw)
     return put_job(ws, **base)
 
@@ -226,8 +254,7 @@ def _finish_url(ws, url_env, wait_for, job):
 def _settled(job, *gone):
     """The run finished successfully and the previous result was deleted: replaces is cleared at the start of the deletion, so
     also wait for the files/folders that must disappear (gone) to be absent."""
-    return (job["status"] == "done" and "replaces" not in job
-            and all(not Path(p).exists() for p in gone))
+    return job["status"] == "done" and "replaces" not in job and all(not Path(p).exists() for p in gone)
 
 
 def _spy_old(ws, monkeypatch, paths):
@@ -238,6 +265,7 @@ def _spy_old(ws, monkeypatch, paths):
     def spy(*a, **kw):
         seen.append([Path(p).is_file() for p in paths])
         return real(*a, **kw)
+
     monkeypatch.setattr(transcribe_mod, "transcribe_audio", spy)
     return seen
 
@@ -249,12 +277,36 @@ def _done_local(ws, tmp_path, **kw):
     md.write_text("old transcript", encoding="utf-8")
     audio = tmp_path / "lec.mp3"
     audio.write_bytes(b"x")
-    base = dict(id="ld1", kind="local", path=str(audio), status="done", summary=False, formats=["md"],
-                output_dir=str(md.parent), outputs=[str(md)], started="2026-12-01T10:00:00", resumed=0,
-                progress=100, language="ru", task="transcribe", model="large-v3", prompt=None,
-                prompt_source=None, hotwords=None, hotwords_source=None, vad_filter=True, overwrite=False,
-                batched=False, source="local", items_done=0, interrupts=0, reruns=0, error=None,
-                summary_outputs=[], errors=[])
+    base = dict(
+        id="ld1",
+        kind="local",
+        path=str(audio),
+        status="done",
+        summary=False,
+        formats=["md"],
+        output_dir=str(md.parent),
+        outputs=[str(md)],
+        started="2026-12-01T10:00:00",
+        resumed=0,
+        progress=100,
+        language="ru",
+        task="transcribe",
+        model="large-v3",
+        prompt=None,
+        prompt_source=None,
+        hotwords=None,
+        hotwords_source=None,
+        vad_filter=True,
+        overwrite=False,
+        batched=False,
+        source="local",
+        items_done=0,
+        interrupts=0,
+        reruns=0,
+        error=None,
+        summary_outputs=[],
+        errors=[],
+    )
     base.update(kw)
     return md, put_job(ws, **base)
 
@@ -263,6 +315,7 @@ def _stopping_transcribe(ws, job):
     def stop(*a, **kw):
         job["stop_requested"] = True  # like "Stop" during transcription
         raise ws.JobStopped()
+
     return stop
 
 
@@ -272,7 +325,9 @@ def env(monkeypatch, tmp_path):
     calls = {"model_unload": 0, "llm_unload": 0, "drop": [], "deleted": []}
     monkeypatch.setattr(config, "STATE_FILE", str(tmp_path / "jobs_state.json"))
     monkeypatch.setattr(store, "JOB_QUEUE", queue.Queue())
-    monkeypatch.setattr(worker.models.manager, "unload", lambda *a, **k: calls.__setitem__("model_unload", calls["model_unload"] + 1))
+    monkeypatch.setattr(
+        worker.models.manager, "unload", lambda *a, **k: calls.__setitem__("model_unload", calls["model_unload"] + 1)
+    )
     monkeypatch.setattr(worker, "unload_llm_async", lambda: calls.__setitem__("llm_unload", calls["llm_unload"] + 1))
     monkeypatch.setattr(store, "delete_job_files", lambda j: calls["deleted"].append(j["id"]))
     monkeypatch.setattr(worker, "drop_replaced", lambda j: calls["drop"].append(j["id"]))
@@ -307,6 +362,7 @@ def recorder(monkeypatch, status=None, extra=None, raise_exc=None):
         if status:
             j["status"] = status
         j.update(extra or {})
+
     monkeypatch.setattr(runners, "run_local_job", run)
     return seen
 
@@ -321,6 +377,7 @@ def wait_until(pred, timeout=5.0):
 
 
 # ---------------------------------------------------------------- deferred summary jobs (variant A)
+
 
 def test_delete_deferred_queued_job_with_files_removes_transcript(ws, local_env):
     _idle_worker(ws)
@@ -361,6 +418,7 @@ def test_plain_job_between_summary_jobs_is_transcribed_before_summaries(ws, loca
         if "plain" in kw.get("label", ""):
             snap["llm_before_plain"] = list(local_env.llm.requests)
         return base(*a, **kw)
+
     monkeypatch.setattr(transcribe_mod, "transcribe_audio", spy)
     gate = threading.Event()
     local_env.gates["alpha.mp3"] = gate
@@ -371,7 +429,7 @@ def test_plain_job_between_summary_jobs_is_transcribed_before_summaries(ws, loca
     assert ea.wait(10) and ja["status"] == "done", ja.get("error")
     assert eb.wait(10) and jb["status"] == "done", jb.get("error")
     assert ep.wait(10) and jp["status"] == "done", jp.get("error")
-    assert snap.get("llm_before_plain") == []                 # summaries have not started yet
+    assert snap.get("llm_before_plain") == []  # summaries have not started yet
     names = [c.split(" ", 2)[2] for c in local_env.calls]
     assert names == ["alpha.mp3", "beta.mp3", "plain.mp3"]  # transcription: all of them, summaries later
     assert "summary_deferred" not in ja and "summary_deferred" not in jb
@@ -386,7 +444,7 @@ def test_stop_last_deferred_job_unloads_text_model(ws, local_env, wait_for):
     j2, e2 = enqueue_local(ws, local_env, "s2.mp3")
     ev1.set()
     wait_for(lambda: j1.get("summary_deferred") and j1["status"] == "queued", msg="first deferred")
-    worker_mod.stop(j2["id"])                                    # the second one is not transcribed yet — removed
+    worker_mod.stop(j2["id"])  # the second one is not transcribed yet — removed
     ev2.set()
     wait_for(lambda: j1["status"] == "done", timeout=10)
     local_env.unloads.clear()
@@ -396,6 +454,7 @@ def test_stop_last_deferred_job_unloads_text_model(ws, local_env, wait_for):
 
 
 # ---------------------------------------------------------------- delete with result files
+
 
 def test_delete_done_without_files_keeps_results_and_reports_zero(ws, inbox, gate, wait_for, tmp_path):
     out_dir = tmp_path / "out"
@@ -450,8 +509,7 @@ def test_delete_queued_with_files_never_runs_and_removes_old_results(ws, inbox, 
     assert queued["id"] not in gate.calls
 
 
-def test_delete_with_files_requires_api_key_before_touching_disk(ws, inbox, gate, wait_for, tmp_path,
-                                                                  monkeypatch):
+def test_delete_with_files_requires_api_key_before_touching_disk(ws, inbox, gate, wait_for, tmp_path, monkeypatch):
     monkeypatch.setattr(config, "API_KEY", "secret")
     out = tmp_path / "keep.md"
     out.write_text("x", encoding="utf-8")
@@ -607,7 +665,7 @@ def test_second_delete_while_pending_stays_pending(ws, inbox, gate, wait_for, tm
 
 
 def test_stop_then_delete_running_job_removes_it(ws, inbox, gate, wait_for, tmp_path):
-    """"Stop" and then ✕ — the same stop; the deletion is not lost."""
+    """ "Stop" and then ✕ — the same stop; the deletion is not lost."""
     job, _ = enqueue(ws, inbox / "block-sd.mp3", tmp_path)
     wait_status(ws, wait_for, job["id"], "running")
     assert ws.stop_job(job["id"], None)["was"] == "running"
@@ -676,6 +734,7 @@ def test_restart_keeps_normal_stopped_job_with_its_results(ws, inbox, gate, wait
 
 
 # ---------------------------------------------------------------- job service errors
+
 
 def test_exception_classes_have_expected_bases():
     assert issubclass(worker_job_service_errors.JobNotFound, LookupError)
@@ -746,6 +805,7 @@ def test_delete_missing_is_not_conflict():
 
 
 # ---------------------------------------------------------------- delete
+
 
 def test_delete_done_job_removes_it(ws, gate_jobs_delete, wait_for):
     job, _ = enqueue_jobs_delete(ws, "ok.mp3")
@@ -867,6 +927,7 @@ def test_removed_queued_job_gets_removed_status_and_health_ignores_it(ws, gate_j
 
 # ---------------------------------------------------------------- summary from a ready .md
 
+
 def test_stop_queued_md_never_runs(ws, local_env):
     _idle_worker(ws)
     _, gate = hold_audio(ws, local_env, "hold_s.mp3")
@@ -875,7 +936,7 @@ def test_stop_queued_md_never_runs(ws, local_env):
     assert r["status"] == 200 and r["json"]["was"] == "queued"
     assert job["status"] == "stopped"
     gate.set()
-    time.sleep(0.3)                                         # the worker will reach the removed job
+    time.sleep(0.3)  # the worker will reach the removed job
     assert job["status"] == "stopped"
     assert not (local_env.tmp / "summary_skip.md").exists()
     assert local_env.llm.requests == []
@@ -930,7 +991,7 @@ def test_delete_done_md_with_files_removes_summary_keeps_source(ws, local_env):
     r = asgi_call(ws, "DELETE", f"/v1/jobs/{job['id']}?files=true")
     assert r["status"] == 200 and r["json"]["deleted"] == 1
     assert not summary.exists()
-    assert Path(job["path"]).is_file()                      # the uploaded .md is left alone (like the audio source)
+    assert Path(job["path"]).is_file()  # the uploaded .md is left alone (like the audio source)
     assert job["id"] not in ws.JOBS
 
 
@@ -996,8 +1057,10 @@ def test_stop_all_queued_md_batch_unloads_once(ws, parked, monkeypatch, tmp_path
     monkeypatch.setattr(models_mod, "manager", fm)
     unloads = []
     monkeypatch.setattr(worker_mod, "unload_llm_async", lambda: unloads.append(1))
-    jobs = [md_summary.enqueue_md_summary(md_file(tmp_path, n), tmp_path, "ru", deferred=True)[0]
-            for n in ("b1.md", "b2.md", "b3.md")]
+    jobs = [
+        md_summary.enqueue_md_summary(md_file(tmp_path, n), tmp_path, "ru", deferred=True)[0]
+        for n in ("b1.md", "b2.md", "b3.md")
+    ]
     r = asgi_call(ws, "POST", "/v1/jobs/stop-all")
     assert sorted(r["json"]["stopped"]) == sorted(j["id"] for j in jobs)
     assert unloads == [1] and fm.unloads == 1
@@ -1010,12 +1073,13 @@ def test_stop_last_deferred_md_unloads_llm_only_when_last(ws, parked, monkeypatc
     a = md_summary.enqueue_md_summary(md_file(tmp_path, "s1.md"), tmp_path, "ru", deferred=True)[0]
     b = md_summary.enqueue_md_summary(md_file(tmp_path, "s2.md"), tmp_path, "ru", deferred=True)[0]
     assert asgi_call(ws, "POST", f"/v1/jobs/{a['id']}/stop")["status"] == 200
-    assert unloads == []                                    # b still waits for the batch summary
+    assert unloads == []  # b still waits for the batch summary
     assert asgi_call(ws, "POST", f"/v1/jobs/{b['id']}/stop")["status"] == 200
-    assert unloads == [1]                                   # the last deferred one is removed — the model is unloaded
+    assert unloads == [1]  # the last deferred one is removed — the model is unloaded
 
 
 # ---------------------------------------------------------------- stop while a link downloads
+
 
 @pytest.mark.usefixtures("isolated")
 def test_delete_running_with_files_removes_job_and_files(worker_stop_download, monkeypatch, scripts, isolated):
@@ -1119,6 +1183,7 @@ def test_state_file_has_no_stop_flags_after_stop(worker_stop_download, monkeypat
         real_save()
         if "sf" not in WS.JOBS and not written.is_set():
             written.set()
+
     monkeypatch.setattr(store, "save_jobs", spy_save)
     worker_stop_download.put("sf")
     wait_until_stop_download(lambda: "proc" in seen, msg="download started")
@@ -1130,6 +1195,7 @@ def test_state_file_has_no_stop_flags_after_stop(worker_stop_download, monkeypat
 
 
 # ---------------------------------------------------------------- stop and run again
+
 
 @pytest.mark.usefixtures("_real_runners")
 def test_stop_queued_job_is_stopped_immediately(state_stop_rerun, _ws_module):
@@ -1207,9 +1273,17 @@ def test_rerun_wrong_status_is_409_and_queue_untouched(state_stop_rerun, _ws_mod
 @pytest.mark.usefixtures("_real_runners")
 def test_rerun_stopped_local_job_requeues_and_resets_state(state_stop_rerun, _ws_module):
     ws = _ws_module
-    ws.JOBS["s1"] = job_dict_stop_rerun("s1", status="stopped", progress=35, stage="",
-                             finished="2026-12-01T11:00:00", interrupts=2, reruns=None,
-                             error=None, planned_outputs=None)
+    ws.JOBS["s1"] = job_dict_stop_rerun(
+        "s1",
+        status="stopped",
+        progress=35,
+        stage="",
+        finished="2026-12-01T11:00:00",
+        interrupts=2,
+        reruns=None,
+        error=None,
+        planned_outputs=None,
+    )
     r = rerun(ws, "s1")
     assert r["status"] == 200 and r["json"]["ok"] is True
     job = ws.JOBS["s1"]
@@ -1375,8 +1449,9 @@ def test_stop_then_rerun_leaves_stale_entry_but_runs_once(worker_stop_rerun, _ws
 
 
 @pytest.mark.usefixtures("_real_runners")
-def test_running_local_job_stopped_mid_transcription_by_endpoint(worker_stop_rerun, _ws_module, monkeypatch,
-                                                                  tmp_path, wait_for):
+def test_running_local_job_stopped_mid_transcription_by_endpoint(
+    worker_stop_rerun, _ws_module, monkeypatch, tmp_path, wait_for
+):
     ws = _ws_module
     monkeypatch.setattr(audio_mod, "load_audio", lambda p: AUDIO)
     out = tmp_path / "out"
@@ -1493,8 +1568,9 @@ def test_stop_all_running_and_queued_queued_never_start(worker_stop_rerun, _ws_m
 
 
 @pytest.mark.usefixtures("_real_runners")
-def test_stop_all_running_twice_is_idempotent_and_unloads_once(worker_stop_rerun, _ws_module, monkeypatch, tmp_path,
-                                                               wait_for):
+def test_stop_all_running_twice_is_idempotent_and_unloads_once(
+    worker_stop_rerun, _ws_module, monkeypatch, tmp_path, wait_for
+):
     ws = _ws_module
     eng, reached, gate = gate_engine()
     m = _use_mgr(monkeypatch, ws, model=eng)
@@ -1518,8 +1594,9 @@ def test_stop_all_running_twice_is_idempotent_and_unloads_once(worker_stop_rerun
 def test_stop_all_done_error_stopped_jobs_untouched(state_stop_rerun, _ws_module, monkeypatch):
     ws = _ws_module
     _use_mgr(monkeypatch, ws)
-    ws.JOBS["d"] = job_dict_stop_rerun("d", status="done", progress=100, finished="2026-12-01T11:00:00",
-                            outputs=["C:\\out\\d.md"])
+    ws.JOBS["d"] = job_dict_stop_rerun(
+        "d", status="done", progress=100, finished="2026-12-01T11:00:00", outputs=["C:\\out\\d.md"]
+    )
     ws.JOBS["e"] = job_dict_stop_rerun("e", status="error", error="boom", finished="2026-12-01T11:05:00")
     ws.JOBS["s"] = job_dict_stop_rerun("s", status="stopped", progress=30, finished="2026-12-01T11:10:00")
     ws.JOBS["q"] = job_dict_stop_rerun("q", status="queued")
@@ -1612,8 +1689,9 @@ def test_stop_all_running_then_rerun_completes(worker_stop_rerun, _ws_module, mo
 
 
 @pytest.mark.usefixtures("_real_runners")
-def test_stop_all_releases_wait_true_clients_queued_and_running(worker_stop_rerun, _ws_module, monkeypatch, tmp_path,
-                                                                wait_for):
+def test_stop_all_releases_wait_true_clients_queued_and_running(
+    worker_stop_rerun, _ws_module, monkeypatch, tmp_path, wait_for
+):
     ws = _ws_module
     eng, reached, gate = gate_engine()
     _use_mgr(monkeypatch, ws, model=eng)
@@ -1689,6 +1767,7 @@ def test_stop_all_on_last_segment_still_unloads_model(worker_stop_rerun, _ws_mod
 
 # ---------------------------------------------------------------- rerun and stop-all with summaries
 
+
 def test_rerun_clears_summary_error(ws):
     put_job(ws, id="rr1", status="stopped", summary=True, summary_error="старая ошибка")
     r = asgi_call(ws, "POST", "/v1/jobs/rr1/rerun")
@@ -1725,6 +1804,7 @@ def test_stop_all_with_running_job_defers_unload_to_worker(ws, monkeypatch):
 
 # ---------------------------------------------------------------- rerun of finished jobs and the replaces record
 
+
 @pytest.mark.usefixtures("llm_srv")
 def test_rerun_done_is_200_and_clears_all_leftover_state(ws, monkeypatch, tmp_path):
     q = _state(ws, monkeypatch, tmp_path)
@@ -1759,8 +1839,9 @@ def test_rerun_done_twice_counts_reruns_and_queues_once_each(ws, monkeypatch, tm
 
 
 @pytest.mark.usefixtures("llm_srv")
-def test_rerun_done_local_retranscribes_no_crash_resume_shortcut(ws, real_runners, llm_srv, monkeypatch,
-                                                                tmp_path, wait_for):
+def test_rerun_done_local_retranscribes_no_crash_resume_shortcut(
+    ws, real_runners, llm_srv, monkeypatch, tmp_path, wait_for
+):
     """A finished local job: transcribes the file again (does not take the "failure between write and mark" path,
     even though the files are newer than started). During the run the previous .md is in place; after success it is replaced."""
     monkeypatch.setattr(config, "STATE_FILE", str(tmp_path / "st.json"))
@@ -1773,18 +1854,19 @@ def test_rerun_done_local_retranscribes_no_crash_resume_shortcut(ws, real_runner
     seen = _spy_old(ws, monkeypatch, [md])
     assert asgi_call(ws, "POST", "/v1/jobs/ld1/rerun")["status"] == 200
     wait_for(lambda: _settled(job, md) and job["reruns"] == 1)
-    assert len(calls) == 1 and seen == [[True]]                 # transcribed again, the old file was in place
-    assert not md.exists()                                      # after success the previous result is deleted
+    assert len(calls) == 1 and seen == [[True]]  # transcribed again, the old file was in place
+    assert not md.exists()  # after success the previous result is deleted
     assert len(job["outputs"]) == 1 and Path(job["outputs"][0]).is_file()
-    assert "lec_" in Path(job["outputs"][0]).name               # the new one has a suffix while the old one existed
+    assert "lec_" in Path(job["outputs"][0]).name  # the new one has a suffix while the old one existed
 
 
 @pytest.mark.usefixtures("llm_srv")
 def test_rerun_done_url_single_retranscribes_and_keeps_old_files(ws, url_env, wait_for, monkeypatch):
     """A finished single link: the second run starts over; the old .md stays until success, then is replaced."""
     url_env.items = url_items("lec.mp4")
-    job, ev = ws.enqueue_url_job("https://example.com/v/0", "large-v3", ["md"], None, "transcribe", None,
-                                 None, True, False, summary=False)
+    job, ev = ws.enqueue_url_job(
+        "https://example.com/v/0", "large-v3", ["md"], None, "transcribe", None, None, True, False, summary=False
+    )
     _finish_url(ws, url_env, wait_for, job)
     old = [Path(p) for p in job["outputs"]]
     assert len(old) == 1 and old[0].is_file()
@@ -1801,19 +1883,20 @@ def test_rerun_done_url_single_retranscribes_and_keeps_old_files(ws, url_env, wa
 def test_rerun_done_multi_url_does_not_overwrite_previous_files(ws, url_env, wait_for, monkeypatch):
     """A playlist: the second run writes into a new folder and a new zip; the previous folder and zip live until success."""
     url_env.items = url_items("a.mp4", "b.mp4")
-    job, ev = ws.enqueue_url_job("https://example.com/pl", "large-v3", ["md"], None, "transcribe", None,
-                                 None, True, False, summary=False)
+    job, ev = ws.enqueue_url_job(
+        "https://example.com/pl", "large-v3", ["md"], None, "transcribe", None, None, True, False, summary=False
+    )
     _finish_url(ws, url_env, wait_for, job)
     old_dir, old_zip = Path(job["output_dir"]), Path(job["outputs"][0])
-    old = sorted(old_dir.glob("*.md"))                       # transcripts of the folder items
+    old = sorted(old_dir.glob("*.md"))  # transcripts of the folder items
     assert [p.name for p in old] == ["a.md", "b.md"] and old_zip.is_file()
     for p in old:
-        p.write_text("PREVIOUS RUN", encoding="utf-8")        # distinguishable from the new result
+        p.write_text("PREVIOUS RUN", encoding="utf-8")  # distinguishable from the new result
     seen = _spy_old(ws, monkeypatch, old + [old_zip])
     assert asgi_call(ws, "POST", f"/v1/jobs/{job['id']}/rerun")["status"] == 200
     wait_for(lambda: _settled(job, old_dir, old_zip) and job["reruns"] == 1)
-    assert seen == [[True, True, True]] * 2                  # both items transcribed while the old result is alive
-    assert not old_dir.exists() and not old_zip.exists()     # after success: the old folder and zip are deleted
+    assert seen == [[True, True, True]] * 2  # both items transcribed while the old result is alive
+    assert not old_dir.exists() and not old_zip.exists()  # after success: the old folder and zip are deleted
     new_dir, new_zip = Path(job["output_dir"]), Path(job["outputs"][0])
     assert new_dir != old_dir and new_dir.is_dir() and new_zip.is_file() and new_zip != old_zip
     assert sorted(p.name for p in new_dir.glob("*.md")) == ["a.md", "b.md"]
@@ -1821,16 +1904,19 @@ def test_rerun_done_multi_url_does_not_overwrite_previous_files(ws, url_env, wai
 
 @pytest.mark.usefixtures("llm_srv")
 @pytest.mark.parametrize("how, status", [("stop", "stopped"), ("error", "error")])
-def test_rerun_done_stopped_or_failed_keeps_old_file_and_record(ws, local_env, monkeypatch, tmp_path, wait_for,
-                                                               how, status):
+def test_rerun_done_stopped_or_failed_keeps_old_file_and_record(
+    ws, local_env, monkeypatch, tmp_path, wait_for, how, status
+):
     """A stop or error when rerunning a finished job: the previous file is in place, the replaces record is kept,
     no new files appeared."""
     md, job = _done_local(ws, tmp_path)
     if how == "stop":
         monkeypatch.setattr(transcribe_mod, "transcribe_audio", _stopping_transcribe(ws, job))
     else:
+
         def boom(*a, **kw):
             raise RuntimeError("сбой распознавания")
+
         monkeypatch.setattr(transcribe_mod, "transcribe_audio", boom)
     assert asgi_call(ws, "POST", "/v1/jobs/ld1/rerun")["status"] == 200
     wait_for(lambda: job["status"] == status and job["reruns"] == 1)
@@ -1849,7 +1935,7 @@ def test_rerun_after_stop_then_success_removes_original(ws, local_env, monkeypat
     wait_for(lambda: job["status"] == "stopped" and job["reruns"] == 1)
     assert md.is_file()
     monkeypatch.setattr(transcribe_mod, "transcribe_audio", fake_transcribe_summary())
-    assert asgi_call(ws, "POST", "/v1/jobs/ld1/rerun")["status"] == 200   # from "stopped" — allowed
+    assert asgi_call(ws, "POST", "/v1/jobs/ld1/rerun")["status"] == 200  # from "stopped" — allowed
     wait_for(lambda: _settled(job, md) and job["reruns"] == 2)
     assert not md.exists()
     assert [Path(p).is_file() for p in job["outputs"]] == [True]
@@ -1889,7 +1975,7 @@ def test_replaces_record_hidden_from_api_but_kept_internally(ws, monkeypatch, tm
     assert "replaces" not in body and body["status"] == "queued"
     rows = asgi_call(ws, "GET", "/v1/jobs")["json"]
     assert rows and all("replaces" not in r for r in rows)
-    assert job["replaces"]["files"] == [str(md)]               # kept inside for the worker
+    assert job["replaces"]["files"] == [str(md)]  # kept inside for the worker
     assert "replaces" not in ws.public(job)
 
 
@@ -1930,8 +2016,9 @@ def test_rerun_done_local_restart_mid_rerun_is_not_faked_done(ws, real_runners, 
     assert asgi_call(ws, "POST", "/v1/jobs/ld1/rerun")["status"] == 200
     # the state the worker wrote when the run started
     saved = dict(job, status="running")
-    Path(config.STATE_FILE).write_text(json.dumps({"version": 1, "jobs": [saved]}, ensure_ascii=False),
-                                   encoding="utf-8")
+    Path(config.STATE_FILE).write_text(
+        json.dumps({"version": 1, "jobs": [saved]}, ensure_ascii=False), encoding="utf-8"
+    )
     with ws.JOBS_LOCK:
         ws.JOBS.clear()
     ws.restore_jobs()
@@ -1948,9 +2035,13 @@ def test_drop_replaced_tolerates_missing_files_and_keeps_current_dir(ws, tmp_pat
     cur.mkdir()
     keep = cur / "lec.md"
     keep.write_text("new", encoding="utf-8")
-    job = {"id": "u1", "outputs": [str(keep)], "output_dir": str(cur),
-           "replaces": {"files": [str(tmp_path / "gone.md"), str(keep)], "dir": str(cur)}}
-    ws.drop_replaced(job)                                       # neither an error nor deletion of the new one
+    job = {
+        "id": "u1",
+        "outputs": [str(keep)],
+        "output_dir": str(cur),
+        "replaces": {"files": [str(tmp_path / "gone.md"), str(keep)], "dir": str(cur)},
+    }
+    ws.drop_replaced(job)  # neither an error nor deletion of the new one
     assert keep.read_text(encoding="utf-8") == "new" and cur.is_dir() and "replaces" not in job
 
 
@@ -1966,9 +2057,23 @@ def test_drop_replaced_without_record_is_noop(ws, tmp_path):
 @pytest.mark.usefixtures("llm_srv")
 def test_rerun_done_url_resets_progress_to_zero(ws, url_env, monkeypatch):
     monkeypatch.setattr(store, "JOB_QUEUE", queue.Queue())
-    put_job(ws, id="ur1", kind="url", path="https://example.com/v/1", status="done", progress=100,
-            output_dir=None, items_total=1, items_done=1, summary=False, reruns=0, resume=None,
-            transcript_done=None, planned_outputs=None, resumed=0)
+    put_job(
+        ws,
+        id="ur1",
+        kind="url",
+        path="https://example.com/v/1",
+        status="done",
+        progress=100,
+        output_dir=None,
+        items_total=1,
+        items_done=1,
+        summary=False,
+        reruns=0,
+        resume=None,
+        transcript_done=None,
+        planned_outputs=None,
+        resumed=0,
+    )
     assert asgi_call(ws, "POST", "/v1/jobs/ur1/rerun")["status"] == 200
     assert ws.JOBS["ur1"]["status"] == "queued"
     assert ws.JOBS["ur1"]["progress"] == 0
@@ -1979,8 +2084,9 @@ def test_rerun_done_multi_url_stopped_midway_keeps_old_folder_until_success(ws, 
     """A playlist: a rerun stopped at the second file — the previous folder and zip are intact; the next successful
     rerun (the same new directory) deletes exactly the previous folder and zip."""
     url_env.items = url_items("a.mp4", "b.mp4")
-    job, ev = ws.enqueue_url_job("https://example.com/pl", "large-v3", ["md"], None, "transcribe", None,
-                                 None, True, False, summary=False)
+    job, ev = ws.enqueue_url_job(
+        "https://example.com/pl", "large-v3", ["md"], None, "transcribe", None, None, True, False, summary=False
+    )
     _finish_url(ws, url_env, wait_for, job)
     old_dir, old_zip = Path(job["output_dir"]), Path(job["outputs"][0])
     real = transcribe_mod.transcribe_audio
@@ -1992,10 +2098,11 @@ def test_rerun_done_multi_url_stopped_midway_keeps_old_folder_until_success(ws, 
             job["stop_requested"] = True
             raise ws.JobStopped()
         return real(*a, **kw)
+
     monkeypatch.setattr(transcribe_mod, "transcribe_audio", stop_on_second)
     assert asgi_call(ws, "POST", f"/v1/jobs/{job['id']}/rerun")["status"] == 200
     wait_for(lambda: job["status"] == "stopped" and job["reruns"] == 1)
-    assert old_dir.is_dir() and old_zip.is_file()               # the stop did not touch the previous result
+    assert old_dir.is_dir() and old_zip.is_file()  # the stop did not touch the previous result
     assert job["replaces"]["files"] == [str(old_zip)] and job["replaces"]["dir"] == str(old_dir)
     monkeypatch.setattr(transcribe_mod, "transcribe_audio", real)
     assert asgi_call(ws, "POST", f"/v1/jobs/{job['id']}/rerun")["status"] == 200
@@ -2005,6 +2112,7 @@ def test_rerun_done_multi_url_stopped_midway_keeps_old_folder_until_success(ws, 
 
 
 # ---------------------------------------------------------------- worker steps
+
 
 def test_take_job_missing_id_returns_none():
     assert worker._take_job("nope") is None
@@ -2039,19 +2147,29 @@ def test_take_job_retry_at_zero_is_taken(env):
     assert worker._take_job("t4") is j
 
 
-@pytest.mark.parametrize("kind, target", [
-    ("url", "url_job"), ("md", "md_summary"), ("local", "runners"), (None, "runners"), ("unknown", "runners"),
-])
+@pytest.mark.parametrize(
+    "kind, target",
+    [
+        ("url", "url_job"),
+        ("md", "md_summary"),
+        ("local", "runners"),
+        (None, "runners"),
+        ("unknown", "runners"),
+    ],
+)
 def test_run_job_dispatches_by_kind(monkeypatch, env, kind, target):
     seen = []
     runners_by_name = {
-        "url_job": (url_job, "run_url_job"), "md_summary": (md_summary, "run_md_job"),
+        "url_job": (url_job, "run_url_job"),
+        "md_summary": (md_summary, "run_md_job"),
         "runners": (runners, "run_local_job"),
     }
     for name, (mod, attr) in runners_by_name.items():
+
         def fake(j, name=name):  # the default argument freezes the name of this runner
             seen.append(name)
             j["status"] = "done"
+
         monkeypatch.setattr(mod, attr, fake)
     j = job("d1", kind=kind)
     if kind is None:
@@ -2109,6 +2227,7 @@ def test_run_job_drop_replaced_failure_marks_job_error(monkeypatch, env):
 
     def broken(j):
         raise RuntimeError("cleanup broke")
+
     monkeypatch.setattr(worker, "drop_replaced", broken)
     j = job("r7")
     assert worker._run_job("r7", j) == (False, False)
@@ -2324,6 +2443,7 @@ def test_job_worker_requeues_deferred_summary_through_shared_queue(monkeypatch, 
         if j["id"] == "end":
             raise SystemExit("end of the test loop")  # ends job_worker after the deferred job
         j.update(status="queued", summary_deferred=True)
+
     monkeypatch.setattr(runners, "run_local_job", run)
     with pytest.raises(SystemExit):
         worker.job_worker(q)
@@ -2332,6 +2452,7 @@ def test_job_worker_requeues_deferred_summary_through_shared_queue(monkeypatch, 
 
 
 # ---------------------------------------------------------------- YouTube block: waiting queue, release, stop, rerun, delete
+
 
 @pytest.mark.usefixtures("_isolate")
 def test_worker_block_without_cookies_requeues_with_delay(ws, monkeypatch):
@@ -2509,8 +2630,9 @@ def test_more_summary_jobs_ignores_due_but_not_yet_released_job(ws):
 
 @pytest.mark.usefixtures("_isolate")
 def test_rerun_waiting_job_runs_now(ws, monkeypatch):
-    put_job_youtube_block(ws, youtube_job("rr1", retry_at=time.time() + 3600, block_retries=2, need_cookies=True,
-                            stage="ждёт", reruns=0))
+    put_job_youtube_block(
+        ws, youtube_job("rr1", retry_at=time.time() + 3600, block_retries=2, need_cookies=True, stage="ждёт", reruns=0)
+    )
     r = call(ws, "POST", "/v1/jobs/rr1/rerun")
     assert r["status"] == 200, r
     j = ws.JOBS["rr1"]
@@ -2522,8 +2644,9 @@ def test_rerun_waiting_job_runs_now(ws, monkeypatch):
 
 @pytest.mark.usefixtures("_isolate")
 def test_rerun_error_after_exhausted_clears_block_fields(ws):
-    put_job_youtube_block(ws, youtube_job("rr4", status="error", error="YouTube ...", block_retries=2,
-                            need_cookies=False))
+    put_job_youtube_block(
+        ws, youtube_job("rr4", status="error", error="YouTube ...", block_retries=2, need_cookies=False)
+    )
     r = call(ws, "POST", "/v1/jobs/rr4/rerun")
     assert r["status"] == 200
     assert ws.JOBS["rr4"]["status"] == "queued" and "block_retries" not in ws.JOBS["rr4"]
@@ -2601,7 +2724,7 @@ def test_delete_pending_on_running_block_removes_job_and_files(ws, monkeypatch, 
 
 @pytest.mark.usefixtures("_isolate")
 def test_stop_during_block_wait_race_is_stopped(ws, monkeypatch):
-    """"Stop" arrived while yt_call waits for YouTube's answer — the job is not deferred."""
+    """ "Stop" arrived while yt_call waits for YouTube's answer — the job is not deferred."""
     gate = threading.Event()
 
     def run(job):
@@ -2637,13 +2760,17 @@ def test_rerun_while_worker_still_running_does_not_double_queue(ws, monkeypatch)
     assert store.JOB_QUEUE.qsize() == 1
 
 
-@pytest.mark.parametrize("other, on, unloads", [
-    ({}, True, 1),
-    ({"status": "queued"}, True, 0),
-    ({"status": "queued", "retry_at": 9e12}, True, 1),
-    ({"status": "queued", "summary_deferred": True}, True, 0),
-    ({}, False, 0),
-], ids=["queue-empty", "next-job-waits", "only-a-blocked-link", "summary-still-to-come", "switched-off"])
+@pytest.mark.parametrize(
+    "other, on, unloads",
+    [
+        ({}, True, 1),
+        ({"status": "queued"}, True, 0),
+        ({"status": "queued", "retry_at": 9e12}, True, 1),
+        ({"status": "queued", "summary_deferred": True}, True, 0),
+        ({}, False, 0),
+    ],
+    ids=["queue-empty", "next-job-waits", "only-a-blocked-link", "summary-still-to-come", "switched-off"],
+)
 def test_whisper_leaves_the_gpu_when_the_queue_is_empty(ws, monkeypatch, env, other, on, unloads):
     # Risk: Whisper holds 4 GB for half an hour next to the text model, or is loaded again for every file.
     manager = _use_mgr(monkeypatch, ws)

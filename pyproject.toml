@@ -3,6 +3,7 @@
 line-length = 120
 target-version = "py312"
 src = [".", "tests"]
+extend-exclude = ["*.md"]  # ruff would rewrite the code samples in the docs
 
 [tool.ruff.lint]
 select = ["E", "F", "W", "I", "B"]

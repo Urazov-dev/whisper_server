@@ -8,6 +8,7 @@ Depends on: app.config (URL_RETRIES, URL_RETRY_DELAY as config.X), app.errors.jo
 Easy to break: tests patch time and retry_pause in THIS module; with_retries calls retry_pause through the
 module globals, so a patch here applies.
 """
+
 import logging
 import re
 import time
@@ -24,7 +25,9 @@ NETWORK_ERROR_RE = re.compile(
     r"timed? ?out|timeout|connection|connect|network|unreachable|reset by peer|broken pipe|"
     r"name resolution|getaddrinfo|resolve host|temporar|ssl|eof occurred|incomplete ?read|"
     r"i/o error|input/output error|http error 5\d\d|\b(429|500|502|503|504)\b|too many requests|"
-    r"10054|10060|10061|10065|winerror 121", re.I)
+    r"10054|10060|10061|10065|winerror 121",
+    re.I,
+)
 
 
 def is_network_error(e):
@@ -57,7 +60,14 @@ def with_retries(fn, job, what):
             if attempt >= config.URL_RETRIES or isinstance(e, YtBlocked) or not is_network_error(e):
                 raise
             delay = config.URL_RETRY_DELAY * (attempt + 1)
-            log.warning("job %s: %s failed (%s), retry %d/%d in %.0fs", job["id"], what,
-                        str(e)[:200], attempt + 1, config.URL_RETRIES, delay)
-            job["stage"] = (f"нет связи? повтор {attempt + 1}/{config.URL_RETRIES} через {delay:.0f} с: {what}")
+            log.warning(
+                "job %s: %s failed (%s), retry %d/%d in %.0fs",
+                job["id"],
+                what,
+                str(e)[:200],
+                attempt + 1,
+                config.URL_RETRIES,
+                delay,
+            )
+            job["stage"] = f"нет связи? повтор {attempt + 1}/{config.URL_RETRIES} через {delay:.0f} с: {what}"
             retry_pause(job, delay)

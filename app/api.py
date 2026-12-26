@@ -7,6 +7,7 @@ Depends on: app.auth, app.config, app.files.*, app.jobs.*, app.transcription.*, 
 Easy to break: tests patch check_allowed_path here, load_audio/transcribe_audio in their modules (audio_mod.*/
 transcribe_mod.*); status codes, error texts, check order (key -> path -> model); never import whisper_server.
 """
+
 import json
 import logging
 import os
@@ -61,21 +62,21 @@ def check_allowed_path(p: Path):
 
 
 class LocalRequest(BaseModel):
-    path: str                          # a file OR a folder on the server disk
+    path: str  # a file OR a folder on the server disk
     language: Optional[str] = None
     model: Optional[str] = None
-    formats: Optional[str] = None      # default DEFAULT_FORMATS (md,srt)
+    formats: Optional[str] = None  # default DEFAULT_FORMATS (md,srt)
     task: str = "transcribe"
-    prompt: Optional[str] = None       # otherwise taken from whisper_prompt.txt next to the audio
-    hotwords: Optional[str] = None     # otherwise from whisper_hotwords.txt
+    prompt: Optional[str] = None  # otherwise taken from whisper_prompt.txt next to the audio
+    hotwords: Optional[str] = None  # otherwise from whisper_hotwords.txt
     vad_filter: bool = True
     output_dir: Optional[str] = None
     overwrite: bool = False
-    recursive: bool = False            # for a folder: include subfolders
+    recursive: bool = False  # for a folder: include subfolders
     skip_existing: Optional[bool] = None  # default: True for a folder, False for a file
-    batched: bool = False              # batched mode: several times faster, chunks are recognised independently
-    summary: bool = False              # + bullet summary by the local model (summary_<name>.<format>)
-    summary_lang: str = "auto"         # summary language: "ru" / "en"; "auto" = the language of the recording
+    batched: bool = False  # batched mode: several times faster, chunks are recognised independently
+    summary: bool = False  # + bullet summary by the local model (summary_<name>.<format>)
+    summary_lang: str = "auto"  # summary language: "ru" / "en"; "auto" = the language of the recording
     wait: bool = False
 
 
@@ -94,10 +95,22 @@ def local_transcribe(req: LocalRequest, authorization: str = Header(None)):
     formats = parse_formats(req.formats)
     try:
         jobs, events, skipped = local_submit.submit_local(
-            src, output_dir=output_dir, recursive=req.recursive, skip_existing=req.skip_existing,
-            overwrite=req.overwrite, formats=formats, model=model, language=req.language, task=req.task,
-            prompt=req.prompt, hotwords=req.hotwords, vad_filter=req.vad_filter, batched=req.batched,
-            summary=req.summary, summary_lang=req.summary_lang)
+            src,
+            output_dir=output_dir,
+            recursive=req.recursive,
+            skip_existing=req.skip_existing,
+            overwrite=req.overwrite,
+            formats=formats,
+            model=model,
+            language=req.language,
+            task=req.task,
+            prompt=req.prompt,
+            hotwords=req.hotwords,
+            vad_filter=req.vad_filter,
+            batched=req.batched,
+            summary=req.summary,
+            summary_lang=req.summary_lang,
+        )
     except local_submit.NoAudioFiles as e:
         raise HTTPException(404, f"No audio/video files in folder: {req.path}") from e
     if req.wait:
@@ -148,7 +161,7 @@ def stop_job(job_id: str, authorization: str = Header(None)):
 
 @app.post("/v1/jobs/stop-all")
 def stop_all_jobs(authorization: str = Header(None)):
-    """"Stop all": queued jobs go to stopped at once (the next job will not load the model again),
+    """ "Stop all": queued jobs go to stopped at once (the next job will not load the model again),
     the running one after the current segment, then the model is unloaded. If nothing ran — unload at once."""
     check_auth(authorization)
     return worker.stop_all()
@@ -189,18 +202,29 @@ def upload(
     jobs = []
     for uf in files:
         dst = uploads.save_upload(uf, day_dir)
-        job, _ = worker.enqueue_job(dst, day_dir, name, fmts, language or None, "transcribe",
-                             prompt or None, "request" if prompt else None,
-                             hotwords or None, "request" if hotwords else None, source="web",
-                             batched=batched, summary=summary, summary_lang=summary_lang)
+        job, _ = worker.enqueue_job(
+            dst,
+            day_dir,
+            name,
+            fmts,
+            language or None,
+            "transcribe",
+            prompt or None,
+            "request" if prompt else None,
+            hotwords or None,
+            "request" if hotwords else None,
+            source="web",
+            batched=batched,
+            summary=summary,
+            summary_lang=summary_lang,
+        )
         jobs.append(job)
     store.prune_jobs()
     return {"jobs": [store.public(j) for j in jobs]}
 
 
 @app.get("/v1/jobs/{job_id}/result")
-def job_result(job_id: str, fmt: str = "md", authorization: str = Header(None), key: str = None,
-               summary: bool = False):
+def job_result(job_id: str, fmt: str = "md", authorization: str = Header(None), key: str = None, summary: bool = False):
     """Download a job result. key= — for browser links when API_KEY is set.
     summary=1 — the summary (summary_<name>.<fmt>)."""
     check_auth(authorization or (f"Bearer {key}" if key else None))
@@ -255,17 +279,17 @@ def put_cookies(req: CookiesRequest, request: Request, origin: str = Header(None
 
 
 class UrlRequest(BaseModel):
-    url: str                           # one link or several separated by newlines/spaces
+    url: str  # one link or several separated by newlines/spaces
     language: Optional[str] = None
     model: Optional[str] = None
-    formats: Optional[str] = None      # default DEFAULT_FORMATS (md,srt)
+    formats: Optional[str] = None  # default DEFAULT_FORMATS (md,srt)
     task: str = "transcribe"
     prompt: Optional[str] = None
     hotwords: Optional[str] = None
     vad_filter: bool = True
-    batched: bool = False              # batched mode: several times faster, chunks are recognised independently
-    summary: bool = False              # + bullet summary by the local model (summary_<name>.<format>)
-    summary_lang: str = "auto"         # summary language: "ru" / "en"; "auto" = the language of the recording
+    batched: bool = False  # batched mode: several times faster, chunks are recognised independently
+    summary: bool = False  # + bullet summary by the local model (summary_<name>.<format>)
+    summary_lang: str = "auto"  # summary language: "ru" / "en"; "auto" = the language of the recording
     wait: bool = False
 
 
@@ -281,9 +305,19 @@ def url_transcribe(req: UrlRequest, authorization: str = Header(None)):
     formats = parse_formats(req.formats)
     jobs, events = [], []
     for u in urls:
-        job, ev = worker.enqueue_url_job(u, model, formats, req.language, req.task, req.prompt or None,
-                                  req.hotwords or None, req.vad_filter, batched=req.batched,
-                                  summary=req.summary, summary_lang=req.summary_lang)
+        job, ev = worker.enqueue_url_job(
+            u,
+            model,
+            formats,
+            req.language,
+            req.task,
+            req.prompt or None,
+            req.hotwords or None,
+            req.vad_filter,
+            batched=req.batched,
+            summary=req.summary,
+            summary_lang=req.summary_lang,
+        )
         jobs.append(job)
         events.append(ev)
     store.prune_jobs()
@@ -326,10 +360,24 @@ def transcriptions(
     except Exception as e:
         raise HTTPException(400, f"Cannot decode audio: {e}") from e
 
-    segs, info = transcribe_mod.transcribe_audio(audio, name, language, task, prompt, vad_filter, temperature,
-                                  label=f"upload {file.filename}", hotwords=hotwords, batched=batched)
-    meta = {"model": name, "task": task, "source": file.filename or None,
-            "language_mode": "multi" if language == "multi" else None}
+    segs, info = transcribe_mod.transcribe_audio(
+        audio,
+        name,
+        language,
+        task,
+        prompt,
+        vad_filter,
+        temperature,
+        label=f"upload {file.filename}",
+        hotwords=hotwords,
+        batched=batched,
+    )
+    meta = {
+        "model": name,
+        "task": task,
+        "source": file.filename or None,
+        "language_mode": "multi" if language == "multi" else None,
+    }
     if response_format == "md":
         return PlainTextResponse(render("md", segs, info, meta), media_type="text/markdown")
     if response_format == "text":
@@ -346,11 +394,19 @@ def transcriptions(
 @app.get("/health")
 def health():
     return {
-        "status": "ok", "device": config.DEVICE, "compute_type": config.COMPUTE_TYPE, "batch_size": config.BATCH_SIZE,
-        "default_model": config.DEFAULT_MODEL, "idle_timeout": config.IDLE_TIMEOUT, "languages": config.LANGUAGES,
-        "allowed_roots": config.ALLOWED_ROOTS or "any", "decoder": config.FFMPEG or "PyAV", "models": models.manager.status(),
+        "status": "ok",
+        "device": config.DEVICE,
+        "compute_type": config.COMPUTE_TYPE,
+        "batch_size": config.BATCH_SIZE,
+        "default_model": config.DEFAULT_MODEL,
+        "idle_timeout": config.IDLE_TIMEOUT,
+        "languages": config.LANGUAGES,
+        "allowed_roots": config.ALLOWED_ROOTS or "any",
+        "decoder": config.FFMPEG or "PyAV",
+        "models": models.manager.status(),
         "youtube_cookies": has_cookies(),
-        "jobs_queued": sum(j["status"] == "queued" for j in list(JOBS.values())), "storage": config.INBOX_DIR,
+        "jobs_queued": sum(j["status"] == "queued" for j in list(JOBS.values())),
+        "storage": config.INBOX_DIR,
     }
 
 

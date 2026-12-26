@@ -1,4 +1,5 @@
 """app/jobs/retries.py: network error detection, with_retries and retry_pause with stop."""
+
 import pytest
 
 from app import config
@@ -7,6 +8,7 @@ from app.jobs import retries, url_job
 from helpers import WS, Crash, TimeStub, _real_runners, _ws_module, dl_job, isolated
 
 # ---------------------------------------------------------------- batched mode and resume after a restart
+
 
 def test_with_retries_does_not_retry_base_exceptions(_ws_module, monkeypatch):
     calls = []
@@ -35,6 +37,7 @@ def test_with_retries_gives_up_after_limit(_ws_module, monkeypatch):
 
 # ---------------------------------------------------------------- with_retries and retry_pause
 
+
 def test_with_retries_pauses_through_retries_retry_pause(monkeypatch):
     pauses = []
     monkeypatch.setattr(retries, "retry_pause", lambda job, delay: pauses.append(delay))
@@ -50,7 +53,7 @@ def test_with_retries_pauses_through_retries_retry_pause(monkeypatch):
         return "ok"
 
     assert url_job.with_retries(fn, job, "file") == "ok"
-    assert pauses == [30, 60]                       # growing pause, 1x then 2x the delay
+    assert pauses == [30, 60]  # growing pause, 1x then 2x the delay
     assert "повтор 2/2" in job["stage"]
 
 
@@ -68,27 +71,31 @@ def test_with_retries_zero_retries_raises_without_pause(monkeypatch):
     assert len(calls) == 1
 
 
-@pytest.mark.parametrize("exc, expected", [
-    (ConnectionError("x"), True),
-    (TimeoutError(), True),
-    (Exception(), False),                           # empty message is not a network error
-    (RuntimeError("Video unavailable"), False),     # permanent error: no retry
-    (RuntimeError("HTTP Error 503: Service Unavailable"), True),
-    (RuntimeError("ssl: EOF occurred in violation of protocol"), True),
-    (RuntimeError("[WinError 10054] connection aborted"), True),
-    (RuntimeError("Unsupported URL: http://x"), False),
-    (RuntimeError("ffmpeg: Connection timed out"), True),
-    (RuntimeError("[WinError 10054] удалённый хост принудительно разорвал соединение"), True),
-    (RuntimeError("По ссылке не найдено аудио или видео"), False),
-    (RuntimeError("Нет звука: x"), False),
-    (RuntimeError("Для ссылок нужен ffmpeg (FFMPEG_PATH или PATH)"), False),
-    (ValueError("bad"), False),
-])
+@pytest.mark.parametrize(
+    "exc, expected",
+    [
+        (ConnectionError("x"), True),
+        (TimeoutError(), True),
+        (Exception(), False),  # empty message is not a network error
+        (RuntimeError("Video unavailable"), False),  # permanent error: no retry
+        (RuntimeError("HTTP Error 503: Service Unavailable"), True),
+        (RuntimeError("ssl: EOF occurred in violation of protocol"), True),
+        (RuntimeError("[WinError 10054] connection aborted"), True),
+        (RuntimeError("Unsupported URL: http://x"), False),
+        (RuntimeError("ffmpeg: Connection timed out"), True),
+        (RuntimeError("[WinError 10054] удалённый хост принудительно разорвал соединение"), True),
+        (RuntimeError("По ссылке не найдено аудио или видео"), False),
+        (RuntimeError("Нет звука: x"), False),
+        (RuntimeError("Для ссылок нужен ffmpeg (FFMPEG_PATH или PATH)"), False),
+        (ValueError("bad"), False),
+    ],
+)
 def test_is_network_error_edges(exc, expected):
     assert retries.is_network_error(exc) is expected
 
 
 # ---------------------------------------------------------------- stop while a link downloads
+
 
 @pytest.mark.usefixtures("isolated")
 def test_with_retries_never_retries_JobStopped(monkeypatch):
@@ -98,6 +105,7 @@ def test_with_retries_never_retries_JobStopped(monkeypatch):
     def fn():
         calls.append(1)
         raise JobStopped()
+
     monkeypatch.setattr(retries, "retry_pause", lambda *a: (_ for _ in ()).throw(AssertionError("pause")))
     with pytest.raises(JobStopped):
         WS.with_retries(fn, job, "x")
@@ -105,6 +113,7 @@ def test_with_retries_never_retries_JobStopped(monkeypatch):
 
 
 # ---------------------------------------------------------------- stop and run again
+
 
 @pytest.mark.usefixtures("_real_runners")
 def test_retry_pause_steps_and_total(_ws_module, monkeypatch):

@@ -1,4 +1,5 @@
 """app/jobs/md_summary_route.py: POST /v1/summary/md — names, size limits, batches, auth."""
+
 import threading
 from datetime import datetime
 from pathlib import Path
@@ -18,10 +19,12 @@ def post_md(ws, files, **fields):
 
 def fixed_clock(monkeypatch):
     """The time suffix is deterministic: 10:00:00 for all requests of the test."""
+
     class FixedDT(datetime):
         @classmethod
         def now(cls, tz=None):
             return cls(2026, 12, 9, 10, 0, 0)
+
     monkeypatch.setattr(uploads, "datetime", FixedDT)
 
 
@@ -42,13 +45,14 @@ def post_raw(ws, files, fields=None):
 
 # ---------------------------------------------------------------- summary from a ready .md
 
+
 def test_endpoint_one_md_queues_summary_job(ws, monkeypatch, tmp_path):
     monkeypatch.setattr(config, "INBOX_DIR", str(tmp_path / "inbox"))
     r = post_md(ws, [("Лекция 1.md", MD)], summary_lang="ru")
     assert r["status"] == 200, r["body"]
     job = r["json"]["jobs"][0]
     assert job["kind"] == "md" and job["summary"] is True and job["task"] == "summary"
-    assert "summary_deferred" not in job                          # one file — not a batch
+    assert "summary_deferred" not in job  # one file — not a batch
     assert Path(job["path"]).name == "Лекция 1.md" and Path(job["path"]).read_bytes() == MD
 
 
@@ -59,13 +63,14 @@ def test_endpoint_several_md_are_a_batch(ws, monkeypatch, tmp_path):
     assert [j.get("summary_deferred") for j in r["json"]["jobs"]] == [True, True]
 
 
-@pytest.mark.parametrize("files,msg", [([("a.mp3", b"ID3")], "Только файлы .md"),
-                                       ([("a.md", MD), ("b.md", b"")], "пустой")])
+@pytest.mark.parametrize(
+    "files,msg", [([("a.mp3", b"ID3")], "Только файлы .md"), ([("a.md", MD), ("b.md", b"")], "пустой")]
+)
 def test_endpoint_rejects_and_keeps_nothing(ws, monkeypatch, tmp_path, files, msg):
     monkeypatch.setattr(config, "INBOX_DIR", str(tmp_path / "inbox"))
     r = post_md(ws, files)
     assert r["status"] == 400 and msg in r["body"].decode("utf-8")
-    assert not list((tmp_path / "inbox").rglob("*.md"))           # files saved by the request are deleted
+    assert not list((tmp_path / "inbox").rglob("*.md"))  # files saved by the request are deleted
     assert not ws.JOBS
 
 
@@ -76,6 +81,7 @@ def test_endpoint_requires_api_key(ws, monkeypatch, tmp_path):
 
 
 # ---------------------------------------------------------------- summary from a ready .md
+
 
 def test_upper_case_extension_accepted(ws, monkeypatch, tmp_path):
     set_inbox(monkeypatch, tmp_path)
@@ -98,7 +104,7 @@ def test_windows_path_in_filename_is_cut_to_name(ws, monkeypatch, tmp_path):
     r = post_md(ws, [("..\\..\\evil\\lec.md", MD)])
     assert r["status"] == 200, r["body"]
     p = Path(r["json"]["jobs"][0]["path"])
-    assert p.name == "lec.md" and p.parent.parent == inbox   # inside the day folder, not above INBOX
+    assert p.name == "lec.md" and p.parent.parent == inbox  # inside the day folder, not above INBOX
 
 
 @pytest.mark.parametrize("name", ["notes.md.mp3", "lec.mdx", "lec.md.", "lec.md/evil.mp3", "lec.md "])
@@ -142,7 +148,7 @@ def test_second_file_too_large_keeps_nothing(ws, monkeypatch, tmp_path):
     monkeypatch.setattr(md_summary, "MAX_MD_BYTES", 2 * uploads.CHUNK)  # 2 MB limit
     r = post_md(ws, [("a.md", MD), ("b.md", b"x" * (2 * uploads.CHUNK + 1))])
     assert r["status"] == 400 and "больше" in r["body"].decode("utf-8")
-    assert no_files(inbox) and not ws.JOBS                         # both the first and the partial one are deleted
+    assert no_files(inbox) and not ws.JOBS  # both the first and the partial one are deleted
 
 
 def test_size_limit_boundary_exact_ok_plus_one_rejected(ws, monkeypatch, tmp_path):
@@ -199,6 +205,7 @@ def test_parallel_uploads_with_distinct_names_all_kept(ws, monkeypatch, tmp_path
         r = post_md(ws, [(f"lec {i}.md", MD + str(i).encode())])
         with lock:
             results.append(r)
+
     threads = [threading.Thread(target=go, args=(i,)) for i in range(5)]
     for t in threads:
         t.start()

@@ -8,6 +8,7 @@ media is streamed into ffmpeg, never written to disk; several files -> a zip wit
 The model loads on the first request and unloads after IDLE_TIMEOUT seconds idle.
 Easy to break: do not rename this file — the Task Scheduler and whisper_service.ps1 look for it.
 """
+
 import logging
 import os
 from pathlib import Path
@@ -30,6 +31,7 @@ def main():
     import uvicorn
 
     from app import config
+
     config.setup_logging()
     from app.api import app
     from app.jobs import store, worker
@@ -37,8 +39,15 @@ def main():
 
     log = logging.getLogger("whisper")
     worker.start()  # the queue worker and retry_loop (the model is not loaded)
-    log.info("Device=%s compute=%s default_model=%s idle=%ss decoder=%s storage=%s",
-             config.DEVICE, config.COMPUTE_TYPE, config.DEFAULT_MODEL, config.IDLE_TIMEOUT, config.FFMPEG or "PyAV", config.INBOX_DIR)
+    log.info(
+        "Device=%s compute=%s default_model=%s idle=%ss decoder=%s storage=%s",
+        config.DEVICE,
+        config.COMPUTE_TYPE,
+        config.DEFAULT_MODEL,
+        config.IDLE_TIMEOUT,
+        config.FFMPEG or "PyAV",
+        config.INBOX_DIR,
+    )
     clean_cookie_copies()
     store.restore_jobs()  # an unfinished queue after a restart / power loss
     # log_config=None: uvicorn does not reconfigure logging, everything goes to our handlers (console + file)

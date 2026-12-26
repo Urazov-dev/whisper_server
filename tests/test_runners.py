@@ -1,4 +1,5 @@
 """app/jobs/runners.py: local jobs — transcription to files, resume after a crash, deferred summaries."""
+
 import os
 import queue
 import re
@@ -45,7 +46,7 @@ from helpers import (
 
 def _local_env(state, monkeypatch, tmp_path, ws):
     seen = {"load": 0, "tr": 0}
-    monkeypatch.setattr(audio_mod, "load_audio", lambda p: (seen.__setitem__("load", seen["load"] + 1) or AUDIO))
+    monkeypatch.setattr(audio_mod, "load_audio", lambda p: seen.__setitem__("load", seen["load"] + 1) or AUDIO)
 
     def fake_tr(audio, *a, **kw):
         seen["tr"] += 1
@@ -78,14 +79,19 @@ def env(monkeypatch, tmp_path):
     def fake_summary(job, md_text, out_dir, stem, where, detected=None):
         calls["summary"].append({"md": md_text, "stem": stem, "detected": detected})
         return [str(out_dir / f"{stem}.summary.md")]
+
     monkeypatch.setattr(runners.summary_step, "job_summary", fake_summary)
     monkeypatch.setattr(runners.audio_mod, "load_audio", lambda path: "AUDIO")
-    segs = [SimpleNamespace(start=0.0, end=2.0, text="Привет мир"), SimpleNamespace(start=2.5, end=4.0, text="and more")]
+    segs = [
+        SimpleNamespace(start=0.0, end=2.0, text="Привет мир"),
+        SimpleNamespace(start=2.5, end=4.0, text="and more"),
+    ]
     fake_info = SimpleNamespace(language="ru", duration=4.04)
 
     def fake_transcribe(audio, *a, **k):
         calls["transcribe"].append(audio)
         return segs, fake_info
+
     monkeypatch.setattr(runners.transcribe_mod, "transcribe_audio", fake_transcribe)
     with JOBS_LOCK:
         JOBS.clear()
@@ -96,11 +102,26 @@ def env(monkeypatch, tmp_path):
 
 def local_job(tmp_path, jid="x1", **kw):
     out = tmp_path / "out"
-    base = {"id": jid, "kind": "local", "status": "running", "path": str(tmp_path / "урок 1 (часть).mp3"),
-            "output_dir": str(out), "formats": ["md", "txt"], "summary": False, "overwrite": True,
-            "model": "large-v3", "language": "ru", "task": "transcribe", "prompt": None, "vad_filter": True,
-            "hotwords": None, "batched": False, "prompt_source": None, "hotwords_source": None,
-            "created": "2026-12-01T10:00:00"}
+    base = {
+        "id": jid,
+        "kind": "local",
+        "status": "running",
+        "path": str(tmp_path / "урок 1 (часть).mp3"),
+        "output_dir": str(out),
+        "formats": ["md", "txt"],
+        "summary": False,
+        "overwrite": True,
+        "model": "large-v3",
+        "language": "ru",
+        "task": "transcribe",
+        "prompt": None,
+        "vad_filter": True,
+        "hotwords": None,
+        "batched": False,
+        "prompt_source": None,
+        "hotwords_source": None,
+        "created": "2026-12-01T10:00:00",
+    }
     base.update(kw)
     return base
 
@@ -112,8 +133,13 @@ def set_mtime(path, when):
 
 def _run(outputs=("a.md",), stem="a"):
     segs = [SimpleNamespace(start=0.0, end=3.0, text="hello world")]
-    return {"segs": segs, "info": SimpleNamespace(language="en", duration=3.0), "outputs": list(outputs),
-            "stem": stem, "res": {"language": "en", "languages": {"en": 1.0}, "duration": 3.0}}
+    return {
+        "segs": segs,
+        "info": SimpleNamespace(language="en", duration=3.0),
+        "outputs": list(outputs),
+        "stem": stem,
+        "res": {"language": "en", "languages": {"en": 1.0}, "duration": 3.0},
+    }
 
 
 def local_job_summary_progress(ws, tmp, **kw):
@@ -121,17 +147,45 @@ def local_job_summary_progress(ws, tmp, **kw):
     audio = tmp / "lec.mp3"
     if not audio.exists():
         audio.write_bytes(b"x")
-    base = dict(id="lp" + tmp.name[-4:], kind="local", status="queued", path=str(audio),
-                output_dir=str(tmp / "out"), formats=["md"], model="large-v3", language="ru", task="transcribe",
-                prompt=None, prompt_source=None, hotwords=None, hotwords_source=None, vad_filter=True,
-                overwrite=False, batched=False, summary=True, summary_lang="en", summary_outputs=[],
-                outputs=[], errors=[], stage="", started=None, finished=None, error=None, interrupts=0,
-                reruns=0, resumed=0, progress=0, source="local", items_done=0)
+    base = dict(
+        id="lp" + tmp.name[-4:],
+        kind="local",
+        status="queued",
+        path=str(audio),
+        output_dir=str(tmp / "out"),
+        formats=["md"],
+        model="large-v3",
+        language="ru",
+        task="transcribe",
+        prompt=None,
+        prompt_source=None,
+        hotwords=None,
+        hotwords_source=None,
+        vad_filter=True,
+        overwrite=False,
+        batched=False,
+        summary=True,
+        summary_lang="en",
+        summary_outputs=[],
+        outputs=[],
+        errors=[],
+        stage="",
+        started=None,
+        finished=None,
+        error=None,
+        interrupts=0,
+        reruns=0,
+        resumed=0,
+        progress=0,
+        source="local",
+        items_done=0,
+    )
     base.update(kw)
     return Rec(base)
 
 
 # ---------------------------------------------------------------- batch summaries (variant A)
+
 
 def test_stop_at_moment_of_deferral_wins_and_job_is_not_requeued(ws, local_env, monkeypatch, wait_for):
     """The stop arrived exactly between "summaries wait for the others" and requeueing: the job must stay stopped."""
@@ -143,6 +197,7 @@ def test_stop_at_moment_of_deferral_wins_and_job_is_not_requeued(ws, local_env, 
         if exclude is not None and exclude == state.get("a"):
             ws.JOBS[exclude]["stop_requested"] = True  # the user pressed "Stop" at this moment
         return orig(exclude=exclude)
+
     monkeypatch.setattr(store, "summary_jobs_queued", stop_then_check)
     gate = threading.Event()
     local_env.gates["alpha.mp3"] = gate  # alpha waits until its id is known and beta is queued
@@ -168,6 +223,7 @@ def test_local_two_srt_only_summary_jobs_do_not_retranscribe(ws, local_env, monk
         if count["n"] > 6:  # a guard against an endless loop
             raise RuntimeError("цикл: распознавание повторяется")
         return base(*a, **kw)
+
     monkeypatch.setattr(transcribe_mod, "transcribe_audio", capped)
     gate = threading.Event()
     local_env.gates["alpha.mp3"] = gate
@@ -191,14 +247,16 @@ def test_redone_transcript_clears_summary_deferred_flag(ws, local_env):
 
 def test_enter_summary_phase_whisper_still_busy_no_full_gpu(ws, monkeypatch):
     calls = []
-    monkeypatch.setattr(models_mod, "manager", SimpleNamespace(
-        unload=lambda *a, **k: [], status=lambda: {"large-v3": {"loaded": True}}))
+    monkeypatch.setattr(
+        models_mod, "manager", SimpleNamespace(unload=lambda *a, **k: [], status=lambda: {"large-v3": {"loaded": True}})
+    )
     monkeypatch.setattr(llm_mod.llm, "ensure", lambda full_gpu=False: calls.append(full_gpu))
     runners.enter_summary_phase({"id": "x"})
     assert calls == [False]
 
 
 # ---------------------------------------------------------------- batched mode and resume after a restart
+
 
 def test_run_local_job_passes_batched_from_job(_ws_module, monkeypatch, tmp_path):
     seen = []
@@ -224,8 +282,9 @@ def test_resumed_job_with_fresh_outputs_marked_done_without_transcribing(state, 
     started_iso = datetime.fromtimestamp(started).isoformat(timespec="seconds")
     _touch(out / "lecture.md")
     _touch(out / "lecture.srt")
-    job = job_dict("res1", path=str(tmp_path / "lecture.mp3"), output_dir=str(out),
-                   resumed=1, started=started_iso, status="queued")
+    job = job_dict(
+        "res1", path=str(tmp_path / "lecture.mp3"), output_dir=str(out), resumed=1, started=started_iso, status="queued"
+    )
     ORIG_RUN_LOCAL(job)
     assert job["status"] == "done" and job["progress"] == 100
     assert sorted(Path(p).name for p in job["outputs"]) == ["lecture.md", "lecture.srt"]
@@ -237,8 +296,13 @@ def test_resumed_job_with_stale_outputs_is_transcribed(state, _ws_module, monkey
     seen, out = _local_env(state, monkeypatch, tmp_path, ws)
     _touch(out / "lecture.md", ago_s=3600)  # from the previous run, older than the start of this job
     _touch(out / "lecture.srt", ago_s=3600)
-    job = job_dict("res2", path=str(tmp_path / "lecture.mp3"), output_dir=str(out), resumed=1,
-                   started=(datetime.now() - timedelta(minutes=5)).isoformat(timespec="seconds"))
+    job = job_dict(
+        "res2",
+        path=str(tmp_path / "lecture.mp3"),
+        output_dir=str(out),
+        resumed=1,
+        started=(datetime.now() - timedelta(minutes=5)).isoformat(timespec="seconds"),
+    )
     ORIG_RUN_LOCAL(job)
     assert seen["tr"] == 1 and job["status"] == "done"
 
@@ -247,8 +311,13 @@ def test_resumed_job_with_one_format_missing_is_transcribed(state, _ws_module, m
     ws = _ws_module
     seen, out = _local_env(state, monkeypatch, tmp_path, ws)
     _touch(out / "lecture.md")  # the srt did not get written
-    job = job_dict("res3", path=str(tmp_path / "lecture.mp3"), output_dir=str(out), resumed=1,
-                   started=(datetime.now() - timedelta(minutes=5)).isoformat(timespec="seconds"))
+    job = job_dict(
+        "res3",
+        path=str(tmp_path / "lecture.mp3"),
+        output_dir=str(out),
+        resumed=1,
+        started=(datetime.now() - timedelta(minutes=5)).isoformat(timespec="seconds"),
+    )
     ORIG_RUN_LOCAL(job)
     assert seen["tr"] == 1
 
@@ -259,8 +328,7 @@ def test_not_resumed_job_ignores_existing_outputs(state, _ws_module, monkeypatch
     seen, out = _local_env(state, monkeypatch, tmp_path, ws)
     _touch(out / "lecture.md")
     _touch(out / "lecture.srt")
-    job = job_dict("fresh1", path=str(tmp_path / "lecture.mp3"), output_dir=str(out), resumed=0,
-                   started=None)
+    job = job_dict("fresh1", path=str(tmp_path / "lecture.mp3"), output_dir=str(out), resumed=0, started=None)
     ORIG_RUN_LOCAL(job)
     assert seen["tr"] == 1
     assert any("lecture_" in Path(p).name for p in job["outputs"])  # not overwritten, but with a suffix
@@ -287,9 +355,14 @@ def test_resumed_job_with_suffixed_outputs_is_not_transcribed_again(state, _ws_m
     planned = [out / "lecture_20261130-100000.md", out / "lecture_20261130-100000.srt"]
     for x in planned:
         _touch(x)
-    job = job_dict("bug1", path=str(tmp_path / "lecture.mp3"), output_dir=str(out), resumed=1,
-                   started=started.isoformat(timespec="seconds"),
-                   planned_outputs=[str(x) for x in planned])
+    job = job_dict(
+        "bug1",
+        path=str(tmp_path / "lecture.mp3"),
+        output_dir=str(out),
+        resumed=1,
+        started=started.isoformat(timespec="seconds"),
+        planned_outputs=[str(x) for x in planned],
+    )
     ORIG_RUN_LOCAL(job)
     assert seen["tr"] == 0
     assert job["status"] == "done" and job["outputs"] == [str(x) for x in planned]
@@ -315,9 +388,14 @@ def test_partial_outputs_of_interrupted_run_are_replaced(state, _ws_module, monk
     started = datetime.now() - timedelta(minutes=5)
     partial = out / "lecture.md"
     _touch(partial)  # the .srt did not get written
-    job = job_dict("part1", path=str(tmp_path / "lecture.mp3"), output_dir=str(out), resumed=1,
-                   started=started.isoformat(timespec="seconds"),
-                   planned_outputs=[str(partial), str(out / "lecture.srt")])
+    job = job_dict(
+        "part1",
+        path=str(tmp_path / "lecture.mp3"),
+        output_dir=str(out),
+        resumed=1,
+        started=started.isoformat(timespec="seconds"),
+        planned_outputs=[str(partial), str(out / "lecture.srt")],
+    )
     ORIG_RUN_LOCAL(job)
     assert seen["tr"] == 1
     assert sorted(Path(x).name for x in job["outputs"]) == ["lecture.md", "lecture.srt"]
@@ -326,11 +404,12 @@ def test_partial_outputs_of_interrupted_run_are_replaced(state, _ws_module, monk
 
 # ---------------------------------------------------------------- runner steps
 
+
 def test_transcript_only_job_is_done_and_keeps_no_transcript_done(env, tmp_path):
     j = local_job(tmp_path)
     run_local_job(j)
     assert j["status"] == "done" and j["progress"] == 100
-    assert "transcript_done" not in j       # only a job with a summary keeps the transcript state
+    assert "transcript_done" not in j  # only a job with a summary keeps the transcript state
     assert env["summary"] == [] and env["phase"] == []
     assert j["language"] == "ru" and j["duration"] == 4.0
     assert j["languages"] == {"ru": 0.571, "en": 0.429}
@@ -350,7 +429,7 @@ def test_summary_job_deferred_when_another_summary_waits_and_md_requested(env, t
     j = local_job(tmp_path, summary=True)
     run_local_job(j)
     assert j["status"] == "queued" and j["summary_deferred"] is True and j["progress"] == 50
-    assert env["summary"] == []                 # the summary waits for the queue end
+    assert env["summary"] == []  # the summary waits for the queue end
     assert j["transcript_done"]["outputs"] == j["outputs"]
 
 
@@ -376,12 +455,20 @@ def test_deferred_summary_runs_only_the_summary_from_ready_md(env, tmp_path):
     out.mkdir()
     md = out / "урок 1 (часть).md"
     md.write_text("# md\n", encoding="utf-8")
-    j = local_job(tmp_path, summary=True, summary_deferred=True,
-                  transcript_done={"outputs": [str(md)], "stem": "урок 1 (часть)", "info": {"language": "ru"},
-                                   "summary_lang": "he"})
+    j = local_job(
+        tmp_path,
+        summary=True,
+        summary_deferred=True,
+        transcript_done={
+            "outputs": [str(md)],
+            "stem": "урок 1 (часть)",
+            "info": {"language": "ru"},
+            "summary_lang": "he",
+        },
+    )
     run_local_job(j)
-    assert env["phase"] == ["x1"]                # the phase switch before the summary
-    assert env["transcribe"] == []               # nothing transcribed again
+    assert env["phase"] == ["x1"]  # the phase switch before the summary
+    assert env["transcribe"] == []  # nothing transcribed again
     assert env["summary"][0]["detected"] == "he"  # the language saved with the transcript wins
     assert j["status"] == "done" and j["outputs"][0] == str(md)
 
@@ -410,7 +497,7 @@ def test_ready_md_without_any_language_passes_none(env, tmp_path):
     td = {"outputs": [str(md)], "stem": "c"}
     runners._summary_from_ready_md(j, td, tmp_path / "c.mp3", False)
     assert env["summary"][0]["detected"] is None
-    assert env["phase"] == []                    # not deferred: no phase switch
+    assert env["phase"] == []  # not deferred: no phase switch
 
 
 def test_ready_md_keeps_unicode_path_and_text(env, tmp_path):
@@ -442,10 +529,10 @@ def test_interrupted_run_deletes_only_partial_files_written_after_start(env, tmp
     out = tmp_path / "out"
     out.mkdir()
     since = datetime(2026, 12, 1, 10, 0, 0)
-    old = out / "a.md"            # from an earlier run: older than the restart point, must survive
+    old = out / "a.md"  # from an earlier run: older than the restart point, must survive
     old.write_text("old", encoding="utf-8")
     set_mtime(old, since - timedelta(hours=1))
-    new = out / "a.txt"           # written by the interrupted run: partial, must go
+    new = out / "a.txt"  # written by the interrupted run: partial, must go
     new.write_text("new", encoding="utf-8")
     set_mtime(new, since + timedelta(seconds=30))
     j = local_job(tmp_path, planned_outputs=[str(old), str(new)], formats=["md", "txt"])
@@ -522,8 +609,9 @@ def test_interrupted_run_existing_summary_is_not_redone(env, tmp_path):
     md = out / "a.md"
     md.write_text("x", encoding="utf-8")
     set_mtime(md, since + timedelta(minutes=1))
-    j = local_job(tmp_path, planned_outputs=[str(md)], formats=["md"], summary=True,
-                  summary_outputs=["kept.summary.md"])
+    j = local_job(
+        tmp_path, planned_outputs=[str(md)], formats=["md"], summary=True, summary_outputs=["kept.summary.md"]
+    )
     assert runners._finish_interrupted_run(j, tmp_path / "a.mp3", since.isoformat()) is True
     assert env["summary"] == [] and j["outputs"] == [str(md), "kept.summary.md"]
 
@@ -583,8 +671,11 @@ def test_transcribe_result_languages_are_rounded_and_duration_rounded(env, tmp_p
 
 
 def test_transcribe_empty_segments_fall_back_to_detected_language(env, tmp_path, monkeypatch):
-    monkeypatch.setattr(runners.transcribe_mod, "transcribe_audio",
-                        lambda audio, *a, **k: ([], SimpleNamespace(language="he", duration=0.0)))
+    monkeypatch.setattr(
+        runners.transcribe_mod,
+        "transcribe_audio",
+        lambda audio, *a, **k: ([], SimpleNamespace(language="he", duration=0.0)),
+    )
     j = local_job(tmp_path, formats=["txt"])
     run = runners._transcribe_to_files(j, tmp_path / "a.mp3", None)
     assert run["res"] == {"language": "he", "languages": {}, "duration": 0.0}
@@ -643,6 +734,7 @@ def test_defer_stop_requested_raises_and_status_untouched(env, tmp_path):
 
 
 # ---------------------------------------------------------------- summaries through the text model
+
 
 def test_local_summary_success_writes_transcript_and_summary(ws, local_env):
     job, ev = enqueue_local(ws, local_env, "lec.mp3", lang="en")
@@ -707,8 +799,8 @@ def test_local_stop_during_summary_stops_unloads_both_models(ws, local_env):
     bind(job)
     assert ev.wait(10)
     assert job["status"] == "stopped"
-    assert local_env.mgr.unloads == 1       # Whisper unloaded
-    assert local_env.unloads == [1]         # and the text model too
+    assert local_env.mgr.unloads == 1  # Whisper unloaded
+    assert local_env.unloads == [1]  # and the text model too
     assert llm_mod.llm.active == 0
     assert "summary_error" not in job
 
@@ -725,14 +817,14 @@ def test_local_batch_summaries_after_all_transcripts(ws, local_env, wait_for):
     ev1.set()
     wait_for(lambda: j1.get("summary_deferred") and j1["status"] == "queued", msg="first deferred")
     assert j1["progress"] == 50 and j1["outputs"] and j1["transcript_done"]
-    assert not e1.is_set() and local_env.llm.requests == []    # the summary has not started yet
-    assert local_env.mgr.unloads == 0                          # the second job needs Whisper
+    assert not e1.is_set() and local_env.llm.requests == []  # the summary has not started yet
+    assert local_env.mgr.unloads == 0  # the second job needs Whisper
     ev2.set()
     assert e1.wait(10) and j1["status"] == "done", j1.get("error")
-    assert local_env.unloads == []                              # the second still waits for its summary
+    assert local_env.unloads == []  # the second still waits for its summary
     assert e2.wait(10) and j2["status"] == "done", j2.get("error")
     assert local_env.unloads == [1]
-    assert local_env.mgr.unloads >= 1                           # Whisper unloaded before the summary
+    assert local_env.mgr.unloads >= 1  # Whisper unloaded before the summary
     assert local_env.llm.start_args == [llm_mod.LLM_BATCH_ARGS]  # restart fully on the GPU — once
     assert "summary_deferred" not in j1 and "summary_deferred" not in j2
     assert any(Path(x).name.startswith("summary_") for x in j1["outputs"])
@@ -762,7 +854,7 @@ def test_local_deferred_job_stopped_in_queue_reruns_summary_only(ws, local_env, 
     worker_mod.rerun(j1["id"])
     wait_for(lambda: j1["status"] in ("done", "error"), timeout=10)
     assert j1["status"] == "done", j1.get("error")
-    assert len(local_env.calls) == calls                        # not transcribed again
+    assert len(local_env.calls) == calls  # not transcribed again
     assert any(Path(x).name.startswith("summary_") for x in j1["outputs"])
 
 
@@ -778,10 +870,27 @@ def test_local_restart_mid_summary_must_not_drop_summary(ws, local_env):
     considers the job done and exits without the summary. Expected: the summary is made anyway."""
     out = local_env.tmp / "out"
     out.mkdir(parents=True)
-    job = make_job_summary(ws, out, formats=("md",), lang="en", id="resume1", resumed=1, path=str(local_env.tmp / "lec.mp3"),
-                   model="large-v3", language="ru", task="transcribe", prompt=None, prompt_source=None,
-                   hotwords=None, hotwords_source=None, vad_filter=True, overwrite=False, batched=False,
-                   output_dir=str(out), status="queued")
+    job = make_job_summary(
+        ws,
+        out,
+        formats=("md",),
+        lang="en",
+        id="resume1",
+        resumed=1,
+        path=str(local_env.tmp / "lec.mp3"),
+        model="large-v3",
+        language="ru",
+        task="transcribe",
+        prompt=None,
+        prompt_source=None,
+        hotwords=None,
+        hotwords_source=None,
+        vad_filter=True,
+        overwrite=False,
+        batched=False,
+        output_dir=str(out),
+        status="queued",
+    )
     job["started"] = ws.now_iso()
     (out / "lec.md").write_text("# транскрипт\n", encoding="utf-8")  # written after the run started
     job["planned_outputs"] = [str(out / "lec.md")]
@@ -807,6 +916,7 @@ def test_stop_then_rerun_duplicates_transcript(ws, local_env, wait_for):
 
 # ---------------------------------------------------------------- summary progress, summary language, rerun of finished jobs
 
+
 @pytest.mark.usefixtures("llm_srv")
 def test_local_job_progress_transcribe_half_then_summary_half(ws, llm_srv, monkeypatch, tmp_path):
     fine_progress(ws, monkeypatch)
@@ -819,11 +929,11 @@ def test_local_job_progress_transcribe_half_then_summary_half(ws, llm_srv, monke
     job = local_job_summary_progress(ws, tmp_path)
     ORIG_RUN_LOCAL(job)
     assert job["status"] == "done" and job["progress"] == 100
-    assert job.hist == sorted(job.hist)                        # monotonic
-    assert job.hist[:3] == [0, 25, 50]                         # transcription: p//2
+    assert job.hist == sorted(job.hist)  # monotonic
+    assert job.hist[:3] == [0, 25, 50]  # transcription: p//2
     assert all(p <= 50 for p in job.hist[:3])
     assert all(50 <= p < 100 for p in job.hist[3:]), job.hist  # summary — the second half
-    assert any(p > 50 for p in job.hist[3:])                   # and the bar grows during the answer
+    assert any(p > 50 for p in job.hist[3:])  # and the bar grows during the answer
 
 
 @pytest.mark.usefixtures("llm_srv")
@@ -835,7 +945,7 @@ def test_local_job_without_summary_progress_is_untouched(ws, llm_srv, monkeypatc
     monkeypatch.setattr(models_mod, "manager", FakeManager_summary())
     job = local_job_summary_progress(ws, tmp_path, summary=False)
     ORIG_RUN_LOCAL(job)
-    assert job.hist[:3] == [0, 50, 100]                        # without a summary — as before, the full scale
+    assert job.hist[:3] == [0, 50, 100]  # without a summary — as before, the full scale
     assert llm_srv.requests == []
 
 
@@ -852,11 +962,17 @@ def test_summary_only_rerun_after_stop_starts_at_50_local(ws, llm_srv, monkeypat
     scripted_transcribe(ws, monkeypatch, calls)
     monkeypatch.setattr(config, "STATE_FILE", str(tmp_path / "st.json"))
     monkeypatch.setattr(models_mod, "manager", FakeManager_summary())
-    job = local_job_summary_progress(ws, tmp_path, transcript_done={"outputs": [str(md)], "stem": "lec",
-                                                   "info": {"language": "ru", "languages": {"ru": 1.0},
-                                                            "duration": 4.0}})
+    job = local_job_summary_progress(
+        ws,
+        tmp_path,
+        transcript_done={
+            "outputs": [str(md)],
+            "stem": "lec",
+            "info": {"language": "ru", "languages": {"ru": 1.0}, "duration": 4.0},
+        },
+    )
     ORIG_RUN_LOCAL(job)
-    assert calls == []                                          # transcription did not run
+    assert calls == []  # transcription did not run
     assert job.hist[0] == 50 and job.hist == sorted(job.hist)
     assert job["status"] == "done" and job["progress"] == 100
 
@@ -877,8 +993,10 @@ def test_local_summary_language_follows_detected_not_page(ws, llm_srv, monkeypat
 @pytest.mark.usefixtures("llm_srv")
 def test_local_summary_german_latin_transcript_asks_for_german(ws, llm_srv, monkeypatch, tmp_path):
     calls = []
-    de = [SimpleNamespace(start=0.0, end=2.0, text="Guten Tag und willkommen zur Vorlesung"),
-          SimpleNamespace(start=2.0, end=4.0, text="Heute sprechen wir über Geschichte")]
+    de = [
+        SimpleNamespace(start=0.0, end=2.0, text="Guten Tag und willkommen zur Vorlesung"),
+        SimpleNamespace(start=2.0, end=4.0, text="Heute sprechen wir über Geschichte"),
+    ]
     scripted_transcribe(ws, monkeypatch, calls, segs=de, language="de")
     monkeypatch.setattr(audio_mod, "load_audio", lambda p: None)
     monkeypatch.setattr(config, "STATE_FILE", str(tmp_path / "st.json"))
@@ -916,6 +1034,7 @@ def test_local_german_job_records_summary_lang_de(ws, llm_srv, monkeypatch, tmp_
 
 # ---------------------------------------------------------------- callers go through summary_step
 
+
 def test_local_job_summary_goes_through_summary_step(ws, local_env, monkeypatch):
     _idle_worker(ws)
     calls = record_calls(monkeypatch)
@@ -943,6 +1062,7 @@ def test_local_job_summary_error_from_step_keeps_transcript(ws, local_env, monke
     def failing(job, md_text, out_dir, stem, where, **kw):
         job["summary_error"] = "модель недоступна"
         return []
+
     replace_summary(monkeypatch, failing)
     job, ev = enqueue_local(ws, local_env, "lec3.mp3")
     assert ev.wait(10)

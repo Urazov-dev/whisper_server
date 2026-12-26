@@ -8,6 +8,7 @@ Depends on: app.errors.job_errors (JobStopped), the "whisper" logger (same handl
 Easy to break: a server with several names (the shared profile) is used but never stopped; access LLM_* and llm
 only through the module (llm_mod.LLM_URL), otherwise patches in tests do not apply; answer progress depends on SUMMARY_EXPECTED_TOKENS.
 """
+
 import contextlib
 import json
 import logging
@@ -28,10 +29,12 @@ LLM_URL = os.getenv("LLM_URL", "http://127.0.0.1:8080").rstrip("/")
 LLM_MODEL = os.getenv("LLM_MODEL", "qwen-text")
 # profiles that may be stopped for a summary if they are idle
 LLM_SWITCHABLE = [m.strip() for m in os.getenv("LLM_SWITCHABLE", "qwen-vision").split(",") if m.strip()]
-LLAMA_HOME = os.getenv("LLAMA_HOME", "").strip() or r"C:\Projects\llama"  # llama.cpp folder with scripts\ (user env var; blank = default)
+LLAMA_HOME = (
+    os.getenv("LLAMA_HOME", "").strip() or r"C:\Projects\llama"
+)  # llama.cpp folder with scripts\ (user env var; blank = default)
 LLM_START_SCRIPT = os.getenv("LLM_START_SCRIPT", os.path.join(LLAMA_HOME, "scripts", "start-text-qwen4.ps1"))
 LLM_STOP_SCRIPT = os.getenv("LLM_STOP_SCRIPT", os.path.join(LLAMA_HOME, "scripts", "stop-llama.ps1"))
-LLM_TIMEOUT = float(os.getenv("LLM_TIMEOUT", "600"))      # first request after sleep + long text
+LLM_TIMEOUT = float(os.getenv("LLM_TIMEOUT", "600"))  # first request after sleep + long text
 LLM_MAX_TOKENS = int(os.getenv("LLM_MAX_TOKENS", "4096"))  # answer length (summary of one part)
 # batch with summaries (variant A): Whisper unloaded, model fully on GPU — ~×1.4 faster, but 20.5 GB:
 # does not fit next to Whisper. Arguments for LLM_START_SCRIPT; empty — do not restart the model.
@@ -65,8 +68,8 @@ class TextLLM:
 
     def __init__(self):
         self._lock = threading.RLock()  # starting/stopping the profile
-        self.active = 0                 # our requests right now
-        self.full_gpu = False           # we started the model with LLM_BATCH_ARGS (no room for Whisper)
+        self.active = 0  # our requests right now
+        self.full_gpu = False  # we started the model with LLM_BATCH_ARGS (no room for Whisper)
 
     def _get(self, path, timeout=5):
         with urllib.request.urlopen(urllib.request.Request(LLM_URL + path), timeout=timeout) as r:
@@ -99,10 +102,13 @@ class TextLLM:
     def _script(self, path, args=()):
         # output to a temp file, not a pipe: llama-server inherits handles and the pipe would never close
         with tempfile.TemporaryFile() as out:
-            code = subprocess.run(["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", path,
-                                   *args],
-                                  stdin=subprocess.DEVNULL, stdout=out, stderr=subprocess.STDOUT,
-                                  timeout=900).returncode
+            code = subprocess.run(
+                ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", path, *args],
+                stdin=subprocess.DEVNULL,
+                stdout=out,
+                stderr=subprocess.STDOUT,
+                timeout=900,
+            ).returncode
             out.seek(0)
             raw = out.read()[-2000:]
         try:  # PowerShell output to a file is in the console code page (OEM), not UTF-8
@@ -161,10 +167,12 @@ class TextLLM:
     def chat(self, messages, should_stop=None, progress=None):
         """The model's whole answer (cut off by the limit — LLMTruncated). The stream is read in pieces: stopping the job closes the connection,
         and llama-server stops generating."""
-        body = json.dumps({"model": LLM_MODEL, "temperature": 0.3, "max_tokens": LLM_MAX_TOKENS,
-                           "stream": True, "messages": messages}).encode("utf-8")
-        req = urllib.request.Request(LLM_URL + "/v1/chat/completions", data=body,
-                                     headers={"Content-Type": "application/json"})
+        body = json.dumps(
+            {"model": LLM_MODEL, "temperature": 0.3, "max_tokens": LLM_MAX_TOKENS, "stream": True, "messages": messages}
+        ).encode("utf-8")
+        req = urllib.request.Request(
+            LLM_URL + "/v1/chat/completions", data=body, headers={"Content-Type": "application/json"}
+        )
         parts, finish = [], None
         with self._lock:
             self.active += 1
@@ -194,7 +202,9 @@ class TextLLM:
                         continue
                     finish = ch.get("finish_reason") or finish
                     parts.append((ch.get("delta") or {}).get("content") or "")
-                    if progress and len(parts) % 20 == 0:  # a stream chunk ~ a token; the answer length is unknown in advance
+                    if (
+                        progress and len(parts) % 20 == 0
+                    ):  # a stream chunk ~ a token; the answer length is unknown in advance
                         progress(min(0.95, len(parts) / SUMMARY_EXPECTED_TOKENS))
         finally:
             with self._lock:

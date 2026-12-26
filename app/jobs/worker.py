@@ -8,6 +8,7 @@ app.clock.timestamps, app.config, app.errors.job_errors.
 Easy to break: threads start ONCE; run_*_job and store.JOB_QUEUE are patched by tests (call them through modules);
 unload_llm_async and time — in this module; JOBS_LOCK is taken when a job is picked and in stop/delete: never call save_jobs under it.
 """
+
 import logging
 import threading
 import time
@@ -38,11 +39,13 @@ class JobStateConflict(RuntimeError):
 
 def unload_llm_async():
     """Unload the text model in the background (stop-llama.ps1 takes a few seconds)."""
+
     def run():
         try:
             llm_mod.llm.unload_if_idle()
         except Exception:
             log.exception("LLM unload failed")
+
     threading.Thread(target=run, daemon=True).start()
 
 
@@ -132,9 +135,13 @@ def _on_yt_block(job_id, job, e):
             job.update(status="error", error=err_text(e), stage="")
         else:
             at = time.time() + config.YT_BLOCK_DELAYS[n]
-            job.update(status="queued", retry_at=at, block_retries=n + 1,
-                       need_cookies=e.need_cookies,
-                       stage=f"{e} — повтор в {datetime.fromtimestamp(at):%H:%M}")
+            job.update(
+                status="queued",
+                retry_at=at,
+                block_retries=n + 1,
+                need_cookies=e.need_cookies,
+                stage=f"{e} — повтор в {datetime.fromtimestamp(at):%H:%M}",
+            )
     log.warning("Job %s: %s (%s)", job_id, e, job.get("stage") or job["status"])
     return stopped
 
@@ -181,8 +188,7 @@ def _finish_job(job_id, job, stopped, deferred):
 def release_blocked(pred):
     """Requeue jobs deferred by a YouTube block for which pred(job) is true."""
     with JOBS_LOCK:
-        ids = [j["id"] for j in JOBS.values()
-               if j["status"] == "queued" and j.get("retry_at") and pred(j)]
+        ids = [j["id"] for j in JOBS.values() if j["status"] == "queued" and j.get("retry_at") and pred(j)]
         for i in ids:
             JOBS[i].pop("retry_at")
             JOBS[i]["stage"] = ""
@@ -202,23 +208,56 @@ def retry_loop():
             log.exception("retry_loop")
 
 
-
 def _more_summary_jobs():
     return store.summary_jobs_queued()
 
 
-def enqueue_job(f, out_dir, model, formats, language, task, prompt, prompt_src, hotwords, hot_src,
-                vad_filter=True, overwrite=False, source="local", batched=False, summary=False,
-                summary_lang="auto"):
+def enqueue_job(
+    f,
+    out_dir,
+    model,
+    formats,
+    language,
+    task,
+    prompt,
+    prompt_src,
+    hotwords,
+    hot_src,
+    vad_filter=True,
+    overwrite=False,
+    source="local",
+    batched=False,
+    summary=False,
+    summary_lang="auto",
+):
     job = {
-        "id": uuid.uuid4().hex[:8], "path": str(f), "status": "queued", "progress": 0,
-        "model": model, "language": language, "task": task, "prompt": prompt,
-        "prompt_source": prompt_src, "hotwords": hotwords, "hotwords_source": hot_src,
-        "vad_filter": vad_filter, "formats": formats, "output_dir": str(out_dir),
-        "overwrite": overwrite, "outputs": [], "duration": None, "error": None,
-        "created": now_iso(), "started": None, "finished": None, "source": source,
-        "batched": bool(batched), "resumed": 0,
-        "summary": bool(summary), "summary_lang": summary_prompt_lang(summary_target(summary_lang)), "summary_outputs": [],
+        "id": uuid.uuid4().hex[:8],
+        "path": str(f),
+        "status": "queued",
+        "progress": 0,
+        "model": model,
+        "language": language,
+        "task": task,
+        "prompt": prompt,
+        "prompt_source": prompt_src,
+        "hotwords": hotwords,
+        "hotwords_source": hot_src,
+        "vad_filter": vad_filter,
+        "formats": formats,
+        "output_dir": str(out_dir),
+        "overwrite": overwrite,
+        "outputs": [],
+        "duration": None,
+        "error": None,
+        "created": now_iso(),
+        "started": None,
+        "finished": None,
+        "source": source,
+        "batched": bool(batched),
+        "resumed": 0,
+        "summary": bool(summary),
+        "summary_lang": summary_prompt_lang(summary_target(summary_lang)),
+        "summary_outputs": [],
         "summary_target": summary_target(summary_lang),
     }
     ev = store.add_job(job)
@@ -226,18 +265,53 @@ def enqueue_job(f, out_dir, model, formats, language, task, prompt, prompt_src, 
     return job, ev
 
 
-def enqueue_url_job(url, model, formats, language, task, prompt, hotwords, vad_filter=True,
-                    batched=False, summary=False, summary_lang="auto"):
+def enqueue_url_job(
+    url,
+    model,
+    formats,
+    language,
+    task,
+    prompt,
+    hotwords,
+    vad_filter=True,
+    batched=False,
+    summary=False,
+    summary_lang="auto",
+):
     job = {
-        "id": uuid.uuid4().hex[:8], "kind": "url", "path": url, "title": None, "status": "queued",
-        "progress": 0, "stage": "", "items_total": None, "items_done": 0, "errors": [],
-        "model": model, "language": language, "task": task, "prompt": prompt,
-        "prompt_source": "request" if prompt else None, "hotwords": hotwords,
-        "hotwords_source": "request" if hotwords else None, "vad_filter": vad_filter,
-        "formats": formats, "output_dir": None, "overwrite": False, "outputs": [], "duration": None,
-        "error": None, "created": now_iso(), "started": None, "finished": None, "source": "url",
-        "batched": bool(batched), "resumed": 0,
-        "summary": bool(summary), "summary_lang": summary_prompt_lang(summary_target(summary_lang)), "summary_outputs": [],
+        "id": uuid.uuid4().hex[:8],
+        "kind": "url",
+        "path": url,
+        "title": None,
+        "status": "queued",
+        "progress": 0,
+        "stage": "",
+        "items_total": None,
+        "items_done": 0,
+        "errors": [],
+        "model": model,
+        "language": language,
+        "task": task,
+        "prompt": prompt,
+        "prompt_source": "request" if prompt else None,
+        "hotwords": hotwords,
+        "hotwords_source": "request" if hotwords else None,
+        "vad_filter": vad_filter,
+        "formats": formats,
+        "output_dir": None,
+        "overwrite": False,
+        "outputs": [],
+        "duration": None,
+        "error": None,
+        "created": now_iso(),
+        "started": None,
+        "finished": None,
+        "source": "url",
+        "batched": bool(batched),
+        "resumed": 0,
+        "summary": bool(summary),
+        "summary_lang": summary_prompt_lang(summary_target(summary_lang)),
+        "summary_outputs": [],
         "summary_target": summary_target(summary_lang),
     }
     ev = store.add_job(job)
@@ -306,7 +380,7 @@ def stop(job_id):
 
 
 def stop_all():
-    """"Stop all": queued jobs go to stopped at once (the next job will not load the model again),
+    """ "Stop all": queued jobs go to stopped at once (the next job will not load the model again),
     the running one after the current segment, then the model is unloaded. If nothing ran — unload at once."""
     with JOBS_LOCK:  # under the same lock the worker uses to take a job: a new one cannot slip through
         stopped = [j for j in JOBS.values() if j["status"] == "queued"]
@@ -324,10 +398,13 @@ def stop_all():
     unloaded = [] if running else models.manager.unload()  # the running job unloads the model itself when it stops
     if not running:
         unload_llm_async()
-    log.info("Stop all: %d queued stopped, %d running stopping, unloaded %s",
-             len(stopped), len(running), unloaded)
-    return {"ok": True, "stopped": [j["id"] for j in stopped], "stopping": [j["id"] for j in running],
-            "unloaded": unloaded}
+    log.info("Stop all: %d queued stopped, %d running stopping, unloaded %s", len(stopped), len(running), unloaded)
+    return {
+        "ok": True,
+        "stopped": [j["id"] for j in stopped],
+        "stopping": [j["id"] for j in running],
+        "unloaded": unloaded,
+    }
 
 
 def rerun(job_id):
@@ -338,16 +415,21 @@ def rerun(job_id):
             raise JobNotFound(job_id)
         waiting = job["status"] == "queued" and job.get("retry_at")  # waiting for YouTube: "run now"
         if job["status"] not in ("stopped", "error", "done") and not waiting:
-            raise JobStateConflict(f"Запустить снова можно только завершённую, остановленную задачу "
-                                   f"или с ошибкой (статус {job['status']})")
+            raise JobStateConflict(
+                f"Запустить снова можно только завершённую, остановленную задачу или с ошибкой (статус {job['status']})"
+            )
         if job["status"] == "done":  # a finished job — redo it whole; the previous result is deleted after success
-            if not job.get("replaces"):  # the previous run did not finish — the very first result is still the one to replace
-                job["replaces"] = {"files": list(job.get("outputs") or []),
-                                   "written": list(job.get("written_files") or []),
-                                   "dir": job.get("output_dir") if job.get("kind") == "url"
-                                   and (job.get("items_total") or 0) > 1 else None}
-            for k in ("transcript_done", "resume", "summary_outputs", "planned_outputs", "resumed",
-                      "summary_deferred"):
+            if not job.get(
+                "replaces"
+            ):  # the previous run did not finish — the very first result is still the one to replace
+                job["replaces"] = {
+                    "files": list(job.get("outputs") or []),
+                    "written": list(job.get("written_files") or []),
+                    "dir": job.get("output_dir")
+                    if job.get("kind") == "url" and (job.get("items_total") or 0) > 1
+                    else None,
+                }
+            for k in ("transcript_done", "resume", "summary_outputs", "planned_outputs", "resumed", "summary_deferred"):
                 job.pop(k, None)
             job.update(outputs=[], errors=[], items_done=0, progress=0)
             job["started"] = None  # a new run: the previous started is not its start (otherwise a crash
@@ -355,8 +437,9 @@ def rerun(job_id):
             if job.get("kind") == "url":  # new folder/names: previous results are not overwritten
                 job.pop("output_dir", None)
         job.pop("summary_error", None)
-        job.update(status="queued", error=None, stage="", finished=None, interrupts=0,
-                   reruns=(job.get("reruns") or 0) + 1)
+        job.update(
+            status="queued", error=None, stage="", finished=None, interrupts=0, reruns=(job.get("reruns") or 0) + 1
+        )
         if job.get("kind") != "url":
             job["progress"] = 0
         for k in ("stop_requested", "retry_at", "block_retries", "need_cookies"):

@@ -1,6 +1,7 @@
 """Shared test helpers: fake llama-server, ASGI calls without a server, job dicts, the page runner in node.
 Imported by the test modules; fixtures defined here are used by name through those imports.
 """
+
 import asyncio
 import importlib
 import json
@@ -39,13 +40,36 @@ from app.transcription import audio as audio_mod, models as models_mod, transcri
 
 def put_job(ws, **kw):
     """A ready entry in JOBS (the state the job would reach by itself)."""
-    base = {"id": uuid.uuid4().hex[:8], "path": "C:\\media\\lec.mp3", "status": "done", "progress": 100,
-            "model": "large-v3", "language": "ru", "task": "transcribe", "prompt": None, "prompt_source": None,
-            "hotwords": None, "hotwords_source": None, "vad_filter": True, "formats": ["md"],
-            "output_dir": None, "overwrite": False, "outputs": [], "duration": 1.0, "error": None,
-            "created": "2026-12-01T10:00:00", "started": None, "finished": None, "source": "local",
-            "batched": False, "resumed": 0, "summary": False, "summary_lang": "en", "summary_outputs": [],
-            "stage": ""}
+    base = {
+        "id": uuid.uuid4().hex[:8],
+        "path": "C:\\media\\lec.mp3",
+        "status": "done",
+        "progress": 100,
+        "model": "large-v3",
+        "language": "ru",
+        "task": "transcribe",
+        "prompt": None,
+        "prompt_source": None,
+        "hotwords": None,
+        "hotwords_source": None,
+        "vad_filter": True,
+        "formats": ["md"],
+        "output_dir": None,
+        "overwrite": False,
+        "outputs": [],
+        "duration": 1.0,
+        "error": None,
+        "created": "2026-12-01T10:00:00",
+        "started": None,
+        "finished": None,
+        "source": "local",
+        "batched": False,
+        "resumed": 0,
+        "summary": False,
+        "summary_lang": "en",
+        "summary_outputs": [],
+        "stage": "",
+    }
     base.update(kw)
     with ws.JOBS_LOCK:
         ws.JOBS[base["id"]] = base
@@ -59,11 +83,27 @@ def deferred_job(ws, env, name, **kw):
     stem = Path(name).stem
     md = out / f"{stem}.md"
     md.write_text(f"# {stem}\n\nтекст\n", encoding="utf-8")
-    base = dict(status="queued", summary=True, summary_lang="en", summary_deferred=True, progress=50,
-                outputs=[str(md)], path=str(env.tmp / name), output_dir=str(out), formats=["md"],
-                started=ws.now_iso(), created="2026-12-01T10:00:00", language="ru", stage="ждёт саммари",
-                transcript_done={"outputs": [str(md)], "stem": stem, "summary_lang": "ru",
-                                 "info": {"language": "ru", "languages": {"ru": 1.0}, "duration": 4.0}})
+    base = dict(
+        status="queued",
+        summary=True,
+        summary_lang="en",
+        summary_deferred=True,
+        progress=50,
+        outputs=[str(md)],
+        path=str(env.tmp / name),
+        output_dir=str(out),
+        formats=["md"],
+        started=ws.now_iso(),
+        created="2026-12-01T10:00:00",
+        language="ru",
+        stage="ждёт саммари",
+        transcript_done={
+            "outputs": [str(md)],
+            "stem": stem,
+            "summary_lang": "ru",
+            "info": {"language": "ru", "languages": {"ru": 1.0}, "duration": 4.0},
+        },
+    )
     base.update(kw)
     return put_job(ws, **base), md
 
@@ -74,20 +114,47 @@ class Crash(BaseException):
 
 def job_dict(jid="a1b2c3d4", status="queued", **kw):
     base = {
-        "id": jid, "path": f"C:\\media\\{jid}.mp3", "status": status, "progress": 0,
-        "model": "large-v3", "language": "ru", "task": "transcribe", "prompt": None,
-        "prompt_source": None, "hotwords": None, "hotwords_source": None, "vad_filter": True,
-        "formats": ["md", "srt"], "output_dir": None, "overwrite": False, "outputs": [],
-        "duration": None, "error": None, "created": "2026-11-30T10:00:00", "started": None,
-        "finished": None, "source": "local", "batched": False, "resumed": 0,
+        "id": jid,
+        "path": f"C:\\media\\{jid}.mp3",
+        "status": status,
+        "progress": 0,
+        "model": "large-v3",
+        "language": "ru",
+        "task": "transcribe",
+        "prompt": None,
+        "prompt_source": None,
+        "hotwords": None,
+        "hotwords_source": None,
+        "vad_filter": True,
+        "formats": ["md", "srt"],
+        "output_dir": None,
+        "overwrite": False,
+        "outputs": [],
+        "duration": None,
+        "error": None,
+        "created": "2026-11-30T10:00:00",
+        "started": None,
+        "finished": None,
+        "source": "local",
+        "batched": False,
+        "resumed": 0,
     }
     base.update(kw)
     return base
 
 
 def url_job_dict(jid="u1", **kw):
-    base = job_dict(jid, path="https://example.com/course", kind="url", title=None, stage="",
-                    items_total=None, items_done=0, errors=[], source="url")
+    base = job_dict(
+        jid,
+        path="https://example.com/course",
+        kind="url",
+        title=None,
+        stage="",
+        items_total=None,
+        items_done=0,
+        errors=[],
+        source="url",
+    )
     base.update(kw)
     return base
 
@@ -126,10 +193,14 @@ class Engine:
         self.calls = []
         self._errors = list(errors)
         self._gen_fail = gen_fail
-        self.segs = segs if segs is not None else [
-            SimpleNamespace(start=0.0, end=2.0, text="Привет"),
-            SimpleNamespace(start=2.0, end=4.0, text="мир"),
-        ]
+        self.segs = (
+            segs
+            if segs is not None
+            else [
+                SimpleNamespace(start=0.0, end=2.0, text="Привет"),
+                SimpleNamespace(start=2.0, end=4.0, text="мир"),
+            ]
+        )
         self.info = SimpleNamespace(duration=4.0, language="ru")
 
     def transcribe(self, audio, **kw):
@@ -147,8 +218,7 @@ class Engine:
 
 class FakeManager:
     def __init__(self, model):
-        self.slot = {"model": model, "batched": None, "active": 0, "last_used": 0.0,
-                     "load_lock": threading.Lock()}
+        self.slot = {"model": model, "batched": None, "active": 0, "last_used": 0.0, "load_lock": threading.Lock()}
         self.infer_lock = threading.Lock()
         self.released = 0
 
@@ -183,10 +253,20 @@ def http_delete(ws, job_id, query="", auth=None):
     if auth:
         headers.append((b"authorization", auth.encode("latin-1")))
     path = f"/v1/jobs/{job_id}"
-    scope = {"type": "http", "asgi": {"version": "3.0"}, "http_version": "1.1", "method": "DELETE",
-             "scheme": "http", "path": path, "raw_path": path.encode(), "root_path": "",
-             "query_string": query.encode(), "headers": headers, "client": ("127.0.0.1", 5555),
-             "server": ("testserver", 80)}
+    scope = {
+        "type": "http",
+        "asgi": {"version": "3.0"},
+        "http_version": "1.1",
+        "method": "DELETE",
+        "scheme": "http",
+        "path": path,
+        "raw_path": path.encode(),
+        "root_path": "",
+        "query_string": query.encode(),
+        "headers": headers,
+        "client": ("127.0.0.1", 5555),
+        "server": ("testserver", 80),
+    }
     msgs = [{"type": "http.request", "body": b"", "more_body": False}]
 
     async def receive():
@@ -237,8 +317,9 @@ def gate(ws, monkeypatch):
 
 
 def enqueue(ws, path, out_dir):
-    job, ev = ws.enqueue_job(Path(path), Path(out_dir), "large-v3", ["md"], "ru", "transcribe",
-                             None, None, None, None, source="test")
+    job, ev = ws.enqueue_job(
+        Path(path), Path(out_dir), "large-v3", ["md"], "ru", "transcribe", None, None, None, None, source="test"
+    )
     return job, ev
 
 
@@ -258,14 +339,14 @@ def clean_env():
 @pytest.fixture
 def entry():
     import whisper_server
+
     return whisper_server
 
 
 worker = importlib.import_module("app.jobs.worker")
 
 
-CONFLICT_RERUN_RUNNING = ("Запустить снова можно только завершённую, остановленную задачу "
-                          "или с ошибкой (статус running)")
+CONFLICT_RERUN_RUNNING = "Запустить снова можно только завершённую, остановленную задачу или с ошибкой (статус running)"
 
 
 def _add_job(job_id, status, **extra):
@@ -298,8 +379,9 @@ def gate_jobs_delete(ws, monkeypatch):
 
 
 def enqueue_jobs_delete(ws, name, out_dir=None):
-    job, ev = ws.enqueue_job(Path(name), Path(out_dir or "."), "large-v3", ["md"], "ru", "transcribe",
-                             None, None, None, None, source="test")
+    job, ev = ws.enqueue_job(
+        Path(name), Path(out_dir or "."), "large-v3", ["md"], "ru", "transcribe", None, None, None, None, source="test"
+    )
     return job, ev
 
 
@@ -312,12 +394,37 @@ def fake(monkeypatch, tmp_path):
     """Recorder for worker.enqueue_job and store.prune_jobs. ALLOWED_ROOTS is off (no 403 in endpoint tests)."""
     calls, prunes = [], []
 
-    def enqueue(f, out_dir, model, formats, language, task, prompt, prompt_src, hotwords, hot_src,
-                vad_filter=True, overwrite=False, source="local", batched=False, summary=False,
-                summary_lang="en"):
-        job = {"id": uuid.uuid4().hex[:8], "path": str(f), "output_dir": str(out_dir), "status": "queued",
-               "prompt": prompt, "prompt_source": prompt_src, "hotwords": hotwords,
-               "hotwords_source": hot_src, "overwrite": overwrite, "formats": formats, "source": source}
+    def enqueue(
+        f,
+        out_dir,
+        model,
+        formats,
+        language,
+        task,
+        prompt,
+        prompt_src,
+        hotwords,
+        hot_src,
+        vad_filter=True,
+        overwrite=False,
+        source="local",
+        batched=False,
+        summary=False,
+        summary_lang="en",
+    ):
+        job = {
+            "id": uuid.uuid4().hex[:8],
+            "path": str(f),
+            "output_dir": str(out_dir),
+            "status": "queued",
+            "prompt": prompt,
+            "prompt_source": prompt_src,
+            "hotwords": hotwords,
+            "hotwords_source": hot_src,
+            "overwrite": overwrite,
+            "formats": formats,
+            "source": source,
+        }
         calls.append(job)
         return job, threading.Event()
 
@@ -351,8 +458,20 @@ def parked(monkeypatch):
 
 
 def enqueue_local(ws, env, name, summary=True, lang="en", formats=("md",)):
-    job, ev = ws.enqueue_job(env.tmp / name, env.tmp / "out", "large-v3", list(formats), "ru", "transcribe",
-                             None, None, None, None, summary=summary, summary_lang=lang)
+    job, ev = ws.enqueue_job(
+        env.tmp / name,
+        env.tmp / "out",
+        "large-v3",
+        list(formats),
+        "ru",
+        "transcribe",
+        None,
+        None,
+        None,
+        None,
+        summary=summary,
+        summary_lang=lang,
+    )
     return job, ev
 
 
@@ -466,10 +585,20 @@ while True:
 @pytest.fixture(scope="session")
 def scripts(tmp_path_factory):
     d = tmp_path_factory.mktemp("dl_scripts")
-    paths = {"sleeper": d / "sleeper.py", "ok": d / "ok_ytdlp.py", "fail": d / "fail_ytdlp.py",
-             "tree": d / "tree_parent.py", "hb": d / "heartbeat.py"}
-    for k, src in (("sleeper", SLEEPER), ("ok", OK_YTDLP), ("fail", FAIL_YTDLP),
-                   ("tree", TREE_PARENT), ("hb", HEARTBEAT)):
+    paths = {
+        "sleeper": d / "sleeper.py",
+        "ok": d / "ok_ytdlp.py",
+        "fail": d / "fail_ytdlp.py",
+        "tree": d / "tree_parent.py",
+        "hb": d / "heartbeat.py",
+    }
+    for k, src in (
+        ("sleeper", SLEEPER),
+        ("ok", OK_YTDLP),
+        ("fail", FAIL_YTDLP),
+        ("tree", TREE_PARENT),
+        ("hb", HEARTBEAT),
+    ):
         paths[k].write_text(src, encoding="utf-8")
     return {k: str(v) for k, v in paths.items()}
 
@@ -495,7 +624,9 @@ def worker_stop_download(monkeypatch):
     """The real job_worker on its own queue (the global queue is not touched)."""
     q = queue.Queue()
     monkeypatch.setattr(store, "JOB_QUEUE", q)
-    monkeypatch.setattr(url_job, "run_url_job", REAL_RUN_URL)  # conftest replaces it with a stub (done without downloading)
+    monkeypatch.setattr(
+        url_job, "run_url_job", REAL_RUN_URL
+    )  # conftest replaces it with a stub (done without downloading)
     threading.Thread(target=WS.job_worker, args=(q,), daemon=True).start()
     return q
 
@@ -510,8 +641,11 @@ def ff_sleep(scripts):
 
 
 def spawn_sleep(seconds=60):
-    return subprocess.Popen([sys.executable, "-c", f"import time; time.sleep({seconds})"],
-                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    return subprocess.Popen(
+        [sys.executable, "-c", f"import time; time.sleep({seconds})"],
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
 
 
 def stop_later(job, delay):
@@ -526,8 +660,9 @@ def wait_until(pred, timeout=10.0, msg="condition"):
         if pred():
             return
         time.sleep(0.02)
-    raise AssertionError(f"timeout waiting for {msg}: "
-                         f"{[(k, v.get('status'), v.get('stage')) for k, v in list(WS.JOBS.items())]}")
+    raise AssertionError(
+        f"timeout waiting for {msg}: {[(k, v.get('status'), v.get('stage')) for k, v in list(WS.JOBS.items())]}"
+    )
 
 
 def dl_job(jid="dl1", **kw):
@@ -537,26 +672,63 @@ def dl_job(jid="dl1", **kw):
 
 
 def make_url_job(jid="u1", **kw):
-    base = {"id": jid, "path": "https://example.com/course", "kind": "url", "status": "queued",
-            "progress": 0, "model": "large-v3", "language": "ru", "task": "transcribe", "prompt": None,
-            "prompt_source": None, "hotwords": None, "hotwords_source": None, "vad_filter": True,
-            "formats": ["md"], "output_dir": None, "outputs": [], "duration": None, "error": None,
-            "created": "2026-12-01T10:00:00", "started": None, "finished": None, "source": "url",
-            "batched": False, "resumed": 0, "stage": "", "title": None, "items_total": None,
-            "items_done": 0, "errors": []}
+    base = {
+        "id": jid,
+        "path": "https://example.com/course",
+        "kind": "url",
+        "status": "queued",
+        "progress": 0,
+        "model": "large-v3",
+        "language": "ru",
+        "task": "transcribe",
+        "prompt": None,
+        "prompt_source": None,
+        "hotwords": None,
+        "hotwords_source": None,
+        "vad_filter": True,
+        "formats": ["md"],
+        "output_dir": None,
+        "outputs": [],
+        "duration": None,
+        "error": None,
+        "created": "2026-12-01T10:00:00",
+        "started": None,
+        "finished": None,
+        "source": "url",
+        "batched": False,
+        "resumed": 0,
+        "stage": "",
+        "title": None,
+        "items_total": None,
+        "items_done": 0,
+        "errors": [],
+    }
     base.update(kw)
     return base
 
 
 def fake_transcribe(ws_calls=None):
-    def transcribe(audio, model_name, language=None, task="transcribe", prompt=None, vad_filter=True,
-                   temperature=None, progress=None, label="", hotwords=None, batched=False, should_stop=None):
+    def transcribe(
+        audio,
+        model_name,
+        language=None,
+        task="transcribe",
+        prompt=None,
+        vad_filter=True,
+        temperature=None,
+        progress=None,
+        label="",
+        hotwords=None,
+        batched=False,
+        should_stop=None,
+    ):
         if should_stop and should_stop():
             raise JobStopped()
         if ws_calls is not None:
             ws_calls.append(label)
         segs = [SimpleNamespace(start=0.0, end=2.0, text="Привет мир")]
         return segs, SimpleNamespace(duration=2.0, language="ru")
+
     return transcribe
 
 
@@ -573,6 +745,7 @@ def sleep_download(monkeypatch, scripts):
         with src_download.killable(p):
             p.wait()
         return AUDIO
+
     monkeypatch.setattr(url_job, "item_audio", item_audio)
     monkeypatch.setattr(url_job, "list_url_items", lambda url: ("Курс", [dict(ITEM)]))
     monkeypatch.setattr(transcribe_mod, "transcribe_audio", fake_transcribe())
@@ -586,8 +759,11 @@ def dl_ctx(job=None):
 
 
 def wait_status_stop_download(jid, statuses, timeout=15.0):
-    wait_until(lambda: (WS.JOBS.get(jid) or {}).get("status") in statuses or jid not in WS.JOBS,
-               timeout=timeout, msg=f"status {statuses}")
+    wait_until(
+        lambda: (WS.JOBS.get(jid) or {}).get("status") in statuses or jid not in WS.JOBS,
+        timeout=timeout,
+        msg=f"status {statuses}",
+    )
     return WS.JOBS.get(jid, {}).get("status")
 
 
@@ -607,12 +783,30 @@ def _real_runners(_ws_module, monkeypatch):
 
 def job_dict_stop_rerun(jid="a1b2c3d4", status="queued", **kw):
     base = {
-        "id": jid, "path": f"C:\\media\\{jid}.mp3", "status": status, "progress": 0,
-        "model": "large-v3", "language": "ru", "task": "transcribe", "prompt": None,
-        "prompt_source": None, "hotwords": None, "hotwords_source": None, "vad_filter": True,
-        "formats": ["md", "srt"], "output_dir": None, "overwrite": False, "outputs": [],
-        "duration": None, "error": None, "created": "2026-12-01T10:00:00", "started": None,
-        "finished": None, "source": "local", "batched": False, "resumed": 0,
+        "id": jid,
+        "path": f"C:\\media\\{jid}.mp3",
+        "status": status,
+        "progress": 0,
+        "model": "large-v3",
+        "language": "ru",
+        "task": "transcribe",
+        "prompt": None,
+        "prompt_source": None,
+        "hotwords": None,
+        "hotwords_source": None,
+        "vad_filter": True,
+        "formats": ["md", "srt"],
+        "output_dir": None,
+        "overwrite": False,
+        "outputs": [],
+        "duration": None,
+        "error": None,
+        "created": "2026-12-01T10:00:00",
+        "started": None,
+        "finished": None,
+        "source": "local",
+        "batched": False,
+        "resumed": 0,
     }
     base.update(kw)
     return base
@@ -625,8 +819,14 @@ def multipart(fields=None, files=()):
     for k, v in (fields or {}).items():
         parts.append(f'--{b}\r\nContent-Disposition: form-data; name="{k}"\r\n\r\n{v}\r\n'.encode("utf-8"))
     for field, fname, data in files:
-        parts.append((f'--{b}\r\nContent-Disposition: form-data; name="{field}"; filename="{fname}"\r\n'
-                      "Content-Type: application/octet-stream\r\n\r\n").encode("utf-8") + data + b"\r\n")
+        parts.append(
+            (
+                f'--{b}\r\nContent-Disposition: form-data; name="{field}"; filename="{fname}"\r\n'
+                "Content-Type: application/octet-stream\r\n\r\n"
+            ).encode("utf-8")
+            + data
+            + b"\r\n"
+        )
     parts.append(f"--{b}--\r\n".encode())
     return b"".join(parts), f"multipart/form-data; boundary={b}"
 
@@ -643,10 +843,20 @@ def asgi_call(ws, method, path, json_body=None, multipart=None):
     headers = [(b"host", b"testserver"), (b"content-length", str(len(body)).encode())]
     if ctype:
         headers.append((b"content-type", ctype.encode()))
-    scope = {"type": "http", "asgi": {"version": "3.0"}, "http_version": "1.1", "method": method,
-             "scheme": "http", "path": raw_path, "raw_path": raw_path.encode(), "root_path": "",
-             "query_string": qs.encode(), "headers": headers, "client": ("127.0.0.1", 5555),
-             "server": ("testserver", 80)}
+    scope = {
+        "type": "http",
+        "asgi": {"version": "3.0"},
+        "http_version": "1.1",
+        "method": method,
+        "scheme": "http",
+        "path": raw_path,
+        "raw_path": raw_path.encode(),
+        "root_path": "",
+        "query_string": qs.encode(),
+        "headers": headers,
+        "client": ("127.0.0.1", 5555),
+        "server": ("testserver", 80),
+    }
     pending = [{"type": "http.request", "body": body, "more_body": False}]
 
     async def receive():
@@ -731,8 +941,7 @@ class MgrFake:
     """ModelManager stub: one slot, release/unload counters."""
 
     def __init__(self, model):
-        self.slot = {"model": model, "batched": None, "active": 0, "last_used": 0.0,
-                     "load_lock": threading.Lock()}
+        self.slot = {"model": model, "batched": None, "active": 0, "last_used": 0.0, "load_lock": threading.Lock()}
         self.infer_lock = threading.Lock()
         self.released = 0
         self.unloads = 0
@@ -771,40 +980,51 @@ def worker_stop_rerun(_ws_module, monkeypatch, tmp_path):
 
 
 def _wait_status(wait_for, ws, jid, status, timeout=5.0):
-    wait_for(lambda: ws.JOBS[jid]["status"] == status, timeout=timeout,
-             msg=f"{jid} -> {status} (сейчас {ws.JOBS[jid]['status']})")
+    wait_for(
+        lambda: ws.JOBS[jid]["status"] == status,
+        timeout=timeout,
+        msg=f"{jid} -> {status} (сейчас {ws.JOBS[jid]['status']})",
+    )
 
 
 ORIG_RUN_MD = importlib.import_module("app.jobs.md_summary").run_md_job
 
 
-META = {"model": "large-v3", "task": "transcribe", "source": "lec.mp3", "language_mode": None,
-        "prompt_source": None, "hotwords_source": None}
+META = {
+    "model": "large-v3",
+    "task": "transcribe",
+    "source": "lec.mp3",
+    "language_mode": None,
+    "prompt_source": None,
+    "hotwords_source": None,
+}
 
 
 def _segs():
-    return [SimpleNamespace(start=0.0, end=2.0, text="Привет мир"),
-            SimpleNamespace(start=2.0, end=4.0, text="hello world")]
+    return [
+        SimpleNamespace(start=0.0, end=2.0, text="Привет мир"),
+        SimpleNamespace(start=2.0, end=4.0, text="hello world"),
+    ]
 
 
 class FakeLLM:
     """llama-server behaviour: which profiles are up, busy state, streamed answer, errors."""
 
     def __init__(self):
-        self.models = ["qwen-text"]    # None: the server does not answer (503)
-        self.shared = False            # True: `models` are the names of one server
-        self.n_ctx = 8192              # None: the /v1/models response has no n_ctx
+        self.models = ["qwen-text"]  # None: the server does not answer (503)
+        self.shared = False  # True: `models` are the names of one server
+        self.n_ctx = 8192  # None: the /v1/models response has no n_ctx
         self.busy = False
-        self.busy_seq = []             # /slots answers in turn, then self.busy
+        self.busy_seq = []  # /slots answers in turn, then self.busy
         self.slots_code = 200
         self.reply = ["Тезисы", " готовы"]
         self.chat_code = 200
-        self.before_stream = None      # called in the server thread before the answer
-        self.after_reply = []          # lines after the last chunk, before [DONE]
-        self.after_done = []           # lines after [DONE] — the client must not read them
-        self.requests = []             # (path, body) of every POST
+        self.before_stream = None  # called in the server thread before the answer
+        self.after_reply = []  # lines after the last chunk, before [DONE]
+        self.after_done = []  # lines after [DONE] — the client must not read them
+        self.requests = []  # (path, body) of every POST
         self.start_code, self.start_text = 0, ""
-        self.start_loads = True        # the start script brings up qwen-text
+        self.start_loads = True  # the start script brings up qwen-text
         self.stop_code = 0
 
     def next_busy(self):
@@ -881,7 +1101,10 @@ def settle_llm(timeout=10):
     while llm_mod.llm.active > 0 and time.time() < deadline:
         time.sleep(0.02)
     if llm_mod.llm.active > 0:
-        warnings.warn(f"llm.active={llm_mod.llm.active} after {timeout} s: a thread of an earlier test is stuck in the LLM", stacklevel=2)
+        warnings.warn(
+            f"llm.active={llm_mod.llm.active} after {timeout} s: a thread of an earlier test is stuck in the LLM",
+            stacklevel=2,
+        )
     llm_mod.llm.active = 0
     llm_mod.llm.full_gpu = False  # also set by ensure() in job threads: plain reset, not monkeypatch
 
@@ -896,8 +1119,7 @@ def llm_srv(ws, monkeypatch):
     threading.Thread(target=srv.serve_forever, daemon=True).start()
     monkeypatch.setattr(llm_mod, "LLM_URL", f"http://127.0.0.1:{srv.server_address[1]}")
     # a local address — bypasses the system/registry proxy
-    monkeypatch.setattr(urllib.request, "_opener",
-                        urllib.request.build_opener(urllib.request.ProxyHandler({})))
+    monkeypatch.setattr(urllib.request, "_opener", urllib.request.build_opener(urllib.request.ProxyHandler({})))
     scripts = []
 
     def fake_script(path, args=()):
@@ -939,6 +1161,7 @@ def stop_when_chatting(llm):
     def bind(job):
         ref["job"] = job
         ready.set()
+
     return bind
 
 
@@ -958,9 +1181,18 @@ class FakeManager_summary:
 
 def make_job_summary(ws, out_dir=None, formats=("md",), lang="en", **kw):
     """A job for job_summary / run_* (a dict as from enqueue_*)."""
-    job = {"id": uuid.uuid4().hex[:8], "status": "running", "formats": list(formats), "summary": True,
-           "summary_lang": lang, "summary_outputs": [], "stage": "", "output_dir": str(out_dir or ""),
-           "path": "C:\\media\\lec.mp3", "kind": None}
+    job = {
+        "id": uuid.uuid4().hex[:8],
+        "status": "running",
+        "formats": list(formats),
+        "summary": True,
+        "summary_lang": lang,
+        "summary_outputs": [],
+        "stage": "",
+        "output_dir": str(out_dir or ""),
+        "path": "C:\\media\\lec.mp3",
+        "kind": None,
+    }
     job.update(kw)
     return job
 
@@ -974,14 +1206,28 @@ def real_runners(ws, monkeypatch):
 
     def no_network(*a, **kw):
         raise RuntimeError("сеть в тестах отключена")
+
     monkeypatch.setattr(url_job, "list_url_items", no_network)  # a safety net against jobs left in the shared queue
     monkeypatch.setattr(url_job, "item_audio", no_network)
 
 
 def fake_transcribe_summary(gates=None, calls=None):
     """transcribe_audio stub. gates: {job label substring: Event} — wait before transcribing."""
-    def fake(audio, model_name, language=None, task="transcribe", prompt=None, vad_filter=True,
-             progress=None, label="", hotwords=None, batched=False, should_stop=None, **kw):
+
+    def fake(
+        audio,
+        model_name,
+        language=None,
+        task="transcribe",
+        prompt=None,
+        vad_filter=True,
+        progress=None,
+        label="",
+        hotwords=None,
+        batched=False,
+        should_stop=None,
+        **kw,
+    ):
         if calls is not None:
             calls.append(label)
         for key, ev in (gates or {}).items():
@@ -993,6 +1239,7 @@ def fake_transcribe_summary(gates=None, calls=None):
         if progress:
             progress(50)
         return _segs(), SimpleNamespace(duration=4.0, language="ru")
+
     return fake
 
 
@@ -1050,8 +1297,16 @@ def make_done_summary_job(ws, tmp_path, summary_error=None):
     tr, sm = out / "lec.md", out / "summary_lec.md"
     tr.write_text("ТРАНСКРИПТ", encoding="utf-8")
     sm.write_text("САММАРИ", encoding="utf-8")
-    return put_job(ws, id=uuid.uuid4().hex[:8], summary=True, summary_lang="ru", output_dir=str(out),
-                   outputs=[str(tr), str(sm)], summary_outputs=[str(sm)], summary_error=summary_error)
+    return put_job(
+        ws,
+        id=uuid.uuid4().hex[:8],
+        summary=True,
+        summary_lang="ru",
+        output_dir=str(out),
+        outputs=[str(tr), str(sm)],
+        summary_outputs=[str(sm)],
+        summary_error=summary_error,
+    )
 
 
 class Rec(dict):
@@ -1074,13 +1329,27 @@ def fine_progress(ws, monkeypatch, expected=100):
 
 def scripted_transcribe(ws, monkeypatch, calls, segs=None, language="ru", steps=(0, 100)):
     """transcribe_audio stub: reports progress steps and segments segs (Russian by default)."""
-    def fake(audio, model_name, language_=None, task="transcribe", prompt=None, vad_filter=True,
-             progress=None, label="", hotwords=None, batched=False, should_stop=None, **kw):
+
+    def fake(
+        audio,
+        model_name,
+        language_=None,
+        task="transcribe",
+        prompt=None,
+        vad_filter=True,
+        progress=None,
+        label="",
+        hotwords=None,
+        batched=False,
+        should_stop=None,
+        **kw,
+    ):
         calls.append(label)
         for p in steps:
             if progress:
                 progress(p)
         return (segs if segs is not None else _segs()), SimpleNamespace(duration=4.0, language=language)
+
     monkeypatch.setattr(transcribe_mod, "transcribe_audio", fake)
 
 
@@ -1091,8 +1360,10 @@ def _cyr_segs(text):
 UK_SEGS = _cyr_segs("Сьогодні ми говоримо про історію України і її культуру")
 
 
-DE_SEGS = [SimpleNamespace(start=0.0, end=2.0, text="Guten Tag und willkommen zur Vorlesung"),
-           SimpleNamespace(start=2.0, end=4.0, text="Heute sprechen wir über Geschichte")]
+DE_SEGS = [
+    SimpleNamespace(start=0.0, end=2.0, text="Guten Tag und willkommen zur Vorlesung"),
+    SimpleNamespace(start=2.0, end=4.0, text="Heute sprechen wir über Geschichte"),
+]
 
 
 def record_calls(monkeypatch):
@@ -1103,6 +1374,7 @@ def record_calls(monkeypatch):
     def spy(job, md_text, out_dir, stem, where, **kw):
         calls.append({"where": where, "job_id": job["id"]})
         return real(job, md_text, out_dir, stem, where, **kw)
+
     monkeypatch.setattr(summary_step, "job_summary", spy)
     return calls
 
@@ -1138,13 +1410,36 @@ def _isolate(_ws_module, monkeypatch, tmp_path):
 
 def youtube_job(jid="yt1", status="queued", **kw):
     base = {
-        "id": jid, "path": "https://www.youtube.com/watch?v=abc123", "kind": "url",
-        "status": status, "progress": 0, "model": "large-v3", "language": "ru", "task": "transcribe",
-        "prompt": None, "prompt_source": None, "hotwords": None, "hotwords_source": None,
-        "vad_filter": True, "formats": ["md"], "output_dir": None, "overwrite": False, "outputs": [],
-        "duration": None, "error": None, "created": "2026-12-01T10:00:00", "started": None,
-        "finished": None, "source": "url", "batched": False, "resumed": 0, "title": None,
-        "stage": "", "items_total": None, "items_done": 0, "errors": [],
+        "id": jid,
+        "path": "https://www.youtube.com/watch?v=abc123",
+        "kind": "url",
+        "status": status,
+        "progress": 0,
+        "model": "large-v3",
+        "language": "ru",
+        "task": "transcribe",
+        "prompt": None,
+        "prompt_source": None,
+        "hotwords": None,
+        "hotwords_source": None,
+        "vad_filter": True,
+        "formats": ["md"],
+        "output_dir": None,
+        "overwrite": False,
+        "outputs": [],
+        "duration": None,
+        "error": None,
+        "created": "2026-12-01T10:00:00",
+        "started": None,
+        "finished": None,
+        "source": "url",
+        "batched": False,
+        "resumed": 0,
+        "title": None,
+        "stage": "",
+        "items_total": None,
+        "items_done": 0,
+        "errors": [],
     }
     base.update(kw)
     return base
@@ -1164,10 +1459,20 @@ def call(ws, method, path, body=None, client=("127.0.0.1", 5555), headers=()):
         hdrs.append((b"content-type", b"application/json"))
     hdrs += [(k.lower().encode("latin-1"), v.encode("utf-8")) for k, v in headers]
     path, _, query = path.partition("?")
-    scope = {"type": "http", "asgi": {"version": "3.0"}, "http_version": "1.1", "method": method,
-             "scheme": "http", "path": path, "raw_path": path.encode(), "root_path": "",
-             "query_string": query.encode("ascii"), "headers": hdrs, "client": client,
-             "server": ("testserver", 80)}
+    scope = {
+        "type": "http",
+        "asgi": {"version": "3.0"},
+        "http_version": "1.1",
+        "method": method,
+        "scheme": "http",
+        "path": path,
+        "raw_path": path.encode(),
+        "root_path": "",
+        "query_string": query.encode("ascii"),
+        "headers": hdrs,
+        "client": client,
+        "server": ("testserver", 80),
+    }
     pending = [{"type": "http.request", "body": raw, "more_body": False}]
 
     async def receive():
@@ -1212,4 +1517,5 @@ def _block_run(exc_factory, calls=None):
         if calls is not None:
             calls.append(job["id"])
         raise exc_factory()
+
     return run

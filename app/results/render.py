@@ -6,6 +6,7 @@ segs have start / end / text, info has language / duration (as in faster-whisper
 Easy to break: the .md format (index rows come from header and body line counts — parsed by the summary and LLMs);
 the set of formats must match app.results.formats.OUTPUT_FORMATS.
 """
+
 import json
 from pathlib import Path
 
@@ -80,9 +81,12 @@ def _md_paragraphs(segs, block):
     for s in segs:
         sl = script_lang(s.text)
         lang_changed = sl is not None and cur_lang is not None and sl != cur_lang
-        if cur and (lang_changed or s.start - cur[-1].end > config.MD_PARAGRAPH_GAP
-                    or s.end - cur[0].start > config.MD_PARAGRAPH_MAX
-                    or int(s.start // block) != int(cur[0].start // block)):
+        if cur and (
+            lang_changed
+            or s.start - cur[-1].end > config.MD_PARAGRAPH_GAP
+            or s.end - cur[0].start > config.MD_PARAGRAPH_MAX
+            or int(s.start // block) != int(cur[0].start // block)
+        ):
             paras.append(cur)
             cur, cur_lang = [], None
         cur.append(s)
@@ -165,20 +169,34 @@ def render(fmt, segs, info, meta):
     if fmt == "txt":
         return "\n".join(s.text.strip() for s in segs) + "\n"
     if fmt == "srt":
-        return "\n".join(f"{i}\n{ts(s.start, ',')} --> {ts(s.end, ',')}\n{s.text.strip()}\n"
-                         for i, s in enumerate(segs, 1))
+        return "\n".join(
+            f"{i}\n{ts(s.start, ',')} --> {ts(s.end, ',')}\n{s.text.strip()}\n" for i, s in enumerate(segs, 1)
+        )
     if fmt == "vtt":
-        return "WEBVTT\n\n" + "\n".join(f"{ts(s.start, '.')} --> {ts(s.end, '.')}\n{s.text.strip()}\n"
-                                        for s in segs)
+        return "WEBVTT\n\n" + "\n".join(f"{ts(s.start, '.')} --> {ts(s.end, '.')}\n{s.text.strip()}\n" for s in segs)
     if fmt == "json":
-        return json.dumps({
-            "task": task, "language": info.language, "duration": info.duration,
-            "model": model_name, "text": " ".join(s.text.strip() for s in segs),
-            "languages": {l: round(v, 3) for l, v in language_shares(segs).items()},
-            "segments": [{"id": i, "start": round(s.start, 2), "end": round(s.end, 2),
-                          "lang": script_lang(s.text), "text": s.text.strip()}
-                         for i, s in enumerate(segs)],
-        }, ensure_ascii=False, indent=2)
+        return json.dumps(
+            {
+                "task": task,
+                "language": info.language,
+                "duration": info.duration,
+                "model": model_name,
+                "text": " ".join(s.text.strip() for s in segs),
+                "languages": {l: round(v, 3) for l, v in language_shares(segs).items()},
+                "segments": [
+                    {
+                        "id": i,
+                        "start": round(s.start, 2),
+                        "end": round(s.end, 2),
+                        "lang": script_lang(s.text),
+                        "text": s.text.strip(),
+                    }
+                    for i, s in enumerate(segs)
+                ],
+            },
+            ensure_ascii=False,
+            indent=2,
+        )
     raise ValueError(fmt)
 
 

@@ -6,6 +6,7 @@ front of PATH; does nothing outside Windows.
 Used by: whisper_server.prepare(), before ctranslate2 is imported by app.config. Depends on: nothing in app.
 Easy to break: it must run before the first CUDA call, otherwise cuBLAS / cuDNN are not found.
 """
+
 import os
 from pathlib import Path
 

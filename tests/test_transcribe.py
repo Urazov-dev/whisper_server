@@ -1,4 +1,5 @@
 """app/transcription/transcribe.py: sequential and batched decoding, OOM fallback, stop (model faked)."""
+
 from types import SimpleNamespace
 
 import pytest
@@ -33,6 +34,7 @@ def _empty_pipe(model, pipes):
 
 # ---------------------------------------------------------------- batch summaries (variant A)
 
+
 def test_transcribe_audio_frees_text_model_before_acquiring_whisper(ws, monkeypatch):
     order = []
     monkeypatch.setattr(llm_mod.llm, "free_vram_for_whisper", lambda *a: order.append("free"))
@@ -41,6 +43,7 @@ def test_transcribe_audio_frees_text_model_before_acquiring_whisper(ws, monkeypa
         def acquire(self, name):
             order.append("acquire")
             raise RuntimeError("дальше не идём")
+
     monkeypatch.setattr(models_mod, "manager", Mgr())
     with pytest.raises(RuntimeError, match="дальше не идём"):
         transcribe_mod.transcribe_audio(AUDIO, "large-v3")
@@ -54,6 +57,7 @@ def test_transcribe_audio_stop_before_load_does_not_touch_text_model(ws, monkeyp
     class Mgr:
         def acquire(self, name):
             order.append("acquire")
+
     monkeypatch.setattr(models_mod, "manager", Mgr())
     with pytest.raises(JobStopped):
         transcribe_mod.transcribe_audio(AUDIO, "large-v3", should_stop=lambda: True)
@@ -61,6 +65,7 @@ def test_transcribe_audio_stop_before_load_does_not_touch_text_model(ws, monkeyp
 
 
 # ---------------------------------------------------------------- batched mode and resume after a restart
+
 
 def test_batched_uses_pipeline_with_forced_vad_and_batch_size(tx):
     segs, info = transcribe_mod.transcribe_audio(AUDIO, "large-v3", language="ru", vad_filter=False, batched=True)
@@ -91,23 +96,27 @@ def test_pipeline_created_once_and_cached_in_slot(tx):
 
 def test_oom_falls_back_to_sequential_with_original_kwargs(tx, monkeypatch):
     pipe_err = [RuntimeError("CUDA failed with error out of memory")]
-    monkeypatch.setattr(transcribe_mod, "BatchedInferencePipeline",
-                        lambda model: _with_errors(model, pipe_err, tx.pipes))
+    monkeypatch.setattr(
+        transcribe_mod, "BatchedInferencePipeline", lambda model: _with_errors(model, pipe_err, tx.pipes)
+    )
     segs, _ = transcribe_mod.transcribe_audio(AUDIO, "large-v3", language="ru", vad_filter=False, batched=True)
     assert len(tx.pipes[0].calls) == 1  # there was a batched attempt
-    assert len(tx.model.calls) == 1     # and a fallback to sequential mode
+    assert len(tx.model.calls) == 1  # and a fallback to sequential mode
     seq = tx.model.calls[0]
     assert "batch_size" not in seq and seq["vad_filter"] is False  # the original kwargs, not the batched ones
     assert len(segs) == 2
 
 
-@pytest.mark.parametrize("msg", [
-    "CUDA failed with error out of memory",
-    "CUDA out of memory. Tried to allocate 2.00 GiB",
-    "OUT OF MEMORY",
-    "cudaErrorMemoryAllocation: out of memory",
-    "RuntimeError: cudaErrorMemoryAllocation",
-])
+@pytest.mark.parametrize(
+    "msg",
+    [
+        "CUDA failed with error out of memory",
+        "CUDA out of memory. Tried to allocate 2.00 GiB",
+        "OUT OF MEMORY",
+        "cudaErrorMemoryAllocation: out of memory",
+        "RuntimeError: cudaErrorMemoryAllocation",
+    ],
+)
 def test_oom_message_variants_trigger_fallback(tx, monkeypatch, msg):
     errs = [RuntimeError(msg)]
     monkeypatch.setattr(transcribe_mod, "BatchedInferencePipeline", lambda model: _with_errors(model, errs, tx.pipes))
@@ -115,8 +124,7 @@ def test_oom_message_variants_trigger_fallback(tx, monkeypatch, msg):
     assert len(tx.model.calls) == 1
 
 
-@pytest.mark.parametrize("exc", [RuntimeError("ffmpeg: invalid data"), ValueError("bad model"),
-                                 OSError("disk full")])
+@pytest.mark.parametrize("exc", [RuntimeError("ffmpeg: invalid data"), ValueError("bad model"), OSError("disk full")])
 def test_non_oom_error_propagates_without_fallback(tx, monkeypatch, exc):
     monkeypatch.setattr(transcribe_mod, "BatchedInferencePipeline", lambda model: _with_errors(model, [exc], tx.pipes))
     with pytest.raises(type(exc)):
@@ -127,16 +135,18 @@ def test_non_oom_error_propagates_without_fallback(tx, monkeypatch, exc):
 
 def test_oom_raised_lazily_during_iteration_still_falls_back(tx, monkeypatch):
     """faster-whisper returns a lazy generator: OOM may arrive only while reading segments."""
-    monkeypatch.setattr(transcribe_mod, "BatchedInferencePipeline",
-                        lambda model: _gen_pipe(model, tx.pipes))
+    monkeypatch.setattr(transcribe_mod, "BatchedInferencePipeline", lambda model: _gen_pipe(model, tx.pipes))
     segs, _ = transcribe_mod.transcribe_audio(AUDIO, "large-v3", language="ru", batched=True)
     assert len(tx.model.calls) == 1
     assert len(segs) == 2
 
 
 def test_oom_on_both_paths_propagates(tx, monkeypatch):
-    monkeypatch.setattr(transcribe_mod, "BatchedInferencePipeline",
-                        lambda model: _with_errors(model, [RuntimeError("out of memory")], tx.pipes))
+    monkeypatch.setattr(
+        transcribe_mod,
+        "BatchedInferencePipeline",
+        lambda model: _with_errors(model, [RuntimeError("out of memory")], tx.pipes),
+    )
     tx.model._errors = [RuntimeError("out of memory again")]
     with pytest.raises(RuntimeError, match="again"):
         transcribe_mod.transcribe_audio(AUDIO, "large-v3", language="ru", batched=True)
@@ -144,8 +154,9 @@ def test_oom_on_both_paths_propagates(tx, monkeypatch):
 
 
 def test_multi_language_and_hotwords_reach_pipeline(tx):
-    transcribe_mod.transcribe_audio(AUDIO, "large-v3", language="multi", prompt="Доклад", hotwords="RAG, MCP",
-                           batched=True)
+    transcribe_mod.transcribe_audio(
+        AUDIO, "large-v3", language="multi", prompt="Доклад", hotwords="RAG, MCP", batched=True
+    )
     kw = tx.pipes[0].calls[0]
     assert kw["language"] is None and kw["multilingual"] is True
     assert kw["hotwords"] == "RAG, MCP" and kw["initial_prompt"] == "Доклад"
@@ -166,8 +177,7 @@ def test_unrelated_typeerror_is_not_swallowed(tx):
 
 
 def test_empty_result_is_returned_not_error(tx, monkeypatch):
-    monkeypatch.setattr(transcribe_mod, "BatchedInferencePipeline",
-                        lambda model: _empty_pipe(model, tx.pipes))
+    monkeypatch.setattr(transcribe_mod, "BatchedInferencePipeline", lambda model: _empty_pipe(model, tx.pipes))
     segs, info = transcribe_mod.transcribe_audio(AUDIO, "large-v3", language="ru", batched=True)
     assert segs == [] and info.duration == 4.0
 
@@ -194,6 +204,7 @@ def test_batched_keeps_segment_timestamps(_ws_module, monkeypatch):
 
 
 # ---------------------------------------------------------------- stop and run again
+
 
 @pytest.mark.usefixtures("_real_runners")
 def test_decode_stops_before_start_without_calling_engine(_ws_module):

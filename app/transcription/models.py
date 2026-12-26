@@ -8,6 +8,7 @@ Depends on: app.config (DEVICE, COMPUTE_TYPE, CPU_THREADS, MODEL_DIR, IDLE_TIMEO
 Easy to break: read manager as models.manager (tests patch it on the module); settings only as
 config.X; unload must call gc.collect() after dropping references, otherwise VRAM is not freed.
 """
+
 import gc
 import logging
 import threading
@@ -29,10 +30,16 @@ class ModelManager:
 
     def acquire(self, name):
         with self._lock:
-            slot = self._slots.setdefault(name, {
-                "model": None, "batched": None, "last_used": time.time(), "active": 0,
-                "load_lock": threading.Lock(),
-            })
+            slot = self._slots.setdefault(
+                name,
+                {
+                    "model": None,
+                    "batched": None,
+                    "last_used": time.time(),
+                    "active": 0,
+                    "load_lock": threading.Lock(),
+                },
+            )
             slot["active"] += 1
             slot["last_used"] = time.time()
         try:
@@ -41,8 +48,11 @@ class ModelManager:
                     log.info("Loading model %s on %s (%s)...", name, config.DEVICE, config.COMPUTE_TYPE)
                     t0 = time.time()
                     slot["model"] = WhisperModel(
-                        name, device=config.DEVICE, compute_type=config.COMPUTE_TYPE,
-                        cpu_threads=config.CPU_THREADS, download_root=config.MODEL_DIR,
+                        name,
+                        device=config.DEVICE,
+                        compute_type=config.COMPUTE_TYPE,
+                        cpu_threads=config.CPU_THREADS,
+                        download_root=config.MODEL_DIR,
                     )
                     log.info("Model %s loaded in %.1fs", name, time.time() - t0)
         except Exception:
@@ -84,8 +94,11 @@ class ModelManager:
         now = time.time()
         with self._lock:
             return {
-                n: {"loaded": s["model"] is not None, "active_requests": s["active"],
-                    "idle_seconds": int(now - s["last_used"])}
+                n: {
+                    "loaded": s["model"] is not None,
+                    "active_requests": s["active"],
+                    "idle_seconds": int(now - s["last_used"]),
+                }
                 for n, s in self._slots.items()
             }
 

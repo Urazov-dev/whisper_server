@@ -1,4 +1,5 @@
 """app/files/local_files.py: path kinds and audio file listing on disk."""
+
 from app import config
 from app.files import local_files
 from helpers import touch
@@ -36,9 +37,9 @@ def test_audio_files_suffix_case_and_non_audio_skipped(tmp_path):
     upper = touch(tmp_path / "A.MP3")
     mixed = touch(tmp_path / "b.Wav")
     touch(tmp_path / "notes.txt")
-    touch(tmp_path / "clip.mp3.part")          # suffix is ".part", not audio
+    touch(tmp_path / "clip.mp3.part")  # suffix is ".part", not audio
     touch(tmp_path / "other.md")
-    (tmp_path / "folder.mp3").mkdir()          # a directory named like audio is not a file
+    (tmp_path / "folder.mp3").mkdir()  # a directory named like audio is not a file
     assert local_files.audio_files(tmp_path, False, config.AUDIO_EXTS) == sorted([upper, mixed])
 
 
