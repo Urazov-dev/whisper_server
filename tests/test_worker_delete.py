@@ -1,13 +1,29 @@
 """app/jobs/worker.py and the job services: deleting jobs, with and without their result files."""
 
-import json
 import threading
 
 import pytest
 
 from app import config
 from app.jobs import runners, store, worker
-from helpers import enqueue, enqueue_jobs_delete, gate, gate_jobs_delete, http_delete, inbox, status_of, wait_status
+from helpers import (
+    WS,
+    enqueue,
+    enqueue_jobs_delete,
+    gate,
+    gate_jobs_delete,
+    http_delete,
+    inbox,
+    isolated,
+    make_url_job,
+    scripts,
+    sleep_download,
+    status_of,
+    wait_status,
+    wait_status_stop_download,
+    wait_until as wait_until_stop_download,
+    worker_stop_download,
+)
 from worker_helpers import job
 
 
@@ -404,3 +420,47 @@ def test_removed_queued_job_gets_removed_status_and_health_ignores_it(ws, gate_j
     assert ev.is_set()
     assert ws.health()["jobs_queued"] == 0
     gate_jobs_delete.release.set()
+
+
+@pytest.mark.usefixtures("isolated")
+def test_delete_running_with_files_removes_job_and_files(worker_stop_download, monkeypatch, scripts, isolated):
+    seen = sleep_download(monkeypatch, scripts)
+    out = isolated / "inbox" / "old" / "result.md"
+    out.parent.mkdir(parents=True)
+    out.write_text("old", encoding="utf-8")
+    job = make_url_job("d1", status="queued", outputs=[str(out)])
+    WS.JOBS["d1"] = job
+    worker_stop_download.put("d1")
+    wait_until_stop_download(lambda: "proc" in seen, msg="download started")
+    r = WS.delete_job("d1", files=True)
+    assert r["pending"] is True
+    assert wait_status_stop_download("d1", ("removed",)) is None
+    assert "d1" not in WS.JOBS
+    wait_until_stop_download(lambda: not out.exists(), msg="result file deleted")  # files — after removal from the list
+    assert seen["proc"].poll() is not None
+
+
+@pytest.mark.usefixtures("isolated")
+def test_delete_running_without_files_keeps_files(worker_stop_download, monkeypatch, scripts, isolated):
+    seen = sleep_download(monkeypatch, scripts)
+    out = isolated / "keep.md"
+    out.write_text("keep", encoding="utf-8")
+    WS.JOBS["d2"] = make_url_job("d2", status="queued", outputs=[str(out)])
+    worker_stop_download.put("d2")
+    wait_until_stop_download(lambda: "proc" in seen, msg="download started")
+    assert WS.delete_job("d2", files=False)["pending"] is True
+    wait_until_stop_download(lambda: "d2" not in WS.JOBS, msg="job removed")
+    assert out.exists()
+
+
+@pytest.mark.usefixtures("isolated")
+def test_double_delete_does_not_cancel_files_flag(worker_stop_download, monkeypatch, scripts, isolated):
+    seen = sleep_download(monkeypatch, scripts)
+    out = isolated / "twice.md"
+    out.write_text("x", encoding="utf-8")
+    WS.JOBS["d3"] = make_url_job("d3", status="queued", outputs=[str(out)])
+    worker_stop_download.put("d3")
+    wait_until_stop_download(lambda: "proc" in seen, msg="download started")
+    WS.delete_job("d3", files=True)
+    WS.delete_job("d3", files=False)  # a second click without the checkbox does not cancel "with files"
+    wait_until_stop_download(lambda: not out.exists(), msg="result file deleted")

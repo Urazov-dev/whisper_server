@@ -12,7 +12,7 @@ from app import config
 from app.errors.job_errors import JobStopped, YtBlocked
 from app.jobs import md_summary, runners, store, transitions, url_job, worker
 from app.jobs.store import JOB_EVENTS, JOBS
-from helpers import CONFLICT_RERUN_RUNNING, _add_job, rerun, stop, worker as worker_job_service_errors
+from helpers import CONFLICT_RERUN_RUNNING, _add_job, worker as worker_job_service_errors
 from worker_helpers import env, job, put_live
 
 WORKER_PATH = Path(worker_job_service_errors.__file__)

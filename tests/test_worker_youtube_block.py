@@ -1,4 +1,4 @@
-"""app/jobs/worker.py and the job services: retries and pauses while YouTube blocks the downloads."""
+"""app/jobs/worker.py and the job services: while YouTube blocks the downloads: retries, release, stop, rerun, delete, unloading the model."""
 
 import json
 import re

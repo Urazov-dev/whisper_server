@@ -1,6 +1,5 @@
 """app/jobs/worker.py and the job services: summaries: deferred ones, those of a ready .md, rerun and stop-all with them."""
 
-import json
 import threading
 import time
 from pathlib import Path

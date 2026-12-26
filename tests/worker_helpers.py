@@ -2,6 +2,7 @@
 
 import queue
 import threading
+from concurrent.futures import ThreadPoolExecutor
 
 import pytest
 
@@ -10,6 +11,11 @@ from app.jobs import store, worker
 from app.jobs.store import JOB_EVENTS, JOBS, JOBS_LOCK
 from app.transcription import models as models_mod
 from helpers import MgrFake
+
+
+def _hammer(n, fn):
+    with ThreadPoolExecutor(max_workers=n) as ex:
+        return [f.result() for f in [ex.submit(fn) for _ in range(n)]]
 
 
 class CountMgr(MgrFake):
