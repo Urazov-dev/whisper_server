@@ -20,6 +20,7 @@ def test_build_is_independent_of_cwd(tmp_path, monkeypatch):
 def test_build_inlines_css_and_js_and_no_placeholders_left():
     page = web_page.build()
     base = Path(config.BASE_DIR) / "web"
-    assert (base / "style.css").read_text(encoding="utf-8") in page
+    styles = [(base / n).read_text(encoding="utf-8") for n in ("tokens.css", "components.css", "style.css")]
+    assert "".join(styles) in page                                # all three, tokens first
     assert (base / "app.js").read_text(encoding="utf-8") in page
     assert "{{INLINE_STYLE_CSS}}" not in page and "{{INLINE_APP_JS}}" not in page
