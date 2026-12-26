@@ -69,9 +69,12 @@ def drop_replaced(job):
 
 
 def job_worker(q=None):
-    """q — own queue (tests); by default the shared store.JOB_QUEUE."""
+    """q — own queue (tests); by default the shared store.JOB_QUEUE, read once: a test that replaces it for a while
+    must not leave the shared worker waiting on the replacement."""
+    if q is None:
+        q = store.JOB_QUEUE
     while True:
-        job_id = (q if q is not None else store.JOB_QUEUE).get()
+        job_id = q.get()
         job = _take_job(job_id)
         if job is None:
             continue

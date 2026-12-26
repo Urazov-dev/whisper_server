@@ -2432,6 +2432,28 @@ def test_job_worker_finishes_job_even_when_run_raises_base_exception(monkeypatch
     assert j["finished"]
 
 
+def test_shared_worker_keeps_its_queue_while_a_test_replaces_it(ws, monkeypatch):
+    # Risk: replaced between two jobs, the worker waits on the replacement for good and every later job hangs.
+    released, go = threading.Event(), threading.Event()
+    finish = worker._finish_job
+
+    def finish_and_pause(*args):
+        finish(*args)
+        released.set()
+        go.wait(5)
+
+    def queued(job_id):
+        return {"id": job_id, "status": "queued", "created": "2026-01-01T00:00:00", "formats": ["md"]}
+
+    monkeypatch.setattr(worker, "_finish_job", finish_and_pause)
+    store.add_job(queued("first"))
+    assert released.wait(5)
+    done = store.add_job(queued("second"))
+    monkeypatch.setattr(store, "JOB_QUEUE", queue.Queue())
+    go.set()
+    assert done.wait(5)
+
+
 def test_job_worker_requeues_deferred_summary_through_shared_queue(monkeypatch, env):
     q = queue.Queue()
     q.put("def")
