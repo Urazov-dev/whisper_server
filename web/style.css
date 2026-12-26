@@ -1,4 +1,5 @@
 /* Parts of this page that the design system has no component for. Tokens only; see DESIGN.md, "This project". */
+:root { --page-width: 800px; }
 .main { margin-inline: auto; }
 .card { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--space-3); }
 .row { display: flex; flex-wrap: wrap; gap: var(--space-3); }

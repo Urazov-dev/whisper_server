@@ -143,7 +143,7 @@ components:
 # Design system: Neutral
 
 The one entry point for the look of a project. The values above are binding, the text says how to use them. The same
-values as CSS are in `tokens.css`, the components in `components.css`.
+values as CSS are in `tokens.css`, the components in `components.css`, a whole page in `example.html`.
 
 ## Overview
 
@@ -216,7 +216,7 @@ Rules:
 
 - Spacing is taken from the scale only: 4, 8, 12, 16, 24, 32, 48, 72 (and 2px inside a badge or a view switch). Inside a group 8 to 12, between groups 24,
   between large sections of a public page 48 to 72.
-- Desktop: a side menu of 216px and the content, at most `--page-width` wide. With fewer than four places to go, a row of
+- Desktop: a side menu of 216px and the content, at most 1200px wide. With fewer than four places to go, a row of
   links on top is enough.
 - Below 760px there is one column with edges of 16px, the menu becomes a row that scrolls, and a table becomes a list
   of cards. The page itself never scrolls sideways; a wide table scrolls inside its own frame.
@@ -231,7 +231,7 @@ Fixed sizes:
 | `--control-height-sm` | 32px | Small button, parts of a view switch; 44px on a touch screen. |
 | `--row-height` | 56px | Least height of a table row. |
 | `--side-width` | 216px | Side menu. |
-| `--page-width` | 800px | Widest content. |
+| `--page-width` | 1200px | Widest content. |
 
 Three languages:
 - The `html` element carries `lang` and `dir` (`rtl` for Hebrew).
@@ -317,12 +317,16 @@ Before it is done:
 4. Empty, loading, error, very long text.
 5. Contrast of each new pair of colours.
 
+<!-- ui-kit: the part of this project -->
+
 ## This project
+
+Everything above comes from a shared kit and is not edited here, as are `web/tokens.css` and `web/components.css`.
+`ui-kit.json` records their version and checksums.
 
 One page, `web/index.html`. `web/tokens.css`, `web/components.css` and `web/style.css` are inlined into it.
 
-- `--page-width` is 800px: the page is a form and one list.
-- `components.css` holds only the components the page uses. Take another one from the design system when it is needed.
+- `--page-width` is 800px, set in `web/style.css`: the page is a form and one list.
 - The fonts are not bundled, the page shows the system font: it is one self-contained document without file routes.
 - Languages: English and Russian.
 
