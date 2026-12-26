@@ -4,9 +4,9 @@ Main: job_worker (runs runners.run_local_job / url_job.run_url_job / md_summary.
 YtBlocked, errors), retry_loop + release_blocked, enqueue_job/enqueue_url_job, stop/stop_all/rerun/delete, start().
 Depends on: app.jobs.{store,transitions,runners,url_job,md_summary}, app.transcription.models,
 app.summary.{llm,summarize}, app.results.result_files, app.clock.timestamps, app.config, app.errors.job_errors.
-Easy to break: threads start ONCE; run_*_job and store.JOB_QUEUE are patched by tests (call them through modules);
-unload_llm_async and time — in this module; a job is taken, stopped,
-requeued and removed only through app.jobs.transitions.
+Easy to break: threads start ONCE; run_*_job are patched by tests (call them through modules);
+the worker reads store.JOB_QUEUE once, at its start; unload_llm_async and time — in this module;
+a job is taken, stopped, requeued and removed only through app.jobs.transitions.
 """
 
 import logging
