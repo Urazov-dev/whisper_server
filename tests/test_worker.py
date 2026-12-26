@@ -2432,26 +2432,28 @@ def test_job_worker_finishes_job_even_when_run_raises_base_exception(monkeypatch
     assert j["finished"]
 
 
-def test_shared_worker_keeps_its_queue_while_a_test_replaces_it(ws, monkeypatch):
+def test_job_worker_keeps_its_queue_when_the_shared_one_is_replaced(ws, monkeypatch):
     # Risk: replaced between two jobs, the worker waits on the replacement for good and every later job hangs.
-    released, go = threading.Event(), threading.Event()
-    finish = worker._finish_job
+    # The worker here is a thread of its own: the one all tests share must not be slowed down or left on a wrong queue.
+    running, go = threading.Event(), threading.Event()
 
-    def finish_and_pause(*args):
-        finish(*args)
-        released.set()
+    def run(j):
+        running.set()
         go.wait(5)
+        j.update(status="done")
 
     def queued(job_id):
         return {"id": job_id, "status": "queued", "created": "2026-01-01T00:00:00", "formats": ["md"]}
 
-    monkeypatch.setattr(worker, "_finish_job", finish_and_pause)
+    monkeypatch.setattr(runners, "run_local_job", run)
+    monkeypatch.setattr(store, "JOB_QUEUE", queue.Queue())
     store.add_job(queued("first"))
-    assert released.wait(5)
-    done = store.add_job(queued("second"))
+    second = store.add_job(queued("second"))
+    threading.Thread(target=worker.job_worker, daemon=True).start()
+    assert running.wait(5)
     monkeypatch.setattr(store, "JOB_QUEUE", queue.Queue())
     go.set()
-    assert done.wait(5)
+    assert second.wait(5)
 
 
 def test_job_worker_requeues_deferred_summary_through_shared_queue(monkeypatch, env):

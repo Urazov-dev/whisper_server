@@ -1,11 +1,11 @@
 """Queue and worker: background threads, queueing jobs, stop, rerun, delete.
 Layer: service (queue rules); start() starts the threads, called only by the entry point and the test facade.
 Main: job_worker (runs runners.run_local_job / url_job.run_url_job / md_summary.run_md_job, handles JobStopped,
-YtBlocked, errors), retry_loop + release_blocked, enqueue_job/enqueue_url_job, stop/stop_all/rerun/delete, start();
-JobNotFound / JobStateConflict (api.py turns them into 404 / 409).
+YtBlocked, errors), retry_loop + release_blocked, enqueue_job/enqueue_url_job, stop/stop_all/rerun/delete, start(), JobNotFound (404), JobStateConflict (409).
 Depends on: app.jobs.{store,runners,url_job,md_summary}, app.transcription.models, app.summary.{llm,summarize}, app.results.result_files,
 app.clock.timestamps, app.config, app.errors.job_errors.
-Easy to break: threads start ONCE; run_*_job and store.JOB_QUEUE are patched by tests (call them through modules);
+Easy to break: threads start ONCE; run_*_job are patched by tests (call them through modules);
+the worker reads store.JOB_QUEUE once, at its start: a replaced queue is served only by a job_worker started after that;
 unload_llm_async and time — in this module; JOBS_LOCK is taken when a job is picked and in stop/delete: never call save_jobs under it.
 """
 
