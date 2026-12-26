@@ -465,3 +465,26 @@ def test_no_other_jobs_module_calls_the_model_functions():
         if bad:
             offenders[path.name] = bad
     assert offenders == {}
+
+
+# ---------------------------------------------------------------- the job list has two owners
+
+
+JOB_LIST_OWNERS = ("store.py", "transitions.py")
+
+
+def raw_job_list_uses(tree):
+    """Lines that name JOBS or JOB_EVENTS, imported or as an attribute (store.JOBS)."""
+    found = []
+    for node in ast.walk(tree):
+        names = [a.name for a in node.names] if isinstance(node, ast.ImportFrom) else [getattr(node, "attr", "")]
+        found += [node.lineno for name in names if name in ("JOBS", "JOB_EVENTS")]
+    return found
+
+
+def test_only_the_owners_touch_the_job_list():
+    # Risk: a check of the status and its change in two steps outside the lock: a job is stopped and runs on.
+    assert raw_job_list_uses(parse_text("from app.jobs.store import JOBS\n")) == [1]
+    assert raw_job_list_uses(parse_text("from app.jobs import store\nstore.JOB_EVENTS.pop(1)\n")) == [2]
+    offenders = {p.name: raw_job_list_uses(parse_file(p)) for p in APP.rglob("*.py") if p.name not in JOB_LIST_OWNERS}
+    assert {name: lines for name, lines in offenders.items() if lines} == {}

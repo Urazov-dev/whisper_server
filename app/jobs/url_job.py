@@ -15,7 +15,7 @@ from pathlib import Path
 from app import config
 from app.clock.timestamps import now_iso
 from app.errors.job_errors import JobStopped, YtBlocked, err_text
-from app.jobs import runners, store, summary_step
+from app.jobs import runners, store, summary_step, transitions
 from app.jobs.retries import with_retries
 from app.jobs.store import JOBS_LOCK, stop_check
 from app.names.safe_names import name_part
@@ -185,10 +185,7 @@ class _UrlRun:
 
     def download(self, it, dl_stage):
         job = self.job
-        with JOBS_LOCK:  # retry after a lost connection: instead of "no connection? retry…"
-            if job.get("stop_requested"):
-                raise JobStopped()
-            job["stage"] = dl_stage
+        transitions.enter_stage(job, dl_stage)  # retry after a lost connection: instead of "no connection? retry…"
         with src_download.for_job(job, JOBS_LOCK):  # "Stop" kills this download at once (download.killable)
             return item_audio(it)
 
