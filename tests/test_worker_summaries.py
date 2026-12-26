@@ -23,7 +23,6 @@ from helpers import (
     put_job,
     real_runners,
 )
-from worker_helpers import job
 
 
 def hold_chat(llm):

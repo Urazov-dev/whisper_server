@@ -25,7 +25,7 @@ from helpers import (
     url_job_dict,
     worker_stop_rerun,
 )
-from worker_helpers import _hammer, job
+from worker_helpers import _hammer
 
 
 @pytest.mark.usefixtures("_real_runners")

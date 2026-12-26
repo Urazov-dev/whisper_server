@@ -19,11 +19,9 @@ from helpers import (
     put_job,
     real_runners,
     scripted_transcribe,
-    stop,
     url_env,
     url_items,
 )
-from worker_helpers import job
 
 
 def _state(ws, monkeypatch, tmp_path):

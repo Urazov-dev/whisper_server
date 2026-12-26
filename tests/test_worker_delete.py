@@ -5,7 +5,7 @@ import threading
 import pytest
 
 from app import config
-from app.jobs import runners, store, worker
+from app.jobs import runners, store
 from helpers import (
     WS,
     enqueue,
@@ -24,7 +24,6 @@ from helpers import (
     wait_until as wait_until_stop_download,
     worker_stop_download,
 )
-from worker_helpers import job
 
 
 def test_delete_done_without_files_keeps_results_and_reports_zero(ws, inbox, gate, wait_for, tmp_path):

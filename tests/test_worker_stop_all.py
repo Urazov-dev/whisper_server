@@ -17,7 +17,6 @@ from helpers import (
     _real_runners,
     _wait_status,
     _ws_module,
-    call,
     gate,
     job_dict_stop_rerun,
     read_state,
@@ -25,7 +24,7 @@ from helpers import (
     state_stop_rerun,
     worker_stop_rerun,
 )
-from worker_helpers import _hammer, _use_mgr, job
+from worker_helpers import _hammer, _use_mgr
 
 STOP_ALL = "/v1/jobs/stop-all"
 
