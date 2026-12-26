@@ -8,6 +8,7 @@ app.results.formats (extensions), app.results.result_files, the "whisper" logger
 Easy to break: take the LLM and its settings only through the llm_mod module (patched in tests),
 the prompt text (the model copies instruction words into headings), the _halves logic and the "##" parsing.
 """
+
 import json
 import logging
 import os
@@ -29,72 +30,84 @@ SUMMARY_LANGS = ("en", "ru")
 SUMMARY_PROMPTS = {
     "en": {
         "system": "You write thesis-style summaries of transcripts of lectures, talks, meetings and videos. "
-                  "Use only the transcript, invent nothing. The transcript may be in any language; "
-                  "always write the summary in English. Keep terms, names, products, code and commands as in the "
-                  "transcript, untranslated; quote speakers word for word in the language they spoke.",
+        "Use only the transcript, invent nothing. The transcript may be in any language; "
+        "always write the summary in English. Keep terms, names, products, code and commands as in the "
+        "transcript, untranslated; quote speakers word for word in the language they spoke.",
         "task": "Write a complete thesis-style summary of the transcript below in Markdown:\n"
-                "First section: the heading \"## Overview\" (exactly this) with 2–4 sentences under it: "
-                "what it is about, who speaks, the purpose.\n"
-                "Then 2–8 thematic sections in the order of the recording, each with its own short specific "
-                "## heading (2–6 words, not \"Key points\"): every substantial thesis as one bullet with the "
-                "timecode [hh:mm:ss] from the transcript; cover the whole recording, do not skip parts.\n"
-                "Then the heading \"## Terms and definitions\" (exactly this) with the terms; write this section "
-                "only if there are any.\n"
-                "Last the heading \"## Conclusions and action items\" (exactly this) with the conclusions; write "
-                "this section only if there are any.\n"
-                "Right under every ## heading put one line starting with \"> \": what exactly this section "
-                "says, at most 15 words, so that the reader can decide whether to read it.\n"
-                "Reply with the summary only.",
+        'First section: the heading "## Overview" (exactly this) with 2–4 sentences under it: '
+        "what it is about, who speaks, the purpose.\n"
+        "Then 2–8 thematic sections in the order of the recording, each with its own short specific "
+        '## heading (2–6 words, not "Key points"): every substantial thesis as one bullet with the '
+        "timecode [hh:mm:ss] from the transcript; cover the whole recording, do not skip parts.\n"
+        'Then the heading "## Terms and definitions" (exactly this) with the terms; write this section '
+        "only if there are any.\n"
+        'Last the heading "## Conclusions and action items" (exactly this) with the conclusions; write '
+        "this section only if there are any.\n"
+        'Right under every ## heading put one line starting with "> ": what exactly this section '
+        "says, at most 15 words, so that the reader can decide whether to read it.\n"
+        "Reply with the summary only.",
         "part": "This is part {i} of {n} of one transcript. Summarise only this part, the whole of it up to its "
-                "last timecode. Instead of the structure above write only 1–5 thematic ## sections: no Overview, no Terms, no Conclusions "
-                "(they are written later for the whole recording).",
+        "last timecode. Instead of the structure above write only 1–5 thematic ## sections: no Overview, no Terms, no Conclusions "
+        "(they are written later for the whole recording).",
         "merge": "Below are the thematic sections of a summary of one recording; they are already in the final "
-                 "document, do not repeat them. Write only the missing sections:\n"
-                 "First the heading \"## Overview\" (exactly this) with 2–4 sentences under it: what the whole "
-                 "recording is about, who speaks, the purpose.\n"
-                 "Then the heading \"## Terms and definitions\" (exactly this) with the terms; write this section "
-                 "only if there are any.\n"
-                 "Last the heading \"## Conclusions and action items\" (exactly this) with the conclusions; write "
-                 "this section only if there are any.\n"
-                 "Be brief. Right under every ## heading put one line starting with \"> \": what the section "
-                 "says, at most 15 words. Reply with these sections only.",
-        "index": ("Index", "Section", "Lines", "About", "Obsidian",
-                  "Read the index first, then only the lines you need."),
+        "document, do not repeat them. Write only the missing sections:\n"
+        'First the heading "## Overview" (exactly this) with 2–4 sentences under it: what the whole '
+        "recording is about, who speaks, the purpose.\n"
+        'Then the heading "## Terms and definitions" (exactly this) with the terms; write this section '
+        "only if there are any.\n"
+        'Last the heading "## Conclusions and action items" (exactly this) with the conclusions; write '
+        "this section only if there are any.\n"
+        'Be brief. Right under every ## heading put one line starting with "> ": what the section '
+        "says, at most 15 words. Reply with these sections only.",
+        "index": (
+            "Index",
+            "Section",
+            "Lines",
+            "About",
+            "Obsidian",
+            "Read the index first, then only the lines you need.",
+        ),
         "title": "Summary",
     },
     "ru": {
         "system": "Ты делаешь тезисные конспекты расшифровок лекций, докладов, созвонов и видео. "
-                  "Пиши только по тексту, ничего не выдумывай. Расшифровка может быть на любом языке; "
-                  "конспект всегда пиши по-русски. Термины, имена, названия продуктов, код и команды оставляй как в "
-                  "расшифровке, без перевода; цитаты приводи дословно, на языке, на котором их сказали.",
+        "Пиши только по тексту, ничего не выдумывай. Расшифровка может быть на любом языке; "
+        "конспект всегда пиши по-русски. Термины, имена, названия продуктов, код и команды оставляй как в "
+        "расшифровке, без перевода; цитаты приводи дословно, на языке, на котором их сказали.",
         "task": "Сделай полный тезисный конспект расшифровки ниже в Markdown:\n"
-                "Первый раздел — с заголовком «## О чём» (ровно так): под ним 2–4 предложения: тема, кто говорит, "
-                "цель.\n"
-                "Затем 2–8 тематических разделов в порядке записи, у каждого свой короткий конкретный "
-                "заголовок ## (2–6 слов, не «Тезисы»): все существенные тезисы, по пункту на тезис, с таймкодом "
-                "[чч:мм:сс] из текста; охвати всю запись, не пропускай части.\n"
-                "Затем раздел с заголовком «## Термины и определения» (ровно так): сами термины; раздел пиши, "
-                "только если термины есть.\n"
-                "Последним раздел с заголовком «## Выводы и задачи» (ровно так): сами выводы; раздел пиши, "
-                "только если выводы есть.\n"
-                "Сразу под каждым заголовком ## — одна строка, начинающаяся с «> »: что именно в этом разделе, "
-                "не больше 15 слов, чтобы читатель решил, нужен ли он ему.\n"
-                "Ответь только конспектом.",
+        "Первый раздел — с заголовком «## О чём» (ровно так): под ним 2–4 предложения: тема, кто говорит, "
+        "цель.\n"
+        "Затем 2–8 тематических разделов в порядке записи, у каждого свой короткий конкретный "
+        "заголовок ## (2–6 слов, не «Тезисы»): все существенные тезисы, по пункту на тезис, с таймкодом "
+        "[чч:мм:сс] из текста; охвати всю запись, не пропускай части.\n"
+        "Затем раздел с заголовком «## Термины и определения» (ровно так): сами термины; раздел пиши, "
+        "только если термины есть.\n"
+        "Последним раздел с заголовком «## Выводы и задачи» (ровно так): сами выводы; раздел пиши, "
+        "только если выводы есть.\n"
+        "Сразу под каждым заголовком ## — одна строка, начинающаяся с «> »: что именно в этом разделе, "
+        "не больше 15 слов, чтобы читатель решил, нужен ли он ему.\n"
+        "Ответь только конспектом.",
         "part": "Это часть {i} из {n} одной расшифровки. Сделай конспект только этой части, всей, до последнего "
-                "таймкода. Вместо структуры выше напиши только 1–5 тематических разделов ##: без «О чём», терминов и выводов "
-                "(они пишутся потом для всей записи).",
+        "таймкода. Вместо структуры выше напиши только 1–5 тематических разделов ##: без «О чём», терминов и выводов "
+        "(они пишутся потом для всей записи).",
         "merge": "Ниже тематические разделы конспекта одной записи; они уже в готовом документе, не повторяй их. "
-                 "Напиши только недостающие разделы:\n"
-                 "Первым раздел с заголовком «## О чём» (ровно так): под ним 2–4 предложения: тема всей записи, "
-                 "кто говорит, цель.\n"
-                 "Затем раздел с заголовком «## Термины и определения» (ровно так): сами термины; раздел пиши, "
-                 "только если термины есть.\n"
-                 "Последним раздел с заголовком «## Выводы и задачи» (ровно так): сами выводы; раздел пиши, "
-                 "только если выводы есть.\n"
-                 "Пиши кратко. Сразу под каждым заголовком ## — одна строка с «> »: что в разделе, не больше "
-                 "15 слов. Ответь только этими разделами.",
-        "index": ("Индекс", "Раздел", "Строки", "О чём", "Obsidian",
-                  "Сначала прочитай индекс, затем только нужные строки."),
+        "Напиши только недостающие разделы:\n"
+        "Первым раздел с заголовком «## О чём» (ровно так): под ним 2–4 предложения: тема всей записи, "
+        "кто говорит, цель.\n"
+        "Затем раздел с заголовком «## Термины и определения» (ровно так): сами термины; раздел пиши, "
+        "только если термины есть.\n"
+        "Последним раздел с заголовком «## Выводы и задачи» (ровно так): сами выводы; раздел пиши, "
+        "только если выводы есть.\n"
+        "Пиши кратко. Сразу под каждым заголовком ## — одна строка с «> »: что в разделе, не больше "
+        "15 слов. Ответь только этими разделами.",
+        "index": (
+            "Индекс",
+            "Раздел",
+            "Строки",
+            "О чём",
+            "Obsidian",
+            "Сначала прочитай индекс, затем только нужные строки.",
+        ),
         "title": "Саммари",
     },
 }
@@ -116,8 +129,10 @@ def _summary_system(lang):
     P = SUMMARY_PROMPTS[summary_prompt_lang(lang)]
     if lang in SUMMARY_LANGS:
         return P["system"]
-    return P["system"].replace("always write the summary in English.",
-                               f"always write the summary in the transcript's language (ISO code '{lang}').")
+    return P["system"].replace(
+        "always write the summary in English.",
+        f"always write the summary in the transcript's language (ISO code '{lang}').",
+    )
 
 
 def _chunk_text(text, limit):
@@ -146,6 +161,8 @@ def summarize_md(md_text, lang="en", should_stop=None, progress=None):
         return _summarize(md_text, lang, should_stop, progress)
 
 
+# Kept compact: formatted, the function would pass the 60-line limit.
+# fmt: off
 def _summarize(md_text, lang, should_stop, progress=None):
     P = SUMMARY_PROMPTS[summary_prompt_lang(lang)]
     llm_mod.llm.ensure()
@@ -205,6 +222,7 @@ def _summarize(md_text, lang, should_stop, progress=None):
     heads = re.split(r"(?m)^(?=##\s)", _sections(common))  # ["", "About", "Terms", "Conclusions"]
     heads = [h.strip() for h in heads if h.strip()]
     return "\n\n".join(heads[:1] + [body] + heads[1:])
+# fmt: on
 
 
 SUMMARY_MAX_SPLITS = 3  # how many times to halve a part whose answer was cut off
@@ -231,7 +249,7 @@ def _whole_lines(text):
 def _sections(text):
     """The answer from the first ## section (without a # title before it) and without --- lines at the edges."""
     m = re.search(r"(?m)^##\s", text)
-    return re.sub(r"(?:\s*^-{3,}\s*)+\Z", "", text[m.start():] if m else text, flags=re.M).strip()
+    return re.sub(r"(?:\s*^-{3,}\s*)+\Z", "", text[m.start() :] if m else text, flags=re.M).strip()
 
 
 def _keep(h, extra):
@@ -245,8 +263,9 @@ def _clean_heading(h):
 
 
 def _slug(h):
-    return "".join(c for c in h.lower().strip() if c.isalnum() or c in " -_"
-                   or unicodedata.category(c)[0] == "M").replace(" ", "-")
+    return "".join(
+        c for c in h.lower().strip() if c.isalnum() or c in " -_" or unicodedata.category(c)[0] == "M"
+    ).replace(" ", "-")
 
 
 def add_index(title, text, lang):
@@ -274,15 +293,21 @@ def add_index(title, text, lang):
             h, k = f"{base} ({k})", k + 1
         seen.add(_slug(h))
         lines[i] = f"## {h}"
-        nxt = next((x.strip() for x in lines[i + 1:i + 4] if x.strip()), "")
+        nxt = next((x.strip() for x in lines[i + 1 : i + 4] if x.strip()), "")
         secs.append((i, h, nxt.lstrip("> ") if nxt.startswith(">") else ""))
     if len(secs) < 2:
         return f"# {title}\n\n{text}\n"
-    head = [f"# {title}", "", f"**{name}.** {note}", "",
-            f"| {col_s} | {col_l} | {col_a} | {col_o} |", "|---|---|---|---|"]
+    head = [
+        f"# {title}",
+        "",
+        f"**{name}.** {note}",
+        "",
+        f"| {col_s} | {col_l} | {col_a} | {col_o} |",
+        "|---|---|---|---|",
+    ]
     off = len(head) + len(secs) + 1  # lines before the text: header, table rows, blank line
     ends = [s[0] for s in secs[1:]] + [len(lines)]
-    for (i, h, about), end in zip(secs, ends):
+    for (i, h, about), end in zip(secs, ends, strict=False):
         while end > i + 1 and not lines[end - 1].strip():
             end -= 1
         about = about.replace("|", "\\|")

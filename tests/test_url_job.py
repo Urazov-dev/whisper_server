@@ -1,4 +1,5 @@
 """app/jobs/url_job.py: link jobs — playlists, retries, resume into the same folder, summaries, zip."""
+
 import contextlib
 import queue
 import time
@@ -14,23 +15,75 @@ import app.summary.summarize as summ
 from app import config
 from app.errors.job_errors import JobStopped, YtBlocked
 from app.jobs import retries, runners, store, summary_step, url_job, worker as worker_mod
-from app.jobs.url_job import _UrlRun, _item_key
+from app.jobs.url_job import _item_key, _UrlRun
 from app.sources import download as src_download
 from app.transcription import transcribe as transcribe_mod
 from helpers import (
-    AUDIO, Crash, DE_SEGS, ITEM as ITEM_stop_download, ORIG_RUN_URL, REAL_RUN_URL, Rec, TimeStub, _WS,
-    _idle_worker, _isolate, _real_runners, _wait_status, _ws_module, asgi_call, drain, fake_transcribe,
-    fake_transcribe_summary, fine_progress, isolated, llm_srv, make_job_summary, make_url_job, put_job,
-    put_job_youtube_block, real_runners, record_calls, replace_summary, rerun, run_worker, scripts, sleep_download,
-    state, state_stop_rerun, stop, stop_later, stop_when_chatting, url_env, url_items, url_job_dict,
-    url_job_dict as url_job_dict_stop_rerun, worker_stop_rerun, write_state, youtube_job)
+    _WS,
+    AUDIO,
+    DE_SEGS,
+    ITEM as ITEM_stop_download,
+    ORIG_RUN_URL,
+    REAL_RUN_URL,
+    Crash,
+    Rec,
+    TimeStub,
+    _idle_worker,
+    _isolate,
+    _real_runners,
+    _wait_status,
+    _ws_module,
+    asgi_call,
+    drain,
+    fake_transcribe,
+    fake_transcribe_summary,
+    fine_progress,
+    isolated,
+    llm_srv,
+    make_job_summary,
+    make_url_job,
+    put_job,
+    put_job_youtube_block,
+    real_runners,
+    record_calls,
+    replace_summary,
+    rerun,
+    run_worker,
+    scripts,
+    sleep_download,
+    state,
+    state_stop_rerun,
+    stop,
+    stop_later,
+    stop_when_chatting,
+    url_env,
+    url_items,
+    url_job_dict,
+    url_job_dict as url_job_dict_stop_rerun,
+    worker_stop_rerun,
+    write_state,
+    youtube_job,
+)
 
 
 def marked_transcribe(monkeypatch, fail=(), calls=None):
     """Whisper stub: the segment text holds the job label (visible in the .md and the summary); fail — substrings
     of labels on which transcription fails."""
-    def fake(audio, model_name, language=None, task="transcribe", prompt=None, vad_filter=True,
-             progress=None, label="", hotwords=None, batched=False, should_stop=None, **kw):
+
+    def fake(
+        audio,
+        model_name,
+        language=None,
+        task="transcribe",
+        prompt=None,
+        vad_filter=True,
+        progress=None,
+        label="",
+        hotwords=None,
+        batched=False,
+        should_stop=None,
+        **kw,
+    ):
         if calls is not None:
             calls.append(label)
         if should_stop and should_stop():
@@ -41,6 +94,7 @@ def marked_transcribe(monkeypatch, fail=(), calls=None):
             progress(50)
         segs = [SimpleNamespace(start=0.0, end=2.0, text=f"MARK {label}")]
         return segs, SimpleNamespace(duration=2.0, language="ru")
+
     monkeypatch.setattr(transcribe_mod, "transcribe_audio", fake)
 
 
@@ -76,9 +130,9 @@ class FakeWeb:
         self.title = title
         self.transcribed = []
         self.downloads = []
-        self.fail_download = {}   # rel -> list of exceptions (one per download attempt)
+        self.fail_download = {}  # rel -> list of exceptions (one per download attempt)
         self.fail_transcribe = {}  # rel -> list of exceptions (one per transcription)
-        self.crash_on = None      # rel: raise Crash once during transcription
+        self.crash_on = None  # rel: raise Crash once during transcription
         self.listing_failures = 0
         self.batched_flags = []
 
@@ -93,7 +147,6 @@ ITEMS = [
 
 @pytest.fixture
 def web(state, _ws_module, monkeypatch):
-    ws = _ws_module
     w = FakeWeb([dict(i) for i in ITEMS])
     sleeps = []
 
@@ -110,8 +163,20 @@ def web(state, _ws_module, monkeypatch):
             raise errs.pop(0)
         return AUDIO
 
-    def transcribe(audio, model_name, language=None, task="transcribe", prompt=None, vad_filter=True,
-                   temperature=None, progress=None, label="", hotwords=None, batched=False, should_stop=None):
+    def transcribe(
+        audio,
+        model_name,
+        language=None,
+        task="transcribe",
+        prompt=None,
+        vad_filter=True,
+        temperature=None,
+        progress=None,
+        label="",
+        hotwords=None,
+        batched=False,
+        should_stop=None,
+    ):
         rel = next(i["rel"] for i in w.items if label.endswith(i["rel"]))
         if w.crash_on == rel:
             w.crash_on = None
@@ -123,8 +188,10 @@ def web(state, _ws_module, monkeypatch):
         w.batched_flags.append(batched)
         if progress:
             progress(50)
-        segs = [SimpleNamespace(start=0.0, end=2.0, text="Привет мир"),
-                SimpleNamespace(start=2.0, end=4.0, text="hello world")]
+        segs = [
+            SimpleNamespace(start=0.0, end=2.0, text="Привет мир"),
+            SimpleNamespace(start=2.0, end=4.0, text="hello world"),
+        ]
         return segs, SimpleNamespace(duration=4.0, language="ru")
 
     monkeypatch.setattr(url_job, "list_url_items", list_url_items)
@@ -152,9 +219,17 @@ def _batch_run(tmp_path, monkeypatch, n_items, summary=True, formats=("md",)):
         files[key] = [str(md)]
         stems[key] = ["", f"f{i}"]
         todo.append(key)
-    job = {"id": "u1", "kind": "url", "path": "http://example.invalid/list", "title": "List",
-           "formats": list(formats), "summary": summary, "status": "running", "outputs": [],
-           "resume": {"done": list(files), "files": files, "stems": stems, "sum_todo": todo}}
+    job = {
+        "id": "u1",
+        "kind": "url",
+        "path": "http://example.invalid/list",
+        "title": "List",
+        "formats": list(formats),
+        "summary": summary,
+        "status": "running",
+        "outputs": [],
+        "resume": {"done": list(files), "files": files, "stems": stems, "sum_todo": todo},
+    }
     run = _UrlRun(job, items, "List")
     summarized = []
     monkeypatch.setattr(run, "summarize_item", lambda key, *a, **k: summarized.append(key))
@@ -174,7 +249,7 @@ class UrlFake:
     def __init__(self):
         self.transcribed = []
         self.downloads = []
-        self.fail_download = {}   # rel -> list of exceptions (one per attempt)
+        self.fail_download = {}  # rel -> list of exceptions (one per attempt)
         self.on_transcribe = None  # callable(rel), called after a file is transcribed
         self.listing_error = None  # the exception the listing raises (once)
 
@@ -197,8 +272,20 @@ def url_fake(state_stop_rerun, _ws_module, monkeypatch):
             raise errs.pop(0)
         return AUDIO
 
-    def transcribe(audio, model_name, language=None, task="transcribe", prompt=None, vad_filter=True,
-                   temperature=None, progress=None, label="", hotwords=None, batched=False, should_stop=None):
+    def transcribe(
+        audio,
+        model_name,
+        language=None,
+        task="transcribe",
+        prompt=None,
+        vad_filter=True,
+        temperature=None,
+        progress=None,
+        label="",
+        hotwords=None,
+        batched=False,
+        should_stop=None,
+    ):
         rel = next(i["rel"] for i in UrlFake.ITEMS if label.endswith(i["rel"]))
         if should_stop and should_stop():
             raise ws.JobStopped()
@@ -207,8 +294,10 @@ def url_fake(state_stop_rerun, _ws_module, monkeypatch):
             progress(50)
         if f.on_transcribe:
             f.on_transcribe(rel)
-        segs = [SimpleNamespace(start=0.0, end=2.0, text="Привет мир"),
-                SimpleNamespace(start=2.0, end=4.0, text="hello world")]
+        segs = [
+            SimpleNamespace(start=0.0, end=2.0, text="Привет мир"),
+            SimpleNamespace(start=2.0, end=4.0, text="hello world"),
+        ]
         return segs, SimpleNamespace(duration=4.0, language="ru")
 
     monkeypatch.setattr(url_job, "list_url_items", list_url_items)
@@ -237,18 +326,21 @@ def _order_spy(monkeypatch, env):
     def tr(audio, *a, label="", **kw):
         order.append(("tr", label))
         return fake(audio, *a, label=label, **kw)
+
     monkeypatch.setattr(transcribe_mod, "transcribe_audio", tr)
     real_js = summary_step.job_summary
 
     def js(job, md_text, out_dir, stem, where, **kw):
         order.append(("sum", where))
         return real_js(job, md_text, out_dir, stem, where, **kw)
+
     monkeypatch.setattr(summary_step, "job_summary", js)
     real_unload = env.mgr.unload
 
     def unload(*a, **kw):
         order.append(("whisper_unload",))
         return real_unload(*a, **kw)
+
     monkeypatch.setattr(env.mgr, "unload", unload)
     return order
 
@@ -256,29 +348,55 @@ def _order_spy(monkeypatch, env):
 def url_job_rec(ws, monkeypatch, url="https://example.com/pl", **kw):
     """A link job created as at launch (enqueue_url_job), but without the queue; returns Rec."""
     monkeypatch.setattr(store, "JOB_QUEUE", queue.Queue())
-    job, _ = ws.enqueue_url_job(url, "large-v3", ["md"], "ru", "transcribe", None, None, True, False,
-                                summary=True, summary_lang="en")
+    job, _ = ws.enqueue_url_job(
+        url, "large-v3", ["md"], "ru", "transcribe", None, None, True, False, summary=True, summary_lang="en"
+    )
     rec = Rec(job)
     rec.update(kw)
     return rec
 
 
 def fake_transcribe_lang(segs, language):
-    def fake(audio, model_name, language_=None, task="transcribe", prompt=None, vad_filter=True,
-             progress=None, label="", hotwords=None, batched=False, should_stop=None, **kw):
+    def fake(
+        audio,
+        model_name,
+        language_=None,
+        task="transcribe",
+        prompt=None,
+        vad_filter=True,
+        progress=None,
+        label="",
+        hotwords=None,
+        batched=False,
+        should_stop=None,
+        **kw,
+    ):
         if progress:
             progress(50)
         return segs, SimpleNamespace(duration=4.0, language=language)
+
     return fake
 
 
 # ---------------------------------------------------------------- batch summaries (variant A)
 
+
 def test_url_batch_one_item_transcription_fails_others_summarised(ws, url_env, monkeypatch):
     url_env.items = url_items("a.mp4", "b.mp4", "c.mp4")
     marked_transcribe(monkeypatch, fail=("b.mp4",))
-    job, ev = ws.enqueue_url_job("https://example.com/list", "large-v3", ["md"], "ru", "transcribe", None,
-                                 None, True, False, summary=True, summary_lang="ru")
+    job, ev = ws.enqueue_url_job(
+        "https://example.com/list",
+        "large-v3",
+        ["md"],
+        "ru",
+        "transcribe",
+        None,
+        None,
+        True,
+        False,
+        summary=True,
+        summary_lang="ru",
+    )
     assert ev.wait(10) and job["status"] == "done", job.get("error")
     assert len(job["errors"]) == 1 and job["errors"][0].startswith("b.mp4:")
     assert job["items_done"] == 2
@@ -299,16 +417,28 @@ def test_url_batch_one_summary_fails_others_still_summarised(ws, url_env, monkey
         if "b.mp4" in md_text:
             raise RuntimeError("модель недоступна")
         return orig(md_text, *a, **kw)
+
     monkeypatch.setattr(summary_step, "summarize_md", flaky)
-    job, ev = ws.enqueue_url_job("https://example.com/list", "large-v3", ["md"], "ru", "transcribe", None,
-                                 None, True, False, summary=True, summary_lang="ru")
+    job, ev = ws.enqueue_url_job(
+        "https://example.com/list",
+        "large-v3",
+        ["md"],
+        "ru",
+        "transcribe",
+        None,
+        None,
+        True,
+        False,
+        summary=True,
+        summary_lang="ru",
+    )
     assert ev.wait(10) and job["status"] == "done", job.get("error")
     assert job["errors"] == ["b.mp4: summary: модель недоступна"]
     names = zip_names(job)
     assert any(n.endswith("summary_a.md") for n in names)
     assert any(n.endswith("summary_c.md") for n in names)
     assert not any(n.endswith("summary_b.md") for n in names)
-    assert any(n.endswith("b.md") for n in names)              # the b transcript is saved
+    assert any(n.endswith("b.md") for n in names)  # the b transcript is saved
     assert "_errors.txt" in names
 
 
@@ -322,11 +452,20 @@ def test_url_todo_on_resume_keeps_only_done_items_without_duplicates(ws, url_env
     out.mkdir()
     md = out / "a.md"
     md.write_text("# a\n", encoding="utf-8")
-    job = put_job(ws, id="urlres", kind="url", summary=True, status="queued", path="https://example.com/list",
-                  output_dir=str(out))
-    job["resume"] = {"done": [ka], "written": [str(md)], "used": [], "files": {ka: [str(md)]},
-                     "stems": {ka: ["", "a"]}, "dur": 1.0, "shares": {}, "sum_todo": [ka, kb],
-                     "sum_pending": ka}
+    job = put_job(
+        ws, id="urlres", kind="url", summary=True, status="queued", path="https://example.com/list", output_dir=str(out)
+    )
+    job["resume"] = {
+        "done": [ka],
+        "written": [str(md)],
+        "used": [],
+        "files": {ka: [str(md)]},
+        "stems": {ka: ["", "a"]},
+        "dur": 1.0,
+        "shares": {},
+        "sum_todo": [ka, kb],
+        "sum_pending": ka,
+    }
     run = url_job._UrlRun(job, items, "T")
     assert run.todo == [ka]
 
@@ -334,8 +473,19 @@ def test_url_todo_on_resume_keeps_only_done_items_without_duplicates(ws, url_env
 def test_url_batch_srt_only_still_gets_summaries(ws, url_env, monkeypatch):
     url_env.items = url_items("a.mp4", "b.mp4")
     marked_transcribe(monkeypatch)
-    job, ev = ws.enqueue_url_job("https://example.com/list", "large-v3", ["srt"], "ru", "transcribe", None,
-                                 None, True, False, summary=True, summary_lang="ru")
+    job, ev = ws.enqueue_url_job(
+        "https://example.com/list",
+        "large-v3",
+        ["srt"],
+        "ru",
+        "transcribe",
+        None,
+        None,
+        True,
+        False,
+        summary=True,
+        summary_lang="ru",
+    )
     assert ev.wait(10) and job["status"] == "done", job.get("error")
     assert sum("summary_" in n for n in zip_names(job)) == 2
 
@@ -343,8 +493,19 @@ def test_url_batch_srt_only_still_gets_summaries(ws, url_env, monkeypatch):
 def test_url_single_item_srt_only_still_gets_summary(ws, url_env, monkeypatch):
     url_env.items = url_items("lec.mp4")
     marked_transcribe(monkeypatch)
-    job, ev = ws.enqueue_url_job("https://example.com/v/0", "large-v3", ["srt"], "ru", "transcribe", None,
-                                 None, True, False, summary=True, summary_lang="ru")
+    job, ev = ws.enqueue_url_job(
+        "https://example.com/v/0",
+        "large-v3",
+        ["srt"],
+        "ru",
+        "transcribe",
+        None,
+        None,
+        True,
+        False,
+        summary=True,
+        summary_lang="ru",
+    )
     assert ev.wait(10) and job["status"] == "done", job.get("error")
     assert job["summary_outputs"]
 
@@ -352,24 +513,39 @@ def test_url_single_item_srt_only_still_gets_summary(ws, url_env, monkeypatch):
 def test_url_batch_without_md_summarises_each_item_right_away(ws, url_env, monkeypatch):
     order = _order_spy(monkeypatch, url_env)
     url_env.items = url_items("a.mp4", "b.mp4")
-    job, ev = ws.enqueue_url_job("https://example.com/list", "large-v3", ["srt"], "ru", "transcribe", None,
-                                 None, True, False, summary=True, summary_lang="ru")
+    job, ev = ws.enqueue_url_job(
+        "https://example.com/list",
+        "large-v3",
+        ["srt"],
+        "ru",
+        "transcribe",
+        None,
+        None,
+        True,
+        False,
+        summary=True,
+        summary_lang="ru",
+    )
     assert ev.wait(10) and job["status"] == "done", job.get("error")
-    assert [o[0] for o in order] == ["tr", "sum", "tr", "sum"]   # without .md — as before, no second phase
+    assert [o[0] for o in order] == ["tr", "sum", "tr", "sum"]  # without .md — as before, no second phase
     assert url_env.llm.start_args == []
 
 
 # ---------------------------------------------------------------- batched mode and resume after a restart
 
+
 def test_run_url_job_passes_batched_from_job(state, _ws_module, monkeypatch):
-    ws = _ws_module
     seen = []
     monkeypatch.setattr(url_job, "list_url_items", lambda url: ("Видео", [{"rel": "a.mp3", "url": "u"}]))
     monkeypatch.setattr(url_job, "item_audio", lambda it: AUDIO)
-    monkeypatch.setattr(transcribe_mod, "transcribe_audio",
-                        lambda audio, *a, **kw: (seen.append(kw["batched"]) or
-                                                 ([SimpleNamespace(start=0, end=1, text="ok")],
-                                                  SimpleNamespace(duration=1.0, language="ru"))))
+    monkeypatch.setattr(
+        transcribe_mod,
+        "transcribe_audio",
+        lambda audio, *a, **kw: (
+            seen.append(kw["batched"])
+            or ([SimpleNamespace(start=0, end=1, text="ok")], SimpleNamespace(duration=1.0, language="ru"))
+        ),
+    )
     ORIG_RUN_URL(url_job_dict("u9", batched=True))
     assert seen == [True]
 
@@ -381,9 +557,11 @@ def test_playlist_full_run_builds_zip_with_folder_structure(web, _ws_module, sta
     assert len(job["outputs"]) == 1 and job["outputs"][0].endswith(".zip")
     with zipfile.ZipFile(job["outputs"][0]) as z:
         names = sorted(z.namelist())
-    assert names == sorted(f"Лекции/{stem}{ext}" for stem in
-                           ["01 Вступление", "02 Модели", "03 Итоги", "04 Вопросы"]
-                           for ext in (".md", ".srt"))
+    assert names == sorted(
+        f"Лекции/{stem}{ext}"
+        for stem in ["01 Вступление", "02 Модели", "03 Итоги", "04 Вопросы"]
+        for ext in (".md", ".srt")
+    )
     assert job["title"] == "Курс 1/2"
     assert job["duration"] == 16.0 and job["language"] == "ru"
 
@@ -477,10 +655,10 @@ def test_crash_mid_folder_then_restart_transcribes_only_remaining(web, _ws_modul
     ORIG_RUN_URL(restored)
 
     assert web.transcribed == [ITEMS[2]["rel"], ITEMS[3]["rel"]]  # finished ones are not transcribed
-    assert web.downloads == [ITEMS[2]["rel"], ITEMS[3]["rel"]]    # and not downloaded
+    assert web.downloads == [ITEMS[2]["rel"], ITEMS[3]["rel"]]  # and not downloaded
     assert restored["status"] == "done" and restored["items_done"] == 4
-    assert restored["output_dir"] == root_before                  # the same results folder
-    assert restored["duration"] == 16.0                           # total duration since the first run
+    assert restored["output_dir"] == root_before  # the same results folder
+    assert restored["duration"] == 16.0  # total duration since the first run
     with zipfile.ZipFile(restored["outputs"][0]) as z:
         names = z.namelist()
     assert len([n for n in names if n.endswith(".md")]) == 4
@@ -575,32 +753,40 @@ def test_interrupts_reset_after_progress(web, _ws_module, state, monkeypatch):
     with pytest.raises(Crash):
         ORIG_RUN_URL(job)
     ws.JOBS.clear()
-    assert ws.restore_jobs() == 1          # 1st interruption: within the limit
+    assert ws.restore_jobs() == 1  # 1st interruption: within the limit
     j = ws.JOBS["int1"]
     web.crash_on = ITEMS[3]["rel"]
     with pytest.raises(Crash):
-        ORIG_RUN_URL(j)                    # progress made (files 2 and 3), then another failure
+        ORIG_RUN_URL(j)  # progress made (files 2 and 3), then another failure
     assert j["interrupts"] == 0
     ws.JOBS.clear()
-    assert ws.restore_jobs() == 1          # 1 in a row again, not 2 — the job continues
+    assert ws.restore_jobs() == 1  # 1 in a row again, not 2 — the job continues
     j = ws.JOBS["int1"]
     assert j["status"] == "queued" and j["resumed"] == 2 and j["interrupts"] == 1
 
 
 def test_give_up_drops_internal_state(state, _ws_module):
     ws = _ws_module
-    write_state(state.path, [url_job_dict("g1", status="running", resumed=config.MAX_RESUMES,
-                                          resume={"done": ["x"]}, planned_outputs=["a"])])
+    write_state(
+        state.path,
+        [
+            url_job_dict(
+                "g1", status="running", resumed=config.MAX_RESUMES, resume={"done": ["x"]}, planned_outputs=["a"]
+            )
+        ],
+    )
     ws.restore_jobs()
     j = ws.JOBS["g1"]
     assert j["status"] == "error" and "resume" not in j and "planned_outputs" not in j
 
 
 def test_case_insensitive_stems_survive_restart(web, _ws_module, state):
-    """"Intro" and "intro" in one folder: after a restart the second does not overwrite the first."""
+    """ "Intro" and "intro" in one folder: after a restart the second does not overwrite the first."""
     ws = _ws_module
-    web.items = [{"rel": "V/Intro.mp3", "url": "https://x.example/a"},
-                 {"rel": "V/intro.mp3", "url": "https://x.example/b"}]
+    web.items = [
+        {"rel": "V/Intro.mp3", "url": "https://x.example/a"},
+        {"rel": "V/intro.mp3", "url": "https://x.example/b"},
+    ]
     web.crash_on = "V/intro.mp3"
     job = live_url("case1")
     with pytest.raises(Crash):
@@ -615,6 +801,7 @@ def test_case_insensitive_stems_survive_restart(web, _ws_module, state):
 
 
 # ---------------------------------------------------------------- jobs lock passed into the download adapter
+
 
 def test_url_job_download_passes_real_jobs_lock(monkeypatch):
     calls = []
@@ -684,14 +871,15 @@ def test_url_job_download_stop_before_start_does_not_enter_download(monkeypatch)
 
 # ---------------------------------------------------------------- summary phase of batches
 
+
 def test_batch_phase_switch_is_taken_from_runners_module(tmp_path, monkeypatch):
     calls = []
     monkeypatch.setattr(runners, "enter_summary_phase", lambda job: calls.append(job["id"]))
     run, items, summarized = _batch_run(tmp_path, monkeypatch, n_items=2)
     assert run.two_phase is True
     run.summarize_todo(items)
-    assert calls == ["u1"]           # the patch in runners is seen by url_job
-    assert len(summarized) == 2      # both files summarised after the switch
+    assert calls == ["u1"]  # the patch in runners is seen by url_job
+    assert len(summarized) == 2  # both files summarised after the switch
 
 
 def test_single_file_batch_does_not_enter_summary_phase(tmp_path, monkeypatch):
@@ -735,6 +923,7 @@ def test_multi_file_stem_ignores_outputs_exist(tmp_path, monkeypatch):
 
 # ---------------------------------------------------------------- stop while a link downloads
 
+
 @pytest.mark.usefixtures("isolated")
 def test_stop_during_download_raises_JobStopped_and_clears_DL(monkeypatch, scripts):
     sleep_download(monkeypatch, scripts)
@@ -754,6 +943,7 @@ def test_error_while_stop_requested_becomes_JobStopped(monkeypatch):
     def item_audio(item):
         src_download._DL.job["stop_requested"] = True  # aborted because of the stop
         raise RuntimeError("read error")
+
     monkeypatch.setattr(url_job, "item_audio", item_audio)
     job = make_url_job()
     with pytest.raises(JobStopped):
@@ -784,6 +974,7 @@ def test_retry_resets_stage_to_download_label(monkeypatch):
         if state["n"] == 1:
             raise ConnectionError("connection reset")
         return AUDIO
+
     monkeypatch.setattr(url_job, "item_audio", item_audio)
     monkeypatch.setattr(transcribe_mod, "transcribe_audio", fake_transcribe())
     job = make_url_job()
@@ -796,12 +987,14 @@ def test_retry_resets_stage_to_download_label(monkeypatch):
 @pytest.mark.usefixtures("isolated")
 def test_post_live_stage_prefix(monkeypatch):
     seen = []
-    monkeypatch.setattr(url_job, "list_url_items",
-                        lambda url: ("Стрим", [dict(ITEM_stop_download, live_status="post_live")]))
+    monkeypatch.setattr(
+        url_job, "list_url_items", lambda url: ("Стрим", [dict(ITEM_stop_download, live_status="post_live")])
+    )
 
     def item_audio(item):
         seen.append(job["stage"])
         return AUDIO
+
     monkeypatch.setattr(url_job, "item_audio", item_audio)
     monkeypatch.setattr(transcribe_mod, "transcribe_audio", fake_transcribe())
     job = make_url_job()
@@ -817,6 +1010,7 @@ def test_plain_video_stage_has_no_slow_label(monkeypatch):
     def item_audio(item):
         seen.append(job["stage"])
         return AUDIO
+
     monkeypatch.setattr(url_job, "item_audio", item_audio)
     monkeypatch.setattr(transcribe_mod, "transcribe_audio", fake_transcribe())
     job = make_url_job()
@@ -826,14 +1020,17 @@ def test_plain_video_stage_has_no_slow_label(monkeypatch):
 
 @pytest.mark.usefixtures("isolated")
 def test_multi_item_one_error_other_success_is_done_with_errors(monkeypatch):
-    items = [dict(ITEM_stop_download, rel="A.mp4", url="https://example.com/a"),
-             dict(ITEM_stop_download, rel="B.mp4", url="https://example.com/b")]
+    items = [
+        dict(ITEM_stop_download, rel="A.mp4", url="https://example.com/a"),
+        dict(ITEM_stop_download, rel="B.mp4", url="https://example.com/b"),
+    ]
     monkeypatch.setattr(url_job, "list_url_items", lambda url: ("Курс", items))
 
     def item_audio(item):
         if item["rel"] == "A.mp4":
             raise RuntimeError("удалено")
         return AUDIO
+
     monkeypatch.setattr(url_job, "item_audio", item_audio)
     monkeypatch.setattr(transcribe_mod, "transcribe_audio", fake_transcribe())
     job = make_url_job()
@@ -844,6 +1041,7 @@ def test_multi_item_one_error_other_success_is_done_with_errors(monkeypatch):
 
 
 # ---------------------------------------------------------------- stop and run again
+
 
 @pytest.mark.usefixtures("_real_runners")
 def test_url_retry_stop_during_download_retry_ends_job_as_stopped(url_fake, _ws_module, monkeypatch):
@@ -925,8 +1123,20 @@ def test_url_job_stopped_then_rerun_continues_from_next_file(worker_stop_rerun, 
     def item_audio(item):
         return AUDIO
 
-    def transcribe(audio, model_name, language=None, task="transcribe", prompt=None, vad_filter=True,
-                   temperature=None, progress=None, label="", hotwords=None, batched=False, should_stop=None):
+    def transcribe(
+        audio,
+        model_name,
+        language=None,
+        task="transcribe",
+        prompt=None,
+        vad_filter=True,
+        temperature=None,
+        progress=None,
+        label="",
+        hotwords=None,
+        batched=False,
+        should_stop=None,
+    ):
         rel = next(i["rel"] for i in UrlFake.ITEMS if label.endswith(i["rel"]))
         if should_stop and should_stop():
             raise ws.JobStopped()
@@ -934,8 +1144,10 @@ def test_url_job_stopped_then_rerun_continues_from_next_file(worker_stop_rerun, 
         if run["first"] and rel == UrlFake.ITEMS[1]["rel"]:
             run["first"] = False
             stop(ws, "zip1")
-        segs = [SimpleNamespace(start=0.0, end=2.0, text="Привет мир"),
-                SimpleNamespace(start=2.0, end=4.0, text="hello world")]
+        segs = [
+            SimpleNamespace(start=0.0, end=2.0, text="Привет мир"),
+            SimpleNamespace(start=2.0, end=4.0, text="hello world"),
+        ]
         return segs, SimpleNamespace(duration=4.0, language="ru")
 
     monkeypatch.setattr(url_job, "list_url_items", list_items)
@@ -976,8 +1188,14 @@ def test_url_rerun_stopped_before_first_file_reuses_folder(worker_stop_rerun, _w
 
     monkeypatch.setattr(url_job, "list_url_items", list_items)
     monkeypatch.setattr(url_job, "item_audio", lambda item: AUDIO)
-    monkeypatch.setattr(transcribe_mod, "transcribe_audio", lambda *a, **kw: (
-        [SimpleNamespace(start=0.0, end=2.0, text="x")], SimpleNamespace(duration=2.0, language="ru")))
+    monkeypatch.setattr(
+        transcribe_mod,
+        "transcribe_audio",
+        lambda *a, **kw: (
+            [SimpleNamespace(start=0.0, end=2.0, text="x")],
+            SimpleNamespace(duration=2.0, language="ru"),
+        ),
+    )
     ws.JOBS["early"] = url_job_dict_stop_rerun("early", status="queued")
     worker_stop_rerun.queue.put("early")
     _wait_status(wait_for, ws, "early", "stopped")
@@ -993,8 +1211,9 @@ def test_url_stopped_resume_state_survives_restart_and_rerun_continues(url_fake,
     """Stop after the first file → service restart → "Run again" continues from the second."""
     ws = _ws_module
     job = url_dict_live(ws, "rst")
-    url_fake.on_transcribe = lambda rel: job.__setitem__("stop_requested", True) \
-        if rel == UrlFake.ITEMS[0]["rel"] else None
+    url_fake.on_transcribe = lambda rel: (
+        job.__setitem__("stop_requested", True) if rel == UrlFake.ITEMS[0]["rel"] else None
+    )
     with pytest.raises(ws.JobStopped):
         url_job.run_url_job(job)
     # as in the worker: status "stopped", the resume state stays, then a save
@@ -1015,10 +1234,22 @@ def test_url_stopped_resume_state_survives_restart_and_rerun_continues(url_fake,
 
 # ---------------------------------------------------------------- summaries through the text model
 
+
 def test_url_single_summary_success(ws, url_env):
     url_env.items = url_items("Лекция 1.mp4")
-    job, ev = ws.enqueue_url_job("https://example.com/v/0", "large-v3", ["md"], "ru", "transcribe", None,
-                                 None, True, False, summary=True, summary_lang="ru")
+    job, ev = ws.enqueue_url_job(
+        "https://example.com/v/0",
+        "large-v3",
+        ["md"],
+        "ru",
+        "transcribe",
+        None,
+        None,
+        True,
+        False,
+        summary=True,
+        summary_lang="ru",
+    )
     assert ev.wait(10)
     assert job["status"] == "done", job.get("error")
     summ = day_dir(ws) / "summary_Лекция 1.md"
@@ -1030,8 +1261,9 @@ def test_url_single_summary_success(ws, url_env):
 def test_url_single_summary_error_keeps_transcript(ws, url_env):
     url_env.items = url_items("lec.mp4")
     url_env.llm.chat_code = 500
-    job, ev = ws.enqueue_url_job("https://example.com/v/0", "large-v3", ["md"], None, "transcribe", None,
-                                 None, True, False, summary=True)
+    job, ev = ws.enqueue_url_job(
+        "https://example.com/v/0", "large-v3", ["md"], None, "transcribe", None, None, True, False, summary=True
+    )
     assert ev.wait(10)
     assert job["status"] == "done"
     assert (day_dir(ws) / "lec.md").is_file()
@@ -1041,11 +1273,12 @@ def test_url_single_summary_error_keeps_transcript(ws, url_env):
 def test_url_multi_summary_error_goes_to_errors_txt_in_zip(ws, url_env):
     url_env.items = url_items("Курс/a.mp4", "Курс/b.mp4")
     url_env.llm.chat_code = 500
-    job, ev = ws.enqueue_url_job("https://example.com/list", "large-v3", ["md"], None, "transcribe", None,
-                                 None, True, False, summary=True)
+    job, ev = ws.enqueue_url_job(
+        "https://example.com/list", "large-v3", ["md"], None, "transcribe", None, None, True, False, summary=True
+    )
     assert ev.wait(10)
     assert job["status"] == "done", job.get("error")
-    assert "summary_error" not in job            # in a multi-file job — only in _errors.txt
+    assert "summary_error" not in job  # in a multi-file job — only in _errors.txt
     assert len(job["errors"]) == 2 and all("summary:" in e for e in job["errors"])
     with zipfile.ZipFile(job["outputs"][0]) as z:
         names = z.namelist()
@@ -1056,8 +1289,19 @@ def test_url_multi_summary_error_goes_to_errors_txt_in_zip(ws, url_env):
 
 def test_url_multi_success_zip_contains_summaries(ws, url_env):
     url_env.items = url_items("Курс/a.mp4", "Курс/b.mp4")
-    job, ev = ws.enqueue_url_job("https://example.com/list", "large-v3", ["md"], None, "transcribe", None,
-                                 None, True, False, summary=True, summary_lang="en")
+    job, ev = ws.enqueue_url_job(
+        "https://example.com/list",
+        "large-v3",
+        ["md"],
+        None,
+        "transcribe",
+        None,
+        None,
+        True,
+        False,
+        summary=True,
+        summary_lang="en",
+    )
     assert ev.wait(10)
     assert job["status"] == "done"
     with zipfile.ZipFile(job["outputs"][0]) as z:
@@ -1068,8 +1312,19 @@ def test_url_multi_success_zip_contains_summaries(ws, url_env):
 
 def test_url_summary_lang_ru_in_multi_zip(ws, url_env):
     url_env.items = url_items("Курс/a.mp4", "Курс/b.mp4")
-    job, ev = ws.enqueue_url_job("https://example.com/list", "large-v3", ["md"], None, "transcribe", None,
-                                 None, True, False, summary=True, summary_lang="ru")
+    job, ev = ws.enqueue_url_job(
+        "https://example.com/list",
+        "large-v3",
+        ["md"],
+        None,
+        "transcribe",
+        None,
+        None,
+        True,
+        False,
+        summary=True,
+        summary_lang="ru",
+    )
     assert ev.wait(10)
     with zipfile.ZipFile(job["outputs"][0]) as z:
         assert z.read("Курс/summary_a.md").decode("utf-8").startswith("# Саммари:")
@@ -1078,8 +1333,9 @@ def test_url_summary_lang_ru_in_multi_zip(ws, url_env):
 def test_url_stop_during_summary_stops_and_unloads(ws, url_env):
     url_env.items = url_items("lec.mp4")
     bind = stop_when_chatting(url_env.llm)
-    job, ev = ws.enqueue_url_job("https://example.com/v/0", "large-v3", ["md"], None, "transcribe", None,
-                                 None, True, False, summary=True)
+    job, ev = ws.enqueue_url_job(
+        "https://example.com/v/0", "large-v3", ["md"], None, "transcribe", None, None, True, False, summary=True
+    )
     bind(job)
     assert ev.wait(10)
     assert job["status"] == "stopped"
@@ -1088,8 +1344,9 @@ def test_url_stop_during_summary_stops_and_unloads(ws, url_env):
 
 def test_url_without_summary_has_no_summary_outputs(ws, url_env):
     url_env.items = url_items("lec.mp4")
-    job, ev = ws.enqueue_url_job("https://example.com/v/0", "large-v3", ["md"], None, "transcribe", None,
-                                 None, True, False)
+    job, ev = ws.enqueue_url_job(
+        "https://example.com/v/0", "large-v3", ["md"], None, "transcribe", None, None, True, False
+    )
     assert ev.wait(10)
     assert job["status"] == "done" and job["summary_outputs"] == []
     assert url_env.llm.requests == []
@@ -1100,8 +1357,9 @@ def test_url_stop_during_summary_then_rerun_does_only_summary(ws, url_env, wait_
     it only makes the summary from the ready .md."""
     url_env.items = url_items("lec.mp4")
     bind = stop_when_chatting(url_env.llm)
-    job, ev = ws.enqueue_url_job("https://example.com/v/0", "large-v3", ["md"], None, "transcribe", None,
-                                 None, True, False, summary=True)
+    job, ev = ws.enqueue_url_job(
+        "https://example.com/v/0", "large-v3", ["md"], None, "transcribe", None, None, True, False, summary=True
+    )
     bind(job)
     assert ev.wait(10) and job["status"] == "stopped"
     url_env.llm.before_stream = None
@@ -1120,15 +1378,26 @@ def test_url_stop_during_summary_then_rerun_does_only_summary(ws, url_env, wait_
 def test_url_batch_transcribes_all_then_summaries_on_full_gpu(ws, url_env, monkeypatch):
     order = _order_spy(monkeypatch, url_env)
     url_env.items = url_items("a.mp4", "b.mp4", "c.mp4")
-    job, ev = ws.enqueue_url_job("https://example.com/list", "large-v3", ["md"], "ru", "transcribe", None,
-                                 None, True, False, summary=True, summary_lang="ru")
+    job, ev = ws.enqueue_url_job(
+        "https://example.com/list",
+        "large-v3",
+        ["md"],
+        "ru",
+        "transcribe",
+        None,
+        None,
+        True,
+        False,
+        summary=True,
+        summary_lang="ru",
+    )
     assert ev.wait(10) and job["status"] == "done", job.get("error")
     kinds = [o[0] for o in order]
-    assert kinds[:3] == ["tr", "tr", "tr"]                     # all transcriptions first
-    assert kinds[3] == "whisper_unload"                         # then Whisper is unloaded
+    assert kinds[:3] == ["tr", "tr", "tr"]  # all transcriptions first
+    assert kinds[3] == "whisper_unload"  # then Whisper is unloaded
     assert [o[1] for o in order if o[0] == "sum"] == ["a.mp4", "b.mp4", "c.mp4"]
-    assert url_env.llm.start_args == [llm_mod.LLM_BATCH_ARGS]   # the model is restarted fully on the GPU
-    assert "resume" not in job                                  # done: the resume state is cleared
+    assert url_env.llm.start_args == [llm_mod.LLM_BATCH_ARGS]  # the model is restarted fully on the GPU
+    assert "resume" not in job  # done: the resume state is cleared
     names = sorted(zipfile.ZipFile(job["outputs"][0]).namelist())
     assert sum(n.split("/")[-1].startswith("summary_") for n in names) == 3
 
@@ -1136,10 +1405,21 @@ def test_url_batch_transcribes_all_then_summaries_on_full_gpu(ws, url_env, monke
 def test_url_single_item_summary_keeps_whisper_and_mode(ws, url_env, monkeypatch):
     order = _order_spy(monkeypatch, url_env)
     url_env.items = url_items("lec.mp4")
-    job, ev = ws.enqueue_url_job("https://example.com/v/0", "large-v3", ["md"], "ru", "transcribe", None,
-                                 None, True, False, summary=True, summary_lang="ru")
+    job, ev = ws.enqueue_url_job(
+        "https://example.com/v/0",
+        "large-v3",
+        ["md"],
+        "ru",
+        "transcribe",
+        None,
+        None,
+        True,
+        False,
+        summary=True,
+        summary_lang="ru",
+    )
     assert ev.wait(10) and job["status"] == "done", job.get("error")
-    assert [o[0] for o in order] == ["tr", "sum"]               # a single file: as before
+    assert [o[0] for o in order] == ["tr", "sum"]  # a single file: as before
     assert url_env.llm.start_args == []
 
 
@@ -1147,17 +1427,28 @@ def test_url_batch_stop_during_summaries_rerun_does_only_remaining(ws, url_env, 
     order = _order_spy(monkeypatch, url_env)
     url_env.items = url_items("a.mp4", "b.mp4")
     bind = stop_when_chatting(url_env.llm)
-    job, ev = ws.enqueue_url_job("https://example.com/list", "large-v3", ["md"], "ru", "transcribe", None,
-                                 None, True, False, summary=True, summary_lang="ru")
+    job, ev = ws.enqueue_url_job(
+        "https://example.com/list",
+        "large-v3",
+        ["md"],
+        "ru",
+        "transcribe",
+        None,
+        None,
+        True,
+        False,
+        summary=True,
+        summary_lang="ru",
+    )
     bind(job)
     assert ev.wait(10) and job["status"] == "stopped"
-    assert job["resume"]["sum_todo"]                            # summaries still needed — saved
+    assert job["resume"]["sum_todo"]  # summaries still needed — saved
     url_env.llm.before_stream = None
     order.clear()
     worker_mod.rerun(job["id"])
     wait_for(lambda: job["status"] in ("done", "error"), timeout=10)
     assert job["status"] == "done", job.get("error")
-    assert [o[0] for o in order if o[0] == "tr"] == []          # not transcribed again
+    assert [o[0] for o in order if o[0] == "tr"] == []  # not transcribed again
     assert [o[1] for o in order if o[0] == "sum"] == ["a.mp4", "b.mp4"]
 
 
@@ -1169,20 +1460,44 @@ def test_url_resume_old_state_sum_pending_still_summarized(ws, url_env, monkeypa
     md = out / "a.md"
     md.write_text("# a\n\nтекст\n", encoding="utf-8")
     key = "a.mp4|https://example.com/v/0"
-    job = make_job_summary(ws, out, formats=("md",), lang="ru", kind="url", path="https://example.com/list",
-                   model="large-v3", language="ru", task="transcribe", prompt=None, prompt_source=None,
-                   hotwords=None, hotwords_source=None, vad_filter=True, batched=False, resumed=1)
+    job = make_job_summary(
+        ws,
+        out,
+        formats=("md",),
+        lang="ru",
+        kind="url",
+        path="https://example.com/list",
+        model="large-v3",
+        language="ru",
+        task="transcribe",
+        prompt=None,
+        prompt_source=None,
+        hotwords=None,
+        hotwords_source=None,
+        vad_filter=True,
+        batched=False,
+        resumed=1,
+    )
     job["output_dir"] = str(out)
-    job["resume"] = {"done": [key], "written": [str(md)], "used": [["", "a"]], "files": {key: [str(md)]},
-                     "stems": {key: ["", "a"]}, "dur": 4.0, "shares": {"ru": 4.0}, "sum_pending": key}
+    job["resume"] = {
+        "done": [key],
+        "written": [str(md)],
+        "used": [["", "a"]],
+        "files": {key: [str(md)]},
+        "stems": {key: ["", "a"]},
+        "dur": 4.0,
+        "shares": {"ru": 4.0},
+        "sum_pending": key,
+    }
     order = _order_spy(monkeypatch, url_env)
     ORIG_RUN_URL(job)
     assert job["status"] == "done", job.get("error")
-    assert [o[0] for o in order].count("tr") == 1               # only b.mp4 is transcribed
+    assert [o[0] for o in order].count("tr") == 1  # only b.mp4 is transcribed
     assert [o[1] for o in order if o[0] == "sum"] == ["a.mp4", "b.mp4"]
 
 
 # ---------------------------------------------------------------- summary progress, summary language, rerun of finished jobs
+
 
 @pytest.mark.usefixtures("llm_srv")
 def test_url_multi_item_summary_progress_slices_per_item(ws, url_env, monkeypatch):
@@ -1194,11 +1509,11 @@ def test_url_multi_item_summary_progress_slices_per_item(ws, url_env, monkeypatc
     ORIG_RUN_URL(rec)
     assert rec["status"] == "done", rec.get("error")
     h = rec.hist
-    assert h == sorted(h)                                       # monotonic all the way
-    assert all(p < 100 for p in h)                              # 100 — only when the job is finished
+    assert h == sorted(h)  # monotonic all the way
+    assert all(p < 100 for p in h)  # 100 — only when the job is finished
     # transcription: file 0 (fake sends 50) → 12, file 1 → 37; summary: file 0 — 50..75, file 1 — 75..100
     assert h[0] == 12 and 37 in h and 50 in h and 75 in h
-    assert max(h[: h.index(50)]) < 50                           # while transcription runs — less than half
+    assert max(h[: h.index(50)]) < 50  # while transcription runs — less than half
 
 
 @pytest.mark.usefixtures("llm_srv")
@@ -1210,11 +1525,13 @@ def test_url_single_summary_only_rerun_after_stop_starts_at_50(ws, url_env, monk
     def spy(job, *a, **kw):
         seen.append(kw.get("base"))
         return real_js(job, *a, **kw)
+
     monkeypatch.setattr(summary_step, "job_summary", spy)
     url_env.items = url_items("lec.mp4")
     bind = stop_when_chatting(url_env.llm)
-    job, ev = ws.enqueue_url_job("https://example.com/v/0", "large-v3", ["md"], None, "transcribe", None,
-                                 None, True, False, summary=True)
+    job, ev = ws.enqueue_url_job(
+        "https://example.com/v/0", "large-v3", ["md"], None, "transcribe", None, None, True, False, summary=True
+    )
     bind(job)
     assert ev.wait(10) and job["status"] == "stopped"
     url_env.llm.before_stream = None
@@ -1222,15 +1539,16 @@ def test_url_single_summary_only_rerun_after_stop_starts_at_50(ws, url_env, monk
     assert asgi_call(ws, "POST", f"/v1/jobs/{job['id']}/rerun")["status"] == 200
     wait_for(lambda: job["status"] in ("done", "error"))
     assert job["status"] == "done", job.get("error")
-    assert seen == [50.0]                                       # one summary, starting at half
+    assert seen == [50.0]  # one summary, starting at half
 
 
 @pytest.mark.usefixtures("llm_srv")
 def test_url_summary_language_follows_detected(ws, url_env):
     """Link: language "auto", Russian speech — the summary is in Russian."""
     url_env.items = url_items("lec.mp4")
-    job, ev = ws.enqueue_url_job("https://example.com/v/0", "large-v3", ["md"], None, "transcribe", None,
-                                 None, True, False, summary=True)
+    job, ev = ws.enqueue_url_job(
+        "https://example.com/v/0", "large-v3", ["md"], None, "transcribe", None, None, True, False, summary=True
+    )
     assert ev.wait(10) and job["status"] == "done", job.get("error")
     assert "конспект всегда пиши по-русски" in url_env.llm.requests[-1][1]["messages"][0]["content"]
 
@@ -1239,8 +1557,9 @@ def test_url_summary_language_follows_detected(ws, url_env):
 def test_url_german_job_records_summary_lang_de(ws, url_env, monkeypatch):
     url_env.items = url_items("lec.mp4")
     monkeypatch.setattr(transcribe_mod, "transcribe_audio", fake_transcribe_lang(DE_SEGS, "de"))
-    job, ev = ws.enqueue_url_job("https://example.com/v/0", "large-v3", ["md"], None, "transcribe", None,
-                                 None, True, False, summary=True)
+    job, ev = ws.enqueue_url_job(
+        "https://example.com/v/0", "large-v3", ["md"], None, "transcribe", None, None, True, False, summary=True
+    )
     assert ev.wait(10) and job["status"] == "done", job.get("error")
     assert job["summary_lang"] == "de"
     assert "(ISO code 'de')" in url_env.llm.requests[-1][1]["messages"][0]["content"]
@@ -1248,12 +1567,24 @@ def test_url_german_job_records_summary_lang_de(ws, url_env, monkeypatch):
 
 # ---------------------------------------------------------------- callers go through summary_step
 
+
 def test_url_batch_every_file_goes_through_summary_step(ws, url_env, monkeypatch):
     _idle_worker(ws)
     calls = record_calls(monkeypatch)
     url_env.items = url_items("a.mp4", "b.mp4")
-    job, ev = ws.enqueue_url_job("https://example.com/list", "large-v3", ["md"], "ru", "transcribe", None,
-                                 None, True, False, summary=True, summary_lang="ru")
+    job, ev = ws.enqueue_url_job(
+        "https://example.com/list",
+        "large-v3",
+        ["md"],
+        "ru",
+        "transcribe",
+        None,
+        None,
+        True,
+        False,
+        summary=True,
+        summary_lang="ru",
+    )
     assert ev.wait(10) and job["status"] == "done", job.get("error")
     assert [c["where"] for c in calls] == ["a.mp4", "b.mp4"]
     assert {c["job_id"] for c in calls} == {job["id"]}
@@ -1269,10 +1600,22 @@ def test_url_batch_summary_error_of_one_file_goes_to_errors(ws, url_env, monkeyp
             job["summary_error"] = "таймаут"
             return []
         return real(job, md_text, out_dir, stem, where, **kw)
+
     replace_summary(monkeypatch, one_fails)
     url_env.items = url_items("a.mp4", "b.mp4")
-    job, ev = ws.enqueue_url_job("https://example.com/list", "large-v3", ["md"], "ru", "transcribe", None,
-                                 None, True, False, summary=True, summary_lang="ru")
+    job, ev = ws.enqueue_url_job(
+        "https://example.com/list",
+        "large-v3",
+        ["md"],
+        "ru",
+        "transcribe",
+        None,
+        None,
+        True,
+        False,
+        summary=True,
+        summary_lang="ru",
+    )
     assert ev.wait(10) and job["status"] == "done", job.get("error")
     assert any("a.mp4" in e and "таймаут" in e for e in job.get("errors", []))
     assert "summary_error" not in job
@@ -1282,19 +1625,33 @@ def test_url_single_file_goes_through_summary_step(ws, url_env, monkeypatch):
     _idle_worker(ws)
     calls = record_calls(monkeypatch)
     url_env.items = url_items("lec.mp4")
-    job, ev = ws.enqueue_url_job("https://example.com/v/0", "large-v3", ["md"], "ru", "transcribe", None,
-                                 None, True, False, summary=True, summary_lang="ru")
+    job, ev = ws.enqueue_url_job(
+        "https://example.com/v/0",
+        "large-v3",
+        ["md"],
+        "ru",
+        "transcribe",
+        None,
+        None,
+        True,
+        False,
+        summary=True,
+        summary_lang="ru",
+    )
     assert ev.wait(10) and job["status"] == "done", job.get("error")
     assert [c["where"] for c in calls] == ["lec.mp4"]
 
 
 # ---------------------------------------------------------------- YouTube block, cookies and the waiting queue
 
+
 @pytest.mark.usefixtures("_isolate")
 def test_playlist_aborts_on_block_and_resumes_in_same_folder(ws, monkeypatch):
     monkeypatch.setattr(url_job, "run_url_job", ORIG_RUN_URL)
-    items = [{"rel": f"v{i}.mp4", "kind": "ytdlp", "url": f"https://www.youtube.com/watch?v=v{i}",
-              "title": f"v{i}"} for i in (1, 2, 3)]
+    items = [
+        {"rel": f"v{i}.mp4", "kind": "ytdlp", "url": f"https://www.youtube.com/watch?v=v{i}", "title": f"v{i}"}
+        for i in (1, 2, 3)
+    ]
     monkeypatch.setattr(url_job, "list_url_items", lambda url: ("Курс", items))
     audio_calls, blocked = [], {"v2.mp4"}
 
@@ -1306,8 +1663,9 @@ def test_playlist_aborts_on_block_and_resumes_in_same_folder(ws, monkeypatch):
         return np.zeros(16000, np.float32)
 
     monkeypatch.setattr(url_job, "item_audio", fake_audio)
-    monkeypatch.setattr(transcribe_mod, "transcribe_audio",
-                        lambda *a, **k: ([], SimpleNamespace(duration=1.0, language="ru")))
+    monkeypatch.setattr(
+        transcribe_mod, "transcribe_audio", lambda *a, **k: ([], SimpleNamespace(duration=1.0, language="ru"))
+    )
     monkeypatch.setattr(url_job, "render", lambda fmt, segs, info, meta: "text")
 
     job = youtube_job("pl1", path="https://www.youtube.com/playlist?list=PL1", title="Курс")
@@ -1344,8 +1702,9 @@ def test_single_video_block_retry_keeps_output_folder(ws, monkeypatch):
         return np.zeros(16000, np.float32)
 
     monkeypatch.setattr(url_job, "item_audio", fake_audio)
-    monkeypatch.setattr(transcribe_mod, "transcribe_audio",
-                        lambda *a, **k: ([], SimpleNamespace(duration=1.0, language="ru")))
+    monkeypatch.setattr(
+        transcribe_mod, "transcribe_audio", lambda *a, **k: ([], SimpleNamespace(duration=1.0, language="ru"))
+    )
     monkeypatch.setattr(url_job, "render", lambda fmt, segs, info, meta: "text")
     put_job_youtube_block(ws, youtube_job("sv1", path="https://youtu.be/abc"))
     run_worker(ws, "sv1")

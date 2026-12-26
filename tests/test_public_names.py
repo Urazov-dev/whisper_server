@@ -3,9 +3,9 @@ excluded). Offline: reads app sources with ast.
 
 The AST check is a pure function (private_uses) so its edge cases (relative import, alias, dotted access, own
 module, dunder, names not defined in the target) run on synthetic source text."""
+
 import ast
 from pathlib import Path
-
 
 REPO = Path(__file__).resolve().parent.parent
 

@@ -1,0 +1,28 @@
+# Lint, format check and the offline tests on Windows (the only platform the server runs on).
+name: CI
+on:
+  pull_request:
+  push:
+    branches: [main]
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      # .ps1 files must be checked out with CRLF (tests/test_layer_headers.py)
+      - run: git config --global core.autocrlf true
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+      - run: python -m pip install -r requirements-test.txt
+      - run: python -m ruff check .
+      - run: python -m ruff format --check .
+      - run: python -m pytest -q tests -o faulthandler_timeout=120
+        env:
+          PYTHONIOENCODING: utf-8

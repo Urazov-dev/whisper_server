@@ -1,4 +1,5 @@
 """whisper_server.py: importing does nothing; prepare() reads whisper.env; main() order."""
+
 import ast
 import json
 import os
@@ -11,7 +12,6 @@ import pytest
 
 from app.startup import cuda_dlls, env_file
 from helpers import clean_env, entry
-
 
 REPO = Path(__file__).resolve().parent.parent
 
@@ -28,29 +28,57 @@ ENTRY = REPO / "whisper_server.py"
 
 
 # keys that the child process must not inherit from the developer's shell
-_OWN_KEYS = ("HOST", "PORT", "LOG_FILE", "STATE_FILE", "INBOX_DIR", "COOKIES_FILE", "WHISPER_ENV_FILE",
-             "DEVICE", "COMPUTE_TYPE", "API_KEY", "LLM_URL", "IDLE_TIMEOUT", "WHISPER_MODEL")
+_OWN_KEYS = (
+    "HOST",
+    "PORT",
+    "LOG_FILE",
+    "STATE_FILE",
+    "INBOX_DIR",
+    "COOKIES_FILE",
+    "WHISPER_ENV_FILE",
+    "DEVICE",
+    "COMPUTE_TYPE",
+    "API_KEY",
+    "LLM_URL",
+    "IDLE_TIMEOUT",
+    "WHISPER_MODEL",
+)
 
 
 def _child_env(tmp_path, **extra):
     env = {k: v for k, v in os.environ.items() if k not in _OWN_KEYS and not k.startswith(("LLM_", "SUMMARY_"))}
-    env.update(INBOX_DIR=str(tmp_path / "inbox"), LOG_FILE=str(tmp_path / "t.log"),
-               STATE_FILE=str(tmp_path / "state.json"), COOKIES_FILE="", DEVICE="cpu", COMPUTE_TYPE="int8",
-               API_KEY="", LLM_URL="http://127.0.0.1:0", WHISPER_ENV_FILE=str(tmp_path / "none.env"))
+    env.update(
+        INBOX_DIR=str(tmp_path / "inbox"),
+        LOG_FILE=str(tmp_path / "t.log"),
+        STATE_FILE=str(tmp_path / "state.json"),
+        COOKIES_FILE="",
+        DEVICE="cpu",
+        COMPUTE_TYPE="int8",
+        API_KEY="",
+        LLM_URL="http://127.0.0.1:0",
+        WHISPER_ENV_FILE=str(tmp_path / "none.env"),
+    )
     env.update(extra)
     return env
 
 
 def _run_probe(code, tmp_path, env):
-    r = subprocess.run([sys.executable, "-c", code, str(REPO)], cwd=str(tmp_path), env=env,
-                       capture_output=True, encoding="utf-8", errors="replace", timeout=300)
+    r = subprocess.run(
+        [sys.executable, "-c", code, str(REPO)],
+        cwd=str(tmp_path),
+        env=env,
+        capture_output=True,
+        encoding="utf-8",
+        errors="replace",
+        timeout=300,
+    )
     assert r.returncode == 0, r.stderr[-2000:]
     line = [ln for ln in r.stdout.splitlines() if ln.startswith("RESULT ")]
     assert line, r.stdout[-1000:]
-    return json.loads(line[-1][len("RESULT "):])
+    return json.loads(line[-1][len("RESULT ") :])
 
 
-_IMPORT_PROBE = r'''
+_IMPORT_PROBE = r"""
 import json, logging, os, sys, threading
 sys.path.insert(0, sys.argv[1])
 before_env = dict(os.environ)
@@ -63,7 +91,7 @@ print("RESULT " + json.dumps({
     "has_main": callable(getattr(whisper_server, "main", None)),
     "has_prepare": callable(getattr(whisper_server, "prepare", None)),
 }))
-'''
+"""
 
 
 def _module_tree():
@@ -87,6 +115,7 @@ def no_dll(entry, monkeypatch):
 @pytest.fixture
 def main_calls(entry, monkeypatch):
     import uvicorn
+
     from app import config
     from app.api import app as fastapi_app
     from app.jobs import store, worker
@@ -102,7 +131,7 @@ def main_calls(entry, monkeypatch):
     return events, fastapi_app
 
 
-_MAIN_PROBE = r'''
+_MAIN_PROBE = r"""
 import json, os, sys
 sys.path.insert(0, sys.argv[1])
 import whisper_server as ws
@@ -125,21 +154,33 @@ def fake_run(app, **kw):
     os._exit(0)
 uvicorn.run = fake_run
 ws.main()
-'''
+"""
 
 
 # ---------------------------------------------------------------- app package
 
+
 def test_whisper_env_settings_reach_app_modules(tmp_path):
     env_file = tmp_path / "w.env"
-    env_file.write_text("LLM_MAX_TOKENS=1234\nSUMMARY_CHUNK_CHARS=4321\nLLM_MODEL=from-env-file\n",
-                        encoding="utf-8")
+    env_file.write_text("LLM_MAX_TOKENS=1234\nSUMMARY_CHUNK_CHARS=4321\nLLM_MODEL=from-env-file\n", encoding="utf-8")
     env = {k: v for k, v in os.environ.items() if not k.startswith(("LLM_", "SUMMARY_"))}
-    env.update(WHISPER_ENV_FILE=str(env_file), INBOX_DIR=str(tmp_path / "inbox"),
-               LOG_FILE=str(tmp_path / "t.log"), STATE_FILE=str(tmp_path / "s.json"),
-               DEVICE="cpu", COMPUTE_TYPE="int8", API_KEY="")
-    r = subprocess.run([sys.executable, "-c", _PROBE, str(REPO)], cwd=str(tmp_path), env=env,
-                       capture_output=True, text=True, timeout=300)
+    env.update(
+        WHISPER_ENV_FILE=str(env_file),
+        INBOX_DIR=str(tmp_path / "inbox"),
+        LOG_FILE=str(tmp_path / "t.log"),
+        STATE_FILE=str(tmp_path / "s.json"),
+        DEVICE="cpu",
+        COMPUTE_TYPE="int8",
+        API_KEY="",
+    )
+    r = subprocess.run(
+        [sys.executable, "-c", _PROBE, str(REPO)],
+        cwd=str(tmp_path),
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=300,
+    )
     assert r.returncode == 0, r.stderr[-2000:]
     assert r.stdout.split() == ["1234", "4321", "from-env-file"]
 
@@ -150,6 +191,7 @@ def test_app_does_not_import_whisper_server():
 
 
 # ---------------------------------------------------------------- entry point
+
 
 def test_import_loads_no_app_module_starts_no_thread_and_reads_no_env_file(tmp_path):
     env_file = tmp_path / "w.env"
@@ -169,6 +211,7 @@ def test_import_does_not_read_whisper_env_in_process(tmp_path, monkeypatch, clea
     monkeypatch.setenv("WHISPER_ENV_FILE", str(env_file))
     monkeypatch.delenv("WS_IMPORT_INPROC_KEY", raising=False)
     import importlib
+
     monkeypatch.delitem(sys.modules, "whisper_server", raising=False)  # a fresh import, not the cached one
     mod = importlib.import_module("whisper_server")
     assert "WS_IMPORT_INPROC_KEY" not in os.environ
@@ -234,24 +277,26 @@ def test_prepare_directory_instead_of_file_is_ignored(entry, tmp_path, monkeypat
 
 
 def test_prepare_handles_bom_comments_blank_and_bad_lines(entry, tmp_path, monkeypatch, clean_env, no_dll):
-    text = ("# full-line comment\n"
-            "\n"
-            "   \n"
-            "this line has no equals sign\n"
-            "   WS_P_SP   =   spaced value   \n"
-            "WS_P_Q=\"quoted\"\n"
-            "  # indented comment\n"
-            "WS_P_EQ=a=b=c\n"
-            "WS_P_LAST=last")
+    text = (
+        "# full-line comment\n"
+        "\n"
+        "   \n"
+        "this line has no equals sign\n"
+        "   WS_P_SP   =   spaced value   \n"
+        'WS_P_Q="quoted"\n'
+        "  # indented comment\n"
+        "WS_P_EQ=a=b=c\n"
+        "WS_P_LAST=last"
+    )
     f = _write_env(tmp_path, text, bom=True)
     monkeypatch.setenv("WHISPER_ENV_FILE", str(f))
     for k in ("WS_P_SP", "WS_P_Q", "WS_P_EQ", "WS_P_LAST", "this line has no equals sign"):
         monkeypatch.delenv(k, raising=False)
     entry.prepare()
-    assert os.environ["WS_P_SP"] == "spaced value"      # whitespace around key and value stripped
-    assert os.environ["WS_P_Q"] == "quoted"             # double quotes removed
-    assert os.environ["WS_P_EQ"] == "a=b=c"             # only the first '=' splits
-    assert os.environ["WS_P_LAST"] == "last"            # no trailing newline is fine
+    assert os.environ["WS_P_SP"] == "spaced value"  # whitespace around key and value stripped
+    assert os.environ["WS_P_Q"] == "quoted"  # double quotes removed
+    assert os.environ["WS_P_EQ"] == "a=b=c"  # only the first '=' splits
+    assert os.environ["WS_P_LAST"] == "last"  # no trailing newline is fine
     assert "this line has no equals sign" not in os.environ
     assert "# full-line comment" not in os.environ
 
@@ -306,11 +351,18 @@ def test_main_runs_steps_in_order_and_uvicorn_last(entry, main_calls):
     events, fastapi_app = main_calls
     entry.main()
     assert [e if isinstance(e, str) else e[0] for e in events] == [
-        "prepare", "setup_logging", "worker.start", "clean_cookie_copies", "restore_jobs", "uvicorn.run"]
+        "prepare",
+        "setup_logging",
+        "worker.start",
+        "clean_cookie_copies",
+        "restore_jobs",
+        "uvicorn.run",
+    ]
 
 
 def test_main_passes_app_host_port_and_disables_uvicorn_logging(entry, main_calls):
     from app import config
+
     events, fastapi_app = main_calls
     entry.main()
     _, a, kw = events[-1]
@@ -320,15 +372,18 @@ def test_main_passes_app_host_port_and_disables_uvicorn_logging(entry, main_call
 
 def test_main_restore_failure_stops_before_uvicorn(entry, monkeypatch, main_calls):
     import uvicorn
+
     from app.jobs import store
+
     events, _ = main_calls
 
     def boom():
         raise RuntimeError("state file is broken")
+
     monkeypatch.setattr(store, "restore_jobs", boom)
     with pytest.raises(RuntimeError):
         entry.main()
-    assert "worker.start" in events          # the worker already started (before the failure)
+    assert "worker.start" in events  # the worker already started (before the failure)
     assert not any(isinstance(e, tuple) for e in events)  # uvicorn.run was not called
 
 
@@ -337,6 +392,7 @@ def test_main_prepare_failure_starts_nothing(entry, monkeypatch, main_calls):
 
     def boom():
         raise OSError("cannot read whisper.env")
+
     monkeypatch.setattr(entry, "prepare", boom)
     with pytest.raises(OSError):
         entry.main()

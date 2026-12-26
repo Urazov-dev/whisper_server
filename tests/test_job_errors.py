@@ -1,4 +1,5 @@
 """app/errors/job_errors.py: one JobStopped class for every module, err_text."""
+
 import importlib.util
 
 import pytest
@@ -6,15 +7,22 @@ import pytest
 from app.errors import job_errors
 from helpers import _isolate, _ws_module
 
-
 JOBSTOPPED_HOLDERS = (
-    "app.summary.llm", "app.transcription.transcribe", "app.jobs.worker", "app.jobs.url_job",
-    "app.jobs.runners", "app.jobs.retries", "app.jobs.summary_step", "app.sources.download",
-    "app.sources.cloud", "app.sources.youtube",
+    "app.summary.llm",
+    "app.transcription.transcribe",
+    "app.jobs.worker",
+    "app.jobs.url_job",
+    "app.jobs.runners",
+    "app.jobs.retries",
+    "app.jobs.summary_step",
+    "app.sources.download",
+    "app.sources.cloud",
+    "app.sources.youtube",
 )
 
 
 # ---------------------------------------------------------------- one JobStopped class
+
 
 @pytest.mark.parametrize("module_name", JOBSTOPPED_HOLDERS)
 def test_jobstopped_is_the_one_class_in_every_module(ws, module_name):
@@ -42,6 +50,7 @@ def test_jobstopped_and_ytblocked_are_unrelated_classes():
 
 
 # ---------------------------------------------------------------- YouTube block, cookies and the waiting queue
+
 
 @pytest.mark.usefixtures("_isolate")
 def test_err_text_strips_all_color_codes(ws):

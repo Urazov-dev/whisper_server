@@ -7,6 +7,7 @@ err_text: error text without yt-dlp ANSI codes. No dependencies (only re).
 Easy to break: JobStopped and YtBlocked must stay the SAME objects: app/jobs and the test facade import them
 from app.errors.job_errors instead of defining them again, otherwise except JobStopped stops catching a stop from the LLM.
 """
+
 import re
 
 
@@ -20,8 +21,11 @@ class YtBlocked(RuntimeError):
 
     def __init__(self, need_cookies):
         self.need_cookies = need_cookies
-        super().__init__("YouTube блокирует запросы, cookies не подключены" if need_cookies else
-                         "YouTube блокирует запросы, cookies не помогли: войдите в YouTube заново")
+        super().__init__(
+            "YouTube блокирует запросы, cookies не подключены"
+            if need_cookies
+            else "YouTube блокирует запросы, cookies не помогли: войдите в YouTube заново"
+        )
 
 
 def err_text(e):

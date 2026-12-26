@@ -8,6 +8,7 @@ Depends on: app.sources.download, app.sources.link_items, app.sources.youtube, a
 Easy to break: decode_url and decode_ytdlp_pipe are called as download.decode_url / youtube.decode_ytdlp_pipe
 (tests patch them in those modules); gdrive_direct and ytdlp_list — here/in youtube, patch in the owner module.
 """
+
 import html as htmllib
 import logging
 import re
@@ -16,19 +17,21 @@ import urllib.parse
 import requests
 
 from app.errors.job_errors import JobStopped
+from app.names.safe_names import name_part
 from app.sources import download, youtube
 from app.sources.download import BROWSER_UA, HTTP_TIMEOUT
-from app.names.safe_names import name_part
-from app.sources.link_items import is_media, check_item_limit
+from app.sources.link_items import check_item_limit, is_media
 
 log = logging.getLogger("whisper")
 
 
 GDRIVE_FOLDER_RE = re.compile(
-    r"(?:drive|docs)\.google\.com/(?:drive/(?:u/\d+/)?folders/|embeddedfolderview\?(?:[^#]*&)?id=)([\w-]{20,})")
+    r"(?:drive|docs)\.google\.com/(?:drive/(?:u/\d+/)?folders/|embeddedfolderview\?(?:[^#]*&)?id=)([\w-]{20,})"
+)
 GDRIVE_FILE_RE = re.compile(
     r"(?:drive|docs)\.google\.com/(?:file/d/|open\?(?:[^#]*&)?id=|uc\?(?:[^#]*&)?id=)([\w-]{20,})"
-    r"|drive\.usercontent\.google\.com/download\?(?:[^#]*&)?id=([\w-]{20,})")
+    r"|drive\.usercontent\.google\.com/download\?(?:[^#]*&)?id=([\w-]{20,})"
+)
 YADISK_RE = re.compile(r"https?://(?:disk\.yandex\.[a-z]+|disk\.360\.yandex\.[a-z]+|yadi\.sk)/", re.I)
 YADISK_API = "https://cloud-api.yandex.net/v1/disk/public/resources"
 GDRIVE_FOLDER_MIME = "application/vnd.google-apps.folder"
@@ -64,23 +67,28 @@ def gdrive_direct(fid):
                 raise RuntimeError("Google Drive: нет доступа к файлу — нужен доступ «Все, у кого есть ссылка»")
             raise RuntimeError(f"Google Drive: не удалось получить файл (HTTP {r.status_code})")
         action = htmllib.unescape(re.search(r'action="([^"]+)"', tag.group(0)).group(1))
-        form = page[tag.end():page.find("</form>", tag.end())]
-        params = {k: htmllib.unescape(v) for k, v in
-                  re.findall(r'<input[^>]*name="([^"]+)"[^>]*value="([^"]*)"', form)}
+        form = page[tag.end() : page.find("</form>", tag.end())]
+        params = {k: htmllib.unescape(v) for k, v in re.findall(r'<input[^>]*name="([^"]+)"[^>]*value="([^"]*)"', form)}
         url = action + ("&" if "?" in action else "?") + urllib.parse.urlencode(params)
     raise RuntimeError("Google Drive: не удалось подтвердить скачивание")
 
 
 GDRIVE_ENTRY_RE = re.compile(
     r'<div class="flip-entry" id="entry-([\w-]+)".*?<a href="([^"]*)".*?'
-    r'<div class="flip-entry-list-icon"><img src="([^"]*)".*?<div class="flip-entry-title">(.*?)</div>', re.S)
+    r'<div class="flip-entry-list-icon"><img src="([^"]*)".*?<div class="flip-entry-title">(.*?)</div>',
+    re.S,
+)
 
 
 def _gdrive_listing(folder_id):
     """(folder title, [(id, name, mime by icon, is_folder)]) — from the embeddedfolderview page
     (public, no key; the internal Drive API yt-dlp uses answers 400)."""
-    r = requests.get("https://drive.google.com/embeddedfolderview", params={"id": folder_id},
-                     headers={"User-Agent": BROWSER_UA}, timeout=HTTP_TIMEOUT)
+    r = requests.get(
+        "https://drive.google.com/embeddedfolderview",
+        params={"id": folder_id},
+        headers={"User-Agent": BROWSER_UA},
+        timeout=HTTP_TIMEOUT,
+    )
     if r.status_code in (403, 404) or "flip-entries" not in r.text:
         raise RuntimeError("Google Drive: папка недоступна — нужен доступ «Все, у кого есть ссылка»")
     m = re.search(r"<title>(.*?)</title>", r.text, re.S)
@@ -107,8 +115,15 @@ def gdrive_folder(fid, url):
                     seen.add(iid)
                     walk(_gdrive_listing(iid)[1], f"{prefix}{name}/", depth + 1)
             elif is_media(name, mime):
-                items.append({"rel": prefix + name, "kind": "gdrive", "id": iid, "mime": mime,
-                              "url": f"https://drive.google.com/file/d/{iid}"})
+                items.append(
+                    {
+                        "rel": prefix + name,
+                        "kind": "gdrive",
+                        "id": iid,
+                        "mime": mime,
+                        "url": f"https://drive.google.com/file/d/{iid}",
+                    }
+                )
                 check_item_limit(items)
 
     walk(entries, "", 0)
@@ -158,8 +173,15 @@ def yadisk_list(url):
     url, start = _ya_split(url)
     root = _ya_get("", url, start, limit=200)
     if root.get("type") == "file":
-        return None, [{"rel": name_part(root["name"]), "kind": "yadisk", "public_key": url, "path": start,
-                       "url": url + (start or "")}]
+        return None, [
+            {
+                "rel": name_part(root["name"]),
+                "kind": "yadisk",
+                "public_key": url,
+                "path": start,
+                "url": url + (start or ""),
+            }
+        ]
     items = []
 
     def walk(path, prefix, data, depth):
@@ -173,8 +195,15 @@ def yadisk_list(url):
                     if depth < 30:
                         walk(it["path"], f"{prefix}{name}/", _ya_get("", url, it["path"], limit=200), depth + 1)
                 elif it.get("media_type") in ("video", "audio") or is_media(name, it.get("mime_type")):
-                    items.append({"rel": prefix + name, "kind": "yadisk", "public_key": url,
-                                  "path": it["path"], "url": f"{url} :: {it['path']}"})
+                    items.append(
+                        {
+                            "rel": prefix + name,
+                            "kind": "yadisk",
+                            "public_key": url,
+                            "path": it["path"],
+                            "url": f"{url} :: {it['path']}",
+                        }
+                    )
                     check_item_limit(items)
             offset += len(batch)
             if not batch or offset >= emb.get("total", 0):
@@ -200,8 +229,15 @@ def list_url_items(url):
     if m:
         fid = m.group(1) or m.group(2)
         _u, name, _h = gdrive_direct(fid)
-        return None, [{"rel": name_part(name), "kind": "gdrive", "id": fid, "mime": "",
-                       "url": f"https://drive.google.com/file/d/{fid}"}]
+        return None, [
+            {
+                "rel": name_part(name),
+                "kind": "gdrive",
+                "id": fid,
+                "mime": "",
+                "url": f"https://drive.google.com/file/d/{fid}",
+            }
+        ]
     if YADISK_RE.match(url):
         return yadisk_list(url)
     return youtube.ytdlp_list(url)

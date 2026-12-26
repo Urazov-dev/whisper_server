@@ -1,4 +1,5 @@
 """app/sources/download.py: killable (process tree kill on stop, stage text), for_job, decode_url."""
+
 import re
 import subprocess
 import sys
@@ -57,6 +58,7 @@ def fake_clock(monkeypatch):
 
 
 # ---------------------------------------------------------------- jobs lock passed into the download adapter
+
 
 def test_stage_restore_is_written_under_the_given_lock():
     lock = threading.Lock()
@@ -172,6 +174,7 @@ def test_for_job_restores_state_when_body_raises():
 
 # ---------------------------------------------------------------- for_job per thread
 
+
 def test_for_job_is_per_thread():
     job_a, job_b = {"id": "ta"}, {"id": "tb"}
     seen, ready, done = {}, threading.Event(), threading.Event()
@@ -187,13 +190,14 @@ def test_for_job_is_per_thread():
         t = threading.Thread(target=other)
         t.start()
         assert ready.wait(5)
-        assert download._DL.job is job_a            # the other thread does not change this one
+        assert download._DL.job is job_a  # the other thread does not change this one
         done.set()
         t.join(5)
     assert seen == {"other": job_b, "other_after": None}
 
 
 # ---------------------------------------------------------------- stop while a link downloads
+
 
 @pytest.mark.usefixtures("isolated")
 def test_stop_kills_sleeping_child_quickly():
@@ -214,8 +218,9 @@ def test_stop_kills_grandchild_too(scripts, tmp_path):
     hb = tmp_path / "heartbeat.txt"
     job = dl_job()
     src_download._DL.job = job
-    parent = subprocess.Popen([sys.executable, scripts["tree"], str(hb), scripts["hb"]],
-                              stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    parent = subprocess.Popen(
+        [sys.executable, scripts["tree"], str(hb), scripts["hb"]], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL
+    )
     try:
         wait_until(lambda: hb.exists() and hb.stat().st_size > 3, msg="grandchild heartbeat")
         stop_later(job, 0.2)
@@ -452,6 +457,7 @@ def test_stop_during_retry_pause_is_JobStopped_without_second_attempt(monkeypatc
     def fn():
         calls.append(1)
         raise ConnectionError("timed out")
+
     stop_later(job, 0.3)
     t0 = time.monotonic()
     with pytest.raises(JobStopped):

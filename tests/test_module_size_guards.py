@@ -1,11 +1,11 @@
 """Size guards: no function in app/ longer than 60 lines, every module header (the module docstring) 5-10 lines.
 Offline: reads source files with ast only. The checkers are plain functions, so the edge cases (a 61-line
 function, a 4-line header, a header of a module without a docstring, a function with a nested def) run on temp files."""
+
 import ast
 from pathlib import Path
 
 import pytest
-
 
 REPO = Path(__file__).resolve().parent.parent
 
@@ -37,8 +37,12 @@ def long_functions(path, limit=MAX_FUNCTION_LINES):
 def header_lines(path):
     """Number of lines of the module docstring, or None when the module has no docstring."""
     tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
-    if not tree.body or not isinstance(tree.body[0], ast.Expr) or not isinstance(tree.body[0].value, ast.Constant) \
-            or not isinstance(tree.body[0].value.value, str):
+    if (
+        not tree.body
+        or not isinstance(tree.body[0], ast.Expr)
+        or not isinstance(tree.body[0].value, ast.Constant)
+        or not isinstance(tree.body[0].value.value, str)
+    ):
         return None
     node = tree.body[0]
     return node.end_lineno - node.lineno + 1
@@ -104,7 +108,7 @@ def test_module_without_docstring_is_reported(tmp_path):
 
 
 def test_string_that_is_not_first_statement_is_not_a_header(tmp_path):
-    p = _write(tmp_path, "import os\n\"\"\"not a header\"\"\"\n", "late.py")
+    p = _write(tmp_path, 'import os\n"""not a header"""\n', "late.py")
     assert header_problem(p) == "no module docstring"
 
 
@@ -126,7 +130,8 @@ def test_no_function_in_app_is_longer_than_60_lines():
 
 
 # package __init__.py files carry a short package note; the header rule is for modules (as in test_layer_headers)
-@pytest.mark.parametrize("path", [p for p in app_modules() if p.name != "__init__.py"],
-                         ids=lambda p: str(p.relative_to(REPO)))
+@pytest.mark.parametrize(
+    "path", [p for p in app_modules() if p.name != "__init__.py"], ids=lambda p: str(p.relative_to(REPO))
+)
 def test_module_header_is_5_to_10_lines(path):
     assert header_problem(path) is None

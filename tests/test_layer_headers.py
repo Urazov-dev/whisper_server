@@ -3,12 +3,12 @@ stay ASCII with CRLF (PowerShell 5.1), and web/app.js keeps its /* */ header. Of
 
 The checks are plain functions so the edge cases (empty __init__.py, a new module without a Layer line,
 a Layer line outside the docstring, an unknown layer word) run on temp files."""
+
 import ast
 import re
 from pathlib import Path
 
 import pytest
-
 
 REPO = Path(__file__).resolve().parent.parent
 
@@ -87,13 +87,16 @@ def test_module_without_docstring_fails(tmp_path):
     assert layer_problem(mod) == "no module docstring"
 
 
-@pytest.mark.parametrize("body", [
-    '"""Doc.\n\n# Layer: service\n"""\n',            # comment, not docstring text: docstring has no Layer line
-    '"""Doc."""\n# Layer: service\n',                # Layer line only in a comment after the docstring
-    '"""Layer: controller (not a known layer)."""\n',  # unknown layer word
-    '"""Layer: servicer (prefix of a known word)."""\n',  # word boundary: "service" must not match "servicer"
-    '"""Layer:service"""\n',                         # no space after the colon
-])
+@pytest.mark.parametrize(
+    "body",
+    [
+        '"""Doc.\n\n# Layer: service\n"""\n',  # comment, not docstring text: docstring has no Layer line
+        '"""Doc."""\n# Layer: service\n',  # Layer line only in a comment after the docstring
+        '"""Layer: controller (not a known layer)."""\n',  # unknown layer word
+        '"""Layer: servicer (prefix of a known word)."""\n',  # word boundary: "service" must not match "servicer"
+        '"""Layer:service"""\n',  # no space after the colon
+    ],
+)
 def test_bad_layer_line_fails(tmp_path, body):
     mod = tmp_path / "bad.py"
     mod.write_text(body, encoding="utf-8")
@@ -132,13 +135,16 @@ def test_new_module_in_app_tree_is_picked_up_and_fails(tmp_path):
     assert failing == ["fresh.py"]
 
 
-@pytest.mark.parametrize("data, expected", [
-    (b"# caf\xc3\xa9\r\n", ["non-ASCII byte"]),
-    (b"# plain\n", ["not CRLF on every line"]),
-    (b"# mixed\r\nline\n", ["not CRLF on every line"]),
-    (b"", ["not CRLF on every line"]),
-    (b"# ok\r\n", []),
-])
+@pytest.mark.parametrize(
+    "data, expected",
+    [
+        (b"# caf\xc3\xa9\r\n", ["non-ASCII byte"]),
+        (b"# plain\n", ["not CRLF on every line"]),
+        (b"# mixed\r\nline\n", ["not CRLF on every line"]),
+        (b"", ["not CRLF on every line"]),
+        (b"# ok\r\n", []),
+    ],
+)
 def test_powershell_rules_edge_cases(tmp_path, data, expected):
     ps1 = tmp_path / "x.ps1"
     ps1.write_bytes(data)

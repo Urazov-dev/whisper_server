@@ -1,4 +1,5 @@
 """app/config.py: logging is set up by an explicit call, the quiet polling filter."""
+
 import json
 import logging
 import os
@@ -8,33 +9,57 @@ from pathlib import Path
 
 import pytest
 
-
 REPO = Path(__file__).resolve().parent.parent
 
 
-_OWN_KEYS = ("HOST", "PORT", "LOG_FILE", "STATE_FILE", "INBOX_DIR", "COOKIES_FILE", "WHISPER_ENV_FILE",
-             "DEVICE", "COMPUTE_TYPE", "API_KEY", "LLM_URL")
+_OWN_KEYS = (
+    "HOST",
+    "PORT",
+    "LOG_FILE",
+    "STATE_FILE",
+    "INBOX_DIR",
+    "COOKIES_FILE",
+    "WHISPER_ENV_FILE",
+    "DEVICE",
+    "COMPUTE_TYPE",
+    "API_KEY",
+    "LLM_URL",
+)
 
 
 def _child_env(tmp_path, **extra):
     env = {k: v for k, v in os.environ.items() if k not in _OWN_KEYS and not k.startswith(("LLM_", "SUMMARY_"))}
-    env.update(INBOX_DIR=str(tmp_path / "inbox"), STATE_FILE=str(tmp_path / "state.json"), COOKIES_FILE="",
-               DEVICE="cpu", COMPUTE_TYPE="int8", API_KEY="", LLM_URL="http://127.0.0.1:0",
-               WHISPER_ENV_FILE=str(tmp_path / "none.env"))
+    env.update(
+        INBOX_DIR=str(tmp_path / "inbox"),
+        STATE_FILE=str(tmp_path / "state.json"),
+        COOKIES_FILE="",
+        DEVICE="cpu",
+        COMPUTE_TYPE="int8",
+        API_KEY="",
+        LLM_URL="http://127.0.0.1:0",
+        WHISPER_ENV_FILE=str(tmp_path / "none.env"),
+    )
     env.update(extra)
     return env
 
 
 def _run(code, cwd, env):
-    r = subprocess.run([sys.executable, "-c", code, str(REPO)], cwd=str(cwd), env=env,
-                       capture_output=True, encoding="utf-8", errors="replace", timeout=300)
+    r = subprocess.run(
+        [sys.executable, "-c", code, str(REPO)],
+        cwd=str(cwd),
+        env=env,
+        capture_output=True,
+        encoding="utf-8",
+        errors="replace",
+        timeout=300,
+    )
     assert r.returncode == 0, r.stderr[-2000:]
     line = [ln for ln in r.stdout.splitlines() if ln.startswith("RESULT ")]
     assert line, r.stdout[-1000:]
-    return json.loads(line[-1][len("RESULT "):])
+    return json.loads(line[-1][len("RESULT ") :])
 
 
-_IMPORT_PROBE = r'''
+_IMPORT_PROBE = r"""
 import json, logging, sys
 sys.path.insert(0, sys.argv[1])
 from app import config
@@ -44,10 +69,10 @@ print("RESULT " + json.dumps({
     "access_filters": [type(f).__name__ for f in access.filters],
     "log_file": config.LOG_FILE,
 }))
-'''
+"""
 
 
-_SETUP_PROBE = r'''
+_SETUP_PROBE = r"""
 import json, logging, sys
 sys.path.insert(0, sys.argv[1])
 from app import config
@@ -62,7 +87,7 @@ print("RESULT " + json.dumps({
     "root_level": root.level,
     "polling_filters": sum(1 for f in access.filters if isinstance(f, config._QuietPolling)),
 }))
-'''
+"""
 
 
 def _record(msg, args=None):
@@ -72,6 +97,7 @@ def _record(msg, args=None):
 @pytest.fixture
 def quiet_filter():
     from app import config
+
     return config._QuietPolling()
 
 
@@ -114,8 +140,15 @@ def test_setup_logging_with_empty_log_file_is_console_only(tmp_path):
 def test_setup_logging_log_file_in_missing_folder_fails_loudly(tmp_path):
     # RotatingFileHandler does not create parent folders: a bad LOG_FILE is a startup error, not silence
     bad = tmp_path / "no" / "such" / "dir" / "x.log"
-    r = subprocess.run([sys.executable, "-c", _SETUP_PROBE, str(REPO)], cwd=str(tmp_path),
-                       env=_child_env(tmp_path, LOG_FILE=str(bad)), capture_output=True, encoding="utf-8", errors="replace", timeout=300)
+    r = subprocess.run(
+        [sys.executable, "-c", _SETUP_PROBE, str(REPO)],
+        cwd=str(tmp_path),
+        env=_child_env(tmp_path, LOG_FILE=str(bad)),
+        capture_output=True,
+        encoding="utf-8",
+        errors="replace",
+        timeout=300,
+    )
     assert r.returncode != 0
     assert "FileNotFoundError" in r.stderr or "No such file" in r.stderr
 
@@ -136,4 +169,4 @@ def test_quiet_polling_keeps_other_requests_and_unquoted_text(quiet_filter):
     assert quiet_filter.filter(_record('127.0.0.1 - "POST /v1/local/transcribe HTTP/1.1" 200')) is True
     assert quiet_filter.filter(_record('127.0.0.1 - "GET /docs HTTP/1.1" 200')) is True
     assert quiet_filter.filter(_record("GET /v1/jobs without quotes")) is True  # quotes are part of the pattern
-    assert quiet_filter.filter(_record("Пришёл запрос \"GET /health\" от клиента")) is False
+    assert quiet_filter.filter(_record('Пришёл запрос "GET /health" от клиента')) is False

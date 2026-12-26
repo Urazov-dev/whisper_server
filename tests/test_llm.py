@@ -1,4 +1,5 @@
 """app/summary/llm.py: the llama-server client — ensure, chat stream, unload, VRAM hand-over (server faked)."""
+
 import importlib
 import io
 import itertools
@@ -17,7 +18,6 @@ import app.summary.llm as llm_mod
 from app.errors.job_errors import JobStopped
 from app.jobs import runners, summary_step, worker as worker_mod
 from helpers import META, _segs, fine_progress, llm_srv, make_job_summary, settle_llm
-
 
 MODULE = "app.summary.llm"
 
@@ -80,10 +80,11 @@ def closed_port():
 
 # ---------------------------------------------------------------- batch summaries (variant A)
 
+
 def test_free_vram_after_external_stop_resets_flag(llm_srv):
     llm_mod.llm.ensure(full_gpu=True)
     assert llm_mod.llm.full_gpu
-    llm_srv.models = None                          # the model was stopped from outside: the port is silent
+    llm_srv.models = None  # the model was stopped from outside: the port is silent
     llm_srv.scripts.clear()
     llm_mod.llm.free_vram_for_whisper()
     assert llm_mod.llm.full_gpu is False
@@ -92,7 +93,7 @@ def test_free_vram_after_external_stop_resets_flag(llm_srv):
 
 def test_free_vram_after_other_profile_took_port_resets_flag(llm_srv):
     llm_mod.llm.ensure(full_gpu=True)
-    llm_srv.models = ["qwen-coder"]                # another profile on the port: our model is unloaded
+    llm_srv.models = ["qwen-coder"]  # another profile on the port: our model is unloaded
     llm_srv.scripts.clear()
     llm_mod.llm.free_vram_for_whisper()
     assert llm_mod.llm.full_gpu is False
@@ -106,7 +107,7 @@ def test_free_vram_waits_for_busy_model_then_unloads(llm_srv, monkeypatch):
     threading.Timer(0.8, lambda: setattr(llm_srv, "busy", False)).start()
     t0 = time.monotonic()
     llm_mod.llm.free_vram_for_whisper()
-    assert time.monotonic() - t0 >= 0.5                          # waited until the model was free
+    assert time.monotonic() - t0 >= 0.5  # waited until the model was free
     assert llm_srv.scripts == [llm_srv.STOP] and not llm_mod.llm.full_gpu
 
 
@@ -122,14 +123,14 @@ def test_free_vram_silent_server_resets_flag_after_retries(llm_srv, monkeypatch)
     monkeypatch.setattr(llm_mod, "LLM_SILENT_SECONDS", 0.6)
     llm_mod.llm.ensure(full_gpu=True)
     llm_srv.scripts.clear()
-    llm_srv.models = None                                        # the server does not answer
+    llm_srv.models = None  # the server does not answer
     llm_mod.llm.free_vram_for_whisper()
     assert not llm_mod.llm.full_gpu and llm_srv.scripts == []
 
 
 def test_failed_start_with_model_up_keeps_full_gpu_flag(llm_srv):
     llm_srv.models = None
-    llm_srv.start_code = 1                                       # the script returned an error, but the server came up
+    llm_srv.start_code = 1  # the script returned an error, but the server came up
     with pytest.raises(RuntimeError):
         llm_mod.llm.ensure(full_gpu=True)
     assert llm_mod.llm.full_gpu
@@ -151,26 +152,50 @@ def test_free_vram_short_silence_is_not_treated_as_stopped(llm_srv, monkeypatch)
 _HOME = r"D:\Инструменты\llama cpp"  # a space and Cyrillic letters, as on a real Windows profile
 
 
-@pytest.mark.parametrize("env, start, stop", [
-    ({"LLAMA_HOME": _HOME}, os.path.join(_HOME, "scripts", START_NAME), os.path.join(_HOME, "scripts", STOP_NAME)),
-    ({"LLAMA_HOME": "D:\\llama\\"}, "D:\\llama\\scripts\\" + START_NAME, "D:\\llama\\scripts\\" + STOP_NAME),
-    ({}, os.path.join(DEFAULT_HOME, "scripts", START_NAME), os.path.join(DEFAULT_HOME, "scripts", STOP_NAME)),
-    ({"LLAMA_HOME": ""}, os.path.join(DEFAULT_HOME, "scripts", START_NAME),
-     os.path.join(DEFAULT_HOME, "scripts", STOP_NAME)),
-    ({"LLAMA_HOME": "   "}, os.path.join(DEFAULT_HOME, "scripts", START_NAME),
-     os.path.join(DEFAULT_HOME, "scripts", STOP_NAME)),
-    ({"LLAMA_HOME": r"D:\llama", "LLM_START_SCRIPT": r"E:\custom\start.ps1", "LLM_STOP_SCRIPT": r"E:\custom\stop.ps1"},
-     r"E:\custom\start.ps1", r"E:\custom\stop.ps1"),
-    ({"LLAMA_HOME": r"D:\llama", "LLM_START_SCRIPT": r"E:\custom\start.ps1"},
-     r"E:\custom\start.ps1", os.path.join(r"D:\llama", "scripts", STOP_NAME)),
-    ({"LLAMA_HOME": r"D:\llama", "LLM_STOP_SCRIPT": r"E:\custom\stop.ps1"},
-     os.path.join(r"D:\llama", "scripts", START_NAME), r"E:\custom\stop.ps1"),
-])
+@pytest.mark.parametrize(
+    "env, start, stop",
+    [
+        ({"LLAMA_HOME": _HOME}, os.path.join(_HOME, "scripts", START_NAME), os.path.join(_HOME, "scripts", STOP_NAME)),
+        ({"LLAMA_HOME": "D:\\llama\\"}, "D:\\llama\\scripts\\" + START_NAME, "D:\\llama\\scripts\\" + STOP_NAME),
+        ({}, os.path.join(DEFAULT_HOME, "scripts", START_NAME), os.path.join(DEFAULT_HOME, "scripts", STOP_NAME)),
+        (
+            {"LLAMA_HOME": ""},
+            os.path.join(DEFAULT_HOME, "scripts", START_NAME),
+            os.path.join(DEFAULT_HOME, "scripts", STOP_NAME),
+        ),
+        (
+            {"LLAMA_HOME": "   "},
+            os.path.join(DEFAULT_HOME, "scripts", START_NAME),
+            os.path.join(DEFAULT_HOME, "scripts", STOP_NAME),
+        ),
+        (
+            {
+                "LLAMA_HOME": r"D:\llama",
+                "LLM_START_SCRIPT": r"E:\custom\start.ps1",
+                "LLM_STOP_SCRIPT": r"E:\custom\stop.ps1",
+            },
+            r"E:\custom\start.ps1",
+            r"E:\custom\stop.ps1",
+        ),
+        (
+            {"LLAMA_HOME": r"D:\llama", "LLM_START_SCRIPT": r"E:\custom\start.ps1"},
+            r"E:\custom\start.ps1",
+            os.path.join(r"D:\llama", "scripts", STOP_NAME),
+        ),
+        (
+            {"LLAMA_HOME": r"D:\llama", "LLM_STOP_SCRIPT": r"E:\custom\stop.ps1"},
+            os.path.join(r"D:\llama", "scripts", START_NAME),
+            r"E:\custom\stop.ps1",
+        ),
+    ],
+)
 def test_llama_home_and_script_paths(reload_llm, env, start, stop):
     mod = reload_llm(**env)
     assert (mod.LLM_START_SCRIPT, mod.LLM_STOP_SCRIPT) == (start, stop)
 
+
 # ---------------------------------------------------------------- summaries through the text model
+
 
 def test_ensure_model_loaded_sends_nothing(ws, llm_srv):
     llm_mod.llm.ensure()
@@ -257,9 +282,15 @@ def test_chat_joins_deltas_and_strips(ws, llm_srv):
 
 def test_chat_ignores_noise_lines(ws, llm_srv):
     llm_srv.reply = ["Ответ"]
-    llm_srv.after_reply = [": keep-alive", "event: ping", "data: {не json", 'data: {"choices": []}',
-                           'data: {"choices": [{"delta": null}]}', 'data: {"choices": [{"delta": {"content": null}}]}',
-                           ""]
+    llm_srv.after_reply = [
+        ": keep-alive",
+        "event: ping",
+        "data: {не json",
+        'data: {"choices": []}',
+        'data: {"choices": [{"delta": null}]}',
+        'data: {"choices": [{"delta": {"content": null}}]}',
+        "",
+    ]
     assert llm_mod.llm.chat([{"role": "user", "content": "x"}]) == "Ответ"
 
 
@@ -416,12 +447,14 @@ def test_unload_between_ensure_and_chat_must_not_kill_summary(ws, llm_srv, monke
     real_n_ctx = llm_mod.llm.n_ctx
 
     def n_ctx_with_neighbour_unload():
-        llm_mod.llm.unload_if_idle()          # the background unload slipped in between ensure() and chat()
+        llm_mod.llm.unload_if_idle()  # the background unload slipped in between ensure() and chat()
         return real_n_ctx()
 
     monkeypatch.setattr(llm_mod.llm, "n_ctx", n_ctx_with_neighbour_unload)
     job = make_job_summary(ws, tmp_path)
-    paths = summary_step.job_summary(job, runners.render("md", _segs(), SimpleNamespace(duration=4.0, language="ru"), META), tmp_path, "lec", "x")
+    paths = summary_step.job_summary(
+        job, runners.render("md", _segs(), SimpleNamespace(duration=4.0, language="ru"), META), tmp_path, "lec", "x"
+    )
     assert "summary_error" not in job
     assert [Path(p).name for p in paths] == ["summary_lec.md"]
 
@@ -458,6 +491,7 @@ def test_unload_rechecks_profile_before_stop(ws, llm_srv, monkeypatch):
         r = orig()
         llm_srv.models = ["qwen-vision"]
         return r
+
     monkeypatch.setattr(llm_mod.llm, "busy", busy_then_switch)
     assert llm_mod.llm.unload_if_idle() is False
     assert llm_srv.scripts == []
@@ -469,7 +503,7 @@ def test_ensure_full_gpu_restarts_idle_model_once(llm_srv):
     assert llm_srv.start_args == [llm_mod.LLM_BATCH_ARGS] and llm_mod.llm.full_gpu
     llm_mod.llm.ensure(full_gpu=True)
     llm_mod.llm.ensure()
-    assert llm_srv.scripts == [llm_srv.STOP, llm_srv.START]     # already in the right mode — no restarts
+    assert llm_srv.scripts == [llm_srv.STOP, llm_srv.START]  # already in the right mode — no restarts
 
 
 def test_ensure_full_gpu_does_not_restart_busy_model(llm_srv):
@@ -492,7 +526,7 @@ def test_ensure_plain_start_has_no_extra_args(llm_srv):
 
 def test_free_vram_for_whisper_unloads_only_full_gpu_model(llm_srv):
     llm_mod.llm.free_vram_for_whisper()
-    assert llm_srv.scripts == []                                # normal mode: both models fit
+    assert llm_srv.scripts == []  # normal mode: both models fit
     llm_mod.llm.ensure(full_gpu=True)
     llm_srv.scripts.clear()
     llm_mod.llm.free_vram_for_whisper()
@@ -511,13 +545,14 @@ def test_free_vram_for_whisper_busy_model_logs_and_keeps_flag(llm_srv, caplog, m
 
 # ---------------------------------------------------------------- summary progress, summary language, rerun of finished jobs
 
+
 @pytest.mark.usefixtures("llm_srv")
 def test_chat_reports_every_20_pieces_capped_at_095(ws, llm_srv, monkeypatch):
     fine_progress(ws, monkeypatch, expected=100)
     llm_srv.reply = ["w"] * 200
     seen = []
     llm_mod.llm.chat([{"role": "user", "content": "x"}], progress=seen.append)
-    assert len(seen) == 10                       # every 20 chunks
+    assert len(seen) == 10  # every 20 chunks
     assert seen[:4] == pytest.approx([0.2, 0.4, 0.6, 0.8])
     assert seen[-1] == 0.95 and max(seen) <= 0.95  # the bar does not reach 100 without an answer
     assert seen == sorted(seen)
@@ -546,6 +581,7 @@ def test_chat_progress_callback_exception_is_not_swallowed_silently(ws, llm_srv,
 
     def boom(f):
         raise ValueError("progress boom")
+
     with pytest.raises(ValueError, match="progress boom"):
         llm_mod.llm.chat([{"role": "user", "content": "x"}], progress=boom)
     assert llm_mod.llm.active == 0  # the busy counter went back
@@ -553,12 +589,15 @@ def test_chat_progress_callback_exception_is_not_swallowed_silently(ws, llm_srv,
 
 # ---------------------------------------------------------------- truncated model answers
 
+
 @pytest.mark.parametrize("finish", ["length", "stop"])
 def test_chat_checks_finish_reason(ws, monkeypatch, finish):
     settle_llm()  # a job thread of an earlier test may still be inside chat()
-    lines = [{"choices": [{"delta": {"content": "текст"}, "finish_reason": None}]},
-             {"choices": [{"delta": {}, "finish_reason": finish}]},
-             {"choices": [], "usage": {}}]
+    lines = [
+        {"choices": [{"delta": {"content": "текст"}, "finish_reason": None}]},
+        {"choices": [{"delta": {}, "finish_reason": finish}]},
+        {"choices": [], "usage": {}},
+    ]
     raw = "".join(f"data: {json.dumps(x)}\n\n" for x in lines) + "data: [DONE]\n\n"
     monkeypatch.setattr(llm_mod.urllib.request, "urlopen", lambda *a, **k: io.BytesIO(raw.encode()))
     if finish == "stop":
@@ -575,7 +614,7 @@ def test_shared_server_is_used_but_never_stopped_or_restarted(llm_srv):
     llm_srv.models, llm_srv.shared, llm_srv.n_ctx = ["qwen-coder", "qwen-text", "qwen-vision"], True, 65536
     llm_mod.llm.ensure()
     llm_mod.llm.ensure(full_gpu=True)
-    llm_mod.llm.full_gpu = True                                 # left from the time before the shared server
+    llm_mod.llm.full_gpu = True  # left from the time before the shared server
     assert llm_mod.llm.unload_if_idle() is False
     llm_mod.llm.full_gpu = True
     llm_mod.llm.free_vram_for_whisper()

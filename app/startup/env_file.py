@@ -6,6 +6,7 @@ and lines without "=" skipped; surrounding spaces and double quotes stripped.
 Used by: whisper_server.prepare(). Depends on: nothing in app.
 Easy to break: environment variables win (setdefault, also when set to ""); a comment after a value is part of it.
 """
+
 import os
 
 

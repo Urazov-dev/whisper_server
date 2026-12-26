@@ -8,6 +8,7 @@ Depends on: nothing in app.
 Easy to break: the write goes through _replace (tests patch it here, never the global os.replace: background
 threads save the state too); on Windows the target is briefly held by an antivirus/indexer, hence the retries.
 """
+
 import json
 import os
 import time

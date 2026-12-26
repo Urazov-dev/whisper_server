@@ -1,4 +1,5 @@
 """app/results/render.py: the transcript .md layout — paragraphs, blocks, header, line index."""
+
 import re
 from types import SimpleNamespace
 
@@ -8,7 +9,6 @@ from app import config
 from app.results import render as render_mod
 from app.results.render import _md_body, _md_head, _md_index_rows, _md_paragraphs, render_md
 from helpers import DE_SEGS, UK_SEGS, llm_srv
-
 
 ROW = re.compile(r"^\| (\d+)–(\d+) \| (.+) \|$")
 
@@ -57,9 +57,14 @@ def _texts(paras):
 
 # ---------------------------------------------------------------- md layout
 
+
 def test_index_rows_start_on_heading_lines_for_three_blocks():
-    segs = [seg(0, 5, "первая фраза"), seg(300, 305, "вторая фраза"),
-            seg(650, 655, "третья фраза"), seg(1250, 1255, "четвёртая")]
+    segs = [
+        seg(0, 5, "первая фраза"),
+        seg(300, 305, "вторая фраза"),
+        seg(650, 655, "третья фраза"),
+        seg(1250, 1255, "четвёртая"),
+    ]
     text = render_md(segs, info(1300), meta())
     rows = index_rows(text)
     assert [r[2] for r in rows] == ["00:00:00–00:10:00", "00:10:00–00:20:00", "00:20:00–00:21:40"]
@@ -69,8 +74,13 @@ def test_index_rows_start_on_heading_lines_for_three_blocks():
 def test_index_rows_still_exact_with_optional_header_lines():
     # languages line, language_mode, prompt and hotwords lines change the head length
     segs = [seg(0, 4, "Hello there everyone"), seg(10, 14, "привет всем"), seg(700, 704, "и снова hello")]
-    m = meta(source_url="https://example.invalid/v", language_mode="multi",
-             prompt_source="whisper_prompt.txt", hotwords_source="whisper_hotwords.txt", title="Курс")
+    m = meta(
+        source_url="https://example.invalid/v",
+        language_mode="multi",
+        prompt_source="whisper_prompt.txt",
+        hotwords_source="whisper_hotwords.txt",
+        title="Курс",
+    )
     text = render_md(segs, info(800), m)
     assert "languages: " in text and "language_mode: multi" in text and "source_path:" not in text
     assert_rows_point_at_real_lines(text)
@@ -177,8 +187,8 @@ def test_md_body_inserts_blank_line_before_each_new_block_heading():
 def test_md_body_tags_paragraph_only_when_language_differs_from_main():
     paras = _md_paragraphs([seg(0, 1, "hello"), seg(1.1, 2, "мир")], 600)
     body, _ = _md_body(paras, 600, 10, "en")
-    assert "**[00:00:00]** hello" in body      # main language "en": no tag
-    assert "**[00:00:01] [ru]** мир" in body   # other language: tagged
+    assert "**[00:00:00]** hello" in body  # main language "en": no tag
+    assert "**[00:00:01] [ru]** мир" in body  # other language: tagged
 
 
 def test_md_body_timestamp_uses_first_segment_start_of_paragraph():
@@ -235,12 +245,16 @@ def test_render_md_is_deterministic_for_same_segments(duration):
     segs = [seg(0, 2, "раз"), seg(3, 5, "two")]
     a = render_md(segs, info(duration), meta())
     b = render_md(segs, info(duration), meta())
-    strip = lambda t: "\n".join(l for l in t.split("\n") if not l.startswith("transcribed:"))
+
+    def strip(t):
+        return "\n".join(l for l in t.split("\n") if not l.startswith("transcribed:"))
+
     assert strip(a) == strip(b)
     assert render_mod.render("md", segs, info(duration), meta()).startswith("---\n")
 
 
 # ---------------------------------------------------------------- summary progress, summary language, rerun of finished jobs
+
 
 @pytest.mark.usefixtures("llm_srv")
 def test_main_language_cyrillic_other_than_ru_keeps_whisper_code(ws):

@@ -7,6 +7,7 @@ Used by: app.api (path_kind), app.jobs.local_submit. Depends on: nothing from ap
 Easy to break: find_hint must not climb above stop_dir; hint files are read as utf-8-sig (BOM from Notepad),
 whitespace collapsed into single spaces.
 """
+
 from pathlib import Path
 
 

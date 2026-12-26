@@ -3,6 +3,7 @@
 Everything works on tmp_path. The replace and the retry pause are faked inside state_file only
 (a fake module object): the global time.sleep and os.replace are never patched, because background
 threads of the test session use them too (see PROJECT_CONTEXT.md §14)."""
+
 import json
 import os
 from datetime import datetime
@@ -65,12 +66,15 @@ def test_read_jobs_missing_jobs_key_returns_empty_list(tmp_path):
     assert state_file.read_jobs(str(path)) == []
 
 
-@pytest.mark.parametrize("content", [
-    "{not json",
-    "",
-    "   ",
-    '{"version": 1, "jobs": [',
-])
+@pytest.mark.parametrize(
+    "content",
+    [
+        "{not json",
+        "",
+        "   ",
+        '{"version": 1, "jobs": [',
+    ],
+)
 def test_read_jobs_broken_json_raises(tmp_path, content):
     path = tmp_path / "jobs_state.json"
     path.write_text(content, encoding="utf-8")
@@ -90,14 +94,14 @@ def test_read_jobs_top_level_list_raises(tmp_path):
     # a JSON list has no .get(): the file is broken for this adapter and must raise (not return jobs)
     path = tmp_path / "jobs_state.json"
     path.write_text("[1, 2, 3]", encoding="utf-8")
-    with pytest.raises(Exception):
+    with pytest.raises(Exception):  # noqa: B017 - any error will do
         state_file.read_jobs(str(path))
 
 
 def test_read_jobs_top_level_null_raises(tmp_path):
     path = tmp_path / "jobs_state.json"
     path.write_text("null", encoding="utf-8")
-    with pytest.raises(Exception):
+    with pytest.raises(Exception):  # noqa: B017 - any error will do
         state_file.read_jobs(str(path))
 
 
@@ -333,11 +337,14 @@ def test_read_decode_error_is_value_error_and_not_retried(monkeypatch, fake_time
     assert fake_time.sleeps == []
 
 
-@pytest.mark.parametrize("raw", [
-    b"\xff\xfe{\x00",                                       # UTF-16 LE start, not UTF-8
-    b'{"version": 1, "jobs": [{"id": "\xd0"}]}',            # truncated multi-byte sequence inside a value
-    b'{"version": 1, "jobs": [], "note": "\x80\x81"}',      # stray continuation bytes
-])
+@pytest.mark.parametrize(
+    "raw",
+    [
+        b"\xff\xfe{\x00",  # UTF-16 LE start, not UTF-8
+        b'{"version": 1, "jobs": [{"id": "\xd0"}]}',  # truncated multi-byte sequence inside a value
+        b'{"version": 1, "jobs": [], "note": "\x80\x81"}',  # stray continuation bytes
+    ],
+)
 def test_read_invalid_utf8_raises_value_error(tmp_path, raw):
     path = tmp_path / "jobs_state.json"
     path.write_bytes(raw)
@@ -381,7 +388,10 @@ def test_set_aside_picks_a_free_name_in_the_same_second(tmp_path, monkeypatch):
     for text in ("first", "second", "third"):
         path.write_text(text, encoding="utf-8")
         names.append(Path(state_file.set_aside(str(path))).name)
-    assert names == ["jobs_state.json.locked-20261210-030405", "jobs_state.json.locked-20261210-030405_2",
-                     "jobs_state.json.locked-20261210-030405_3"]
+    assert names == [
+        "jobs_state.json.locked-20261210-030405",
+        "jobs_state.json.locked-20261210-030405_2",
+        "jobs_state.json.locked-20261210-030405_3",
+    ]
     assert (tmp_path / names[0]).read_text(encoding="utf-8") == "first"
     assert not path.exists()

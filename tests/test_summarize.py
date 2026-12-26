@@ -1,4 +1,5 @@
 """app/summary/summarize.py: prompts, part splitting, truncated answers, the section index, file writing."""
+
 import contextlib
 import importlib
 import json
@@ -16,12 +17,13 @@ import app.summary.summarize as summ
 from app.summary import summarize
 from helpers import fine_progress, llm_srv
 
-
 ws = importlib.import_module("server_facade")
 
 
-ROW = re.compile(r"^\| \[(?P<h>.+?)\]\(#(?P<a>[^)]+)\) \| (?P<s>\d+)–(?P<e>\d+) \| (?P<about>.*) \| "
-                 r"\[\[#(?P<o>.+)\]\] \|$")
+ROW = re.compile(
+    r"^\| \[(?P<h>.+?)\]\(#(?P<a>[^)]+)\) \| (?P<s>\d+)–(?P<e>\d+) \| (?P<about>.*) \| "
+    r"\[\[#(?P<o>.+)\]\] \|$"
+)
 
 
 FENCE = re.compile(r"^\s*(```|~~~)")
@@ -152,47 +154,58 @@ def transcript(n):
 
 # ---------------------------------------------------------------- renamed helpers on plain data
 
-@pytest.mark.parametrize("text, expected", [
-    ("---\nlanguage: ru\n---\nbody", "ru"),
-    ("---\r\nlanguage: en\r\n---\r\n", "en"),
-    ("---\nlanguage: he-IL\n---", "he-IL"),
-    ("no frontmatter at all", None),
-    ("x" * 2500 + "\nlanguage: de\n", None),
-    ("", None),
-])
+
+@pytest.mark.parametrize(
+    "text, expected",
+    [
+        ("---\nlanguage: ru\n---\nbody", "ru"),
+        ("---\r\nlanguage: en\r\n---\r\n", "en"),
+        ("---\nlanguage: he-IL\n---", "he-IL"),
+        ("no frontmatter at all", None),
+        ("x" * 2500 + "\nlanguage: de\n", None),
+        ("", None),
+    ],
+)
 def test_md_language_reads_frontmatter(text, expected):
     assert summarize.md_language(text) == expected
 
 
-@pytest.mark.parametrize("value, expected", [
-    ("ru", "ru"),
-    ("en", "en"),
-    ("he", "en"),
-    ("de", "en"),
-    (None, "en"),
-    ("", "en"),
-])
+@pytest.mark.parametrize(
+    "value, expected",
+    [
+        ("ru", "ru"),
+        ("en", "en"),
+        ("he", "en"),
+        ("de", "en"),
+        (None, "en"),
+        ("", "en"),
+    ],
+)
 def test_summary_prompt_lang_falls_back_to_english(value, expected):
     assert summarize.summary_prompt_lang(value) == expected
 
 
-@pytest.mark.parametrize("value, expected", [
-    ("ru", "ru"),
-    ("en", "en"),
-    ("  RU\n", "ru"),          # stripped and lower-cased
-    ("En", "en"),
-    ("auto", "auto"),
-    ("", "auto"),
-    (None, "auto"),
-    ("de", "auto"),            # not a summary language: the language of the recording
-    ("ru-RU", "auto"),         # only the exact codes count
-    (5, "auto"),               # not a string
-])
+@pytest.mark.parametrize(
+    "value, expected",
+    [
+        ("ru", "ru"),
+        ("en", "en"),
+        ("  RU\n", "ru"),  # stripped and lower-cased
+        ("En", "en"),
+        ("auto", "auto"),
+        ("", "auto"),
+        (None, "auto"),
+        ("de", "auto"),  # not a summary language: the language of the recording
+        ("ru-RU", "auto"),  # only the exact codes count
+        (5, "auto"),  # not a string
+    ],
+)
 def test_summary_target_is_ru_en_else_auto(value, expected):
     assert summarize.summary_target(value) == expected
 
 
 # ---------------------------------------------------------------- summaries through the text model
+
 
 def test_chunk_short_text_is_one_part(ws):
     assert summ._chunk_text("короткий текст", 100) == ["короткий текст"]
@@ -206,7 +219,7 @@ def test_chunk_packs_paragraphs_under_limit_without_losing_any(ws):
     paras = [f"абзац {i} " + "я" * 21 for i in range(6)]  # 30 characters each
     chunks = summ._chunk_text("\n\n".join(paras), 100)
     assert all(len(c) <= 100 for c in chunks)
-    assert len(chunks) == 2                        # three paragraphs per part: 30+2+30+2+30 = 94
+    assert len(chunks) == 2  # three paragraphs per part: 30+2+30+2+30 = 94
     assert [p for c in chunks for p in c.split("\n\n")] == paras
 
 
@@ -265,9 +278,9 @@ def test_summarize_multi_part_map_then_merge(ws, llm_srv, monkeypatch):
     llm_srv.n_ctx = None  # the limit is SUMMARY_CHUNK_CHARS as is
     md = "\n\n".join(f"абзац {i:02d} " + "ж" * 81 for i in range(5))  # 90 characters each
     out = ws.summarize_md(md, "en")
-    assert out.count("Тезисы готовы") == 4         # shared sections + three parts, nothing lost
+    assert out.count("Тезисы готовы") == 4  # shared sections + three parts, nothing lost
     reqs = [b["messages"][1]["content"] for _, b in llm_srv.requests]
-    assert len(reqs) == 4                          # 3 parts of 2+2+1 paragraphs and a merge
+    assert len(reqs) == 4  # 3 parts of 2+2+1 paragraphs and a merge
     assert "This is part 1 of 3" in reqs[0] and "This is part 3 of 3" in reqs[2]
     merge = reqs[3]
     assert merge.startswith(summ.SUMMARY_PROMPTS["en"]["merge"])
@@ -280,7 +293,9 @@ def test_summarize_limit_from_n_ctx(ws, llm_srv, monkeypatch):
     monkeypatch.setattr(summ, "_chunk_text", lambda text, limit: (seen.append(limit), real(text, limit))[1])
     llm_srv.n_ctx = 8192
     ws.summarize_md("коротко")
-    assert seen == [int((8192 - llm_mod.LLM_MAX_TOKENS - 1500) * 2.5)]  # (8192 - 4096 - 1500) * 2.5 = 6490 with the default settings
+    assert seen == [
+        int((8192 - llm_mod.LLM_MAX_TOKENS - 1500) * 2.5)
+    ]  # (8192 - 4096 - 1500) * 2.5 = 6490 with the default settings
 
 
 def test_summarize_small_n_ctx_has_floor_of_4000(ws, llm_srv, monkeypatch):
@@ -397,6 +412,7 @@ def test_write_one_megabyte_summary(ws, tmp_path):
 
 # ---------------------------------------------------------------- summary section index
 
+
 def test_basic_index_table_and_labels():
     out = run("## Overview\n> about the talk\nbody one\n\n## Key points\n- [00:01:00] point\n")
     lines = out.split("\n")
@@ -410,9 +426,7 @@ def test_basic_index_table_and_labels():
 
 
 def test_ranges_consistent_with_trailing_blank_lines_and_subheadings():
-    text = ("## A\n> first\ntext\n\n\n### sub\nmore\n\n\n"
-            "## B\n\n> second\n- item\n   \n\t\n"
-            "## C\nlast line\n\n")
+    text = "## A\n> first\ntext\n\n\n### sub\nmore\n\n\n## B\n\n> second\n- item\n   \n\t\n## C\nlast line\n\n"
     check_index(run(text), expect_rows=3)
 
 
@@ -434,12 +448,15 @@ def test_h1_inside_section_is_not_a_section():
     assert "Big" not in [r["h"] for r in rows]
 
 
-@pytest.mark.parametrize("text", [
-    "## Only one\nbody",
-    "no headings at all",
-    "",
-    "##Glued\n###Deeper\n#  Single hash\n",
-])
+@pytest.mark.parametrize(
+    "text",
+    [
+        "## Only one\nbody",
+        "no headings at all",
+        "",
+        "##Glued\n###Deeper\n#  Single hash\n",
+    ],
+)
 def test_fewer_than_two_sections_keeps_old_format(text):
     out = run(text)
     assert out == f"# Summary: lec.mp3\n\n{text.strip()}\n"
@@ -524,25 +541,28 @@ def test_four_space_indented_fence_is_not_a_fence():
     assert [r["h"] for r in parse_rows(out)] == ["A", "B"]
 
 
-@pytest.mark.parametrize("heading, anchor", [
-    ("Hello World", "hello-world"),
-    ("Общие выводы", "общие-выводы"),
-    ("Ёжик в тумане", "ёжик-в-тумане"),
-    ("שלום עולם", "שלום-עולם"),
-    ("Pros & Cons!", "pros-cons"),
-    ("Ключевые тезисы: 2025 (итог)", "ключевые-тезисы-2025-итог"),
-    ("Part-2 of 3", "part-2-of-3"),
-    ("Hyphen - dash", "hyphen---dash"),
-    ("Ça va? Oui!", "ça-va-oui"),
-    ("Apostrophe's test", "apostrophes-test"),
-    ("Curly ’quote’", "curly-quote"),
-    ("Brackets (x)", "brackets-x"),
-    ("Digits 2024 and 42", "digits-2024-and-42"),
-    ("2–4 предложения", "2-4-предложения"),
-    ("Emoji 🚀 here", "emoji-here"),
-    ("Snake_case name", "snake-case-name"),
-    ("Version 3.0.1 — beta", "version-301-beta"),
-])
+@pytest.mark.parametrize(
+    "heading, anchor",
+    [
+        ("Hello World", "hello-world"),
+        ("Общие выводы", "общие-выводы"),
+        ("Ёжик в тумане", "ёжик-в-тумане"),
+        ("שלום עולם", "שלום-עולם"),
+        ("Pros & Cons!", "pros-cons"),
+        ("Ключевые тезисы: 2025 (итог)", "ключевые-тезисы-2025-итог"),
+        ("Part-2 of 3", "part-2-of-3"),
+        ("Hyphen - dash", "hyphen---dash"),
+        ("Ça va? Oui!", "ça-va-oui"),
+        ("Apostrophe's test", "apostrophes-test"),
+        ("Curly ’quote’", "curly-quote"),
+        ("Brackets (x)", "brackets-x"),
+        ("Digits 2024 and 42", "digits-2024-and-42"),
+        ("2–4 предложения", "2-4-предложения"),
+        ("Emoji 🚀 here", "emoji-here"),
+        ("Snake_case name", "snake-case-name"),
+        ("Version 3.0.1 — beta", "version-301-beta"),
+    ],
+)
 def test_slug_matches_github_algorithm(heading, anchor):
     out = run(f"## {heading}\nbody\n## Other\nbody")
     rows = check_index(out, expect_rows=2)
@@ -604,15 +624,18 @@ def test_repeated_overview_from_summary_parts_is_deduplicated():
     assert len({r["a"] for r in rows}) == 4
 
 
-@pytest.mark.parametrize("raw", [
-    "A | B [c] #d: `e` *f* _g_",
-    "Pipe | in table",
-    "[[wiki]] link",
-    "[Link text](https://example.com/a?b=1)",
-    "Backslash \\ here",
-    "Trailing hashes ###",
-    "Colon: and; semicolons",
-])
+@pytest.mark.parametrize(
+    "raw",
+    [
+        "A | B [c] #d: `e` *f* _g_",
+        "Pipe | in table",
+        "[[wiki]] link",
+        "[Link text](https://example.com/a?b=1)",
+        "Backslash \\ here",
+        "Trailing hashes ###",
+        "Colon: and; semicolons",
+    ],
+)
 def test_special_characters_in_heading_do_not_break_the_row(raw):
     out = run(sec((raw, "a"), ("Other", "b")))
     rows = check_index(out, expect_rows=2)
@@ -759,8 +782,7 @@ def test_write_summary_md_has_index_txt_and_json_do_not(out_dir):
 def test_write_summary_md_single_section_is_old_format(out_dir):
     text = sec(("Only", "a"))
     ws.write_summary(text, out_dir, "one", ["md"], "en", "one.mp3")
-    assert (out_dir / "summary_one.md").read_text(encoding="utf-8") == \
-        f"# Summary: one.mp3\n\n{text}\n"
+    assert (out_dir / "summary_one.md").read_text(encoding="utf-8") == f"# Summary: one.mp3\n\n{text}\n"
 
 
 def test_write_summary_no_suitable_format_falls_back_to_md_with_index(out_dir):
@@ -781,6 +803,7 @@ def test_write_summary_ru_uses_ru_title_and_labels(out_dir):
 def test_write_summary_index_failure_falls_back_to_old_format(out_dir, monkeypatch, caplog):
     def boom(*a, **k):
         raise ValueError("boom")
+
     monkeypatch.setattr(summ, "add_index", boom)
     text = sec(("A", "a"), ("B", "b"))
     with caplog.at_level("ERROR"):
@@ -814,6 +837,7 @@ def test_concurrent_add_index_calls_are_independent():
                 results.append(run(text))
         except Exception as e:  # noqa: BLE001
             errors.append(e)
+
     threads = [threading.Thread(target=worker) for _ in range(8)]
     for t in threads:
         t.start()
@@ -825,7 +849,7 @@ def test_concurrent_add_index_calls_are_independent():
 
 def test_parts_then_merge_produce_one_consistent_index(out_dir, monkeypatch):
     monkeypatch.setattr(summ, "SUMMARY_CHUNK_CHARS", 4000)
-    md = ("\n\n".join(f"Абзац {i} " + "слово " * 120 for i in range(12)))
+    md = "\n\n".join(f"Абзац {i} " + "слово " * 120 for i in range(12))
     part1 = sec(("Начало", "p1 тезис [00:01:00]"))
     part2 = sec(("Середина", "p2 тезис [00:20:00]"))
     part3 = sec(("Конец", "p3 тезис [00:40:00]"))
@@ -843,13 +867,13 @@ def test_parts_then_merge_produce_one_consistent_index(out_dir, monkeypatch):
 
 def test_parts_with_concatenated_duplicates_are_numbered(out_dir):
     # if the merge failed and parts stuck together: repeated headings get numbers instead of breaking links
-    joined = "\n---\n".join([sec(("Overview", "p1"), ("Тезисы", "t1")),
-                             sec(("Overview", "p2"), ("Тезисы", "t2"))])
+    joined = "\n---\n".join([sec(("Overview", "p1"), ("Тезисы", "t1")), sec(("Overview", "p2"), ("Тезисы", "t2"))])
     rows = check_index(run(joined, lang="ru"), expect_rows=4)
     assert len({r["a"] for r in rows}) == 4
 
 
 # ---------------------------------------------------------------- summary progress, summary language, rerun of finished jobs
+
 
 @pytest.mark.usefixtures("llm_srv")
 def test_summarize_single_part_progress_monotonic_in_unit_range(ws, llm_srv, monkeypatch):
@@ -871,10 +895,10 @@ def test_summarize_multi_part_progress_spreads_over_calls_monotonic(ws, llm_srv,
     seen = []
     ws.summarize_md(f"{para}\n\n{para}\n\n{para}", "ru", progress=seen.append)
     assert len(llm_srv.requests) == 4
-    assert len(seen) == 4 * 3                      # 3 reports per request (20, 40, 60 chunks)
-    assert seen == sorted(seen)                    # monotonic across request boundaries
+    assert len(seen) == 4 * 3  # 3 reports per request (20, 40, 60 chunks)
+    assert seen == sorted(seen)  # monotonic across request boundaries
     assert all(0 < f < 1 for f in seen)
-    assert seen[-1] > 0.75                         # the last request (merge) — the top quarter
+    assert seen[-1] > 0.75  # the last request (merge) — the top quarter
 
 
 @pytest.mark.usefixtures("llm_srv")
@@ -889,7 +913,7 @@ def test_summarize_other_language_asks_model_for_that_language(ws, llm_srv, lang
     ws.summarize_md("text", lang)
     sys_msg = llm_srv.requests[-1][1]["messages"][0]["content"]
     assert f"(ISO code '{lang}')" in sys_msg
-    assert "You write thesis-style summaries" in sys_msg       # the prompt set — English
+    assert "You write thesis-style summaries" in sys_msg  # the prompt set — English
 
 
 @pytest.mark.usefixtures("llm_srv")
@@ -900,6 +924,7 @@ def test_summarize_russian_has_no_iso_hint(ws, llm_srv):
 
 
 # ---------------------------------------------------------------- truncated model answers
+
 
 @pytest.mark.parametrize("n,chunk", [(40, 60000), (200, 30000)])
 def test_truncated_parts_are_split_and_nothing_is_lost(ws, monkeypatch, n, chunk):
@@ -923,7 +948,7 @@ def test_always_truncated_is_bounded_and_drops_broken_line(ws, monkeypatch):
 
 
 def test_merge_request_fits_limit(ws, monkeypatch):
-    fake = FakeLLM(ws, 10 ** 6)
+    fake = FakeLLM(ws, 10**6)
     monkeypatch.setattr(llm_mod, "llm", fake)
     monkeypatch.setattr(summ, "SUMMARY_CHUNK_CHARS", 1000)
     out = ws.summarize_md(transcript(300), "ru")

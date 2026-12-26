@@ -7,13 +7,14 @@ Depends on: app.jobs.store, app.jobs.summary_step, app.jobs.runners (enter_summa
 app.results.result_files, app.summary.summarize.
 Easy to break: the result is summary_<name>.<format> next to the .md (a same-named one is overwritten).
 """
+
 import logging
 import uuid
 from pathlib import Path
 
-from app.results import result_files
-from app.jobs import runners, store, summary_step
 from app.clock.timestamps import now_iso
+from app.jobs import runners, store, summary_step
+from app.results import result_files
 from app.summary.summarize import md_language, summary_prompt_lang, summary_target
 
 log = logging.getLogger("whisper")
@@ -47,13 +48,35 @@ def read_md(path):
 def enqueue_md_summary(md_path, out_dir, summary_lang="auto", deferred=False):
     md = Path(md_path)
     job = {
-        "id": uuid.uuid4().hex[:8], "kind": "md", "path": str(md), "status": "queued", "progress": 0,
-        "stage": "", "model": None, "language": None, "task": "summary", "prompt": None,
-        "prompt_source": None, "hotwords": None, "hotwords_source": None, "vad_filter": False,
-        "formats": ["md"], "output_dir": str(out_dir), "overwrite": False, "outputs": [], "duration": None,
-        "error": None, "created": now_iso(), "started": None, "finished": None, "source": "web",
-        "batched": False, "resumed": 0,
-        "summary": True, "summary_lang": summary_prompt_lang(summary_target(summary_lang)), "summary_outputs": [],
+        "id": uuid.uuid4().hex[:8],
+        "kind": "md",
+        "path": str(md),
+        "status": "queued",
+        "progress": 0,
+        "stage": "",
+        "model": None,
+        "language": None,
+        "task": "summary",
+        "prompt": None,
+        "prompt_source": None,
+        "hotwords": None,
+        "hotwords_source": None,
+        "vad_filter": False,
+        "formats": ["md"],
+        "output_dir": str(out_dir),
+        "overwrite": False,
+        "outputs": [],
+        "duration": None,
+        "error": None,
+        "created": now_iso(),
+        "started": None,
+        "finished": None,
+        "source": "web",
+        "batched": False,
+        "resumed": 0,
+        "summary": True,
+        "summary_lang": summary_prompt_lang(summary_target(summary_lang)),
+        "summary_outputs": [],
         "summary_target": summary_target(summary_lang),
     }
     if deferred:
@@ -71,8 +94,16 @@ def run_md_job(job):
         runners.enter_summary_phase(job)
     job.pop("summary_error", None)
     # summary language: the one asked for (summary_target); with "auto" — from the .md header (language:), else en
-    outputs = summary_step.job_summary(job, text, Path(job["output_dir"]), md.stem, md.name, base=0, span=100,
-                                detected=md_language(text) or job.get("summary_lang"))
+    outputs = summary_step.job_summary(
+        job,
+        text,
+        Path(job["output_dir"]),
+        md.stem,
+        md.name,
+        base=0,
+        span=100,
+        detected=md_language(text) or job.get("summary_lang"),
+    )
     if not outputs:  # a summary-only job has no other result — this is a job error
         raise RuntimeError(job.pop("summary_error", None) or "саммари не сделано")
     job.pop("summary_deferred", None)

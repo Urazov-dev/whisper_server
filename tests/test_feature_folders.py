@@ -3,12 +3,12 @@ no cycle (sources never import jobs), pure modules import no I/O, store imports 
 
 The checks are plain functions so the edge cases (a cycle of three folders, a __init__ with code, an empty
 docstring, a stale import written as text) run on synthetic input."""
+
 import ast
 import re
 from pathlib import Path
 
 import pytest
-
 
 REPO = Path(__file__).resolve().parent.parent
 
@@ -16,8 +16,18 @@ REPO = Path(__file__).resolve().parent.parent
 APP = REPO / "app"
 
 
-FEATURE_FOLDERS = ("jobs", "results", "sources", "summary", "transcription", "files", "clock", "startup",
-                   "errors", "names")
+FEATURE_FOLDERS = (
+    "jobs",
+    "results",
+    "sources",
+    "summary",
+    "transcription",
+    "files",
+    "clock",
+    "startup",
+    "errors",
+    "names",
+)
 
 
 def find_cycle(graph):
@@ -29,7 +39,7 @@ def find_cycle(graph):
         stack.append(node)
         for nxt in sorted(graph.get(node, ())):
             if state.get(nxt) == 1:
-                return stack[stack.index(nxt):] + [nxt]
+                return stack[stack.index(nxt) :] + [nxt]
             if nxt not in state:
                 cycle = visit(nxt)
                 if cycle:
@@ -96,8 +106,9 @@ def package_problem(path):
     if not tree.body:
         return "no statements (comments only)"
     first = tree.body[0]
-    is_doc = (isinstance(first, ast.Expr) and isinstance(first.value, ast.Constant)
-              and isinstance(first.value.value, str))
+    is_doc = (
+        isinstance(first, ast.Expr) and isinstance(first.value, ast.Constant) and isinstance(first.value.value, str)
+    )
     if not is_doc:
         return "no docstring"
     if not (ast.get_docstring(tree) or "").strip():
@@ -137,8 +148,10 @@ def abs_imports(source, package=""):
 
 
 def calls_open(source):
-    return any(isinstance(n, ast.Call) and isinstance(n.func, ast.Name) and n.func.id == "open"
-               for n in ast.walk(ast.parse(source)))
+    return any(
+        isinstance(n, ast.Call) and isinstance(n.func, ast.Name) and n.func.id == "open"
+        for n in ast.walk(ast.parse(source))
+    )
 
 
 JOBS_DIR = REPO / "app" / "jobs"
@@ -160,8 +173,21 @@ def _imports(path):
 SOURCES = REPO / "app" / "sources"
 
 
-FORBIDDEN_IN_SERVICE = {"subprocess", "os", "threading", "requests", "urllib", "socket", "http", "shutil",
-                        "tempfile", "time", "yt_dlp", "faster_whisper", "numpy"}
+FORBIDDEN_IN_SERVICE = {
+    "subprocess",
+    "os",
+    "threading",
+    "requests",
+    "urllib",
+    "socket",
+    "http",
+    "shutil",
+    "tempfile",
+    "time",
+    "yt_dlp",
+    "faster_whisper",
+    "numpy",
+}
 
 
 STORE_FORBIDDEN_PREFIXES = ("app.summary", "app.errors", "app.results.render")
@@ -192,8 +218,9 @@ def resolved_imports(tree):
 
 
 def defines(tree, name):
-    return any(isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)) and n.name == name
-               for n in ast.walk(tree))
+    return any(
+        isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)) and n.name == name for n in ast.walk(tree)
+    )
 
 
 def loads(tree, name):
@@ -235,14 +262,14 @@ def store_violations(tree):
 
 # ---------------------------------------------------------------- feature folders
 
+
 def test_feature_folders_exist_with_init():
     for folder in FEATURE_FOLDERS:
         assert (APP / folder / "__init__.py").is_file(), folder
 
 
 def test_every_app_folder_with_code_is_a_package():
-    folders = [p for p in APP.iterdir() if p.is_dir() and p.name != "__pycache__"
-               and any(p.rglob("*.py"))]
+    folders = [p for p in APP.iterdir() if p.is_dir() and p.name != "__pycache__" and any(p.rglob("*.py"))]
     assert len(folders) >= len(FEATURE_FOLDERS)  # the real tree, not an empty glob
     assert [p.name for p in folders if not (p / "__init__.py").is_file()] == []
 
@@ -252,26 +279,32 @@ def test_package_init_is_docstring_only(rel):
     assert package_problem(REPO / rel) is None
 
 
-@pytest.mark.parametrize("source,reason", [
-    ("", "empty file"),
-    ("   \n\n", "empty file"),
-    ("# just a comment\n", "no statements (comments only)"),
-    ("x = 1\n", "no docstring"),
-    ('"""   """\n', "empty docstring"),
-    ('"""Doc."""\nx = 1\n', "code after the docstring"),
-    ('"""Doc."""\nimport os\n', "code after the docstring"),
-])
+@pytest.mark.parametrize(
+    "source,reason",
+    [
+        ("", "empty file"),
+        ("   \n\n", "empty file"),
+        ("# just a comment\n", "no statements (comments only)"),
+        ("x = 1\n", "no docstring"),
+        ('"""   """\n', "empty docstring"),
+        ('"""Doc."""\nx = 1\n', "code after the docstring"),
+        ('"""Doc."""\nimport os\n', "code after the docstring"),
+    ],
+)
 def test_package_problem_flags_bad_markers(tmp_path, source, reason):
     path = tmp_path / "__init__.py"
     path.write_text(source, encoding="utf-8")
     assert package_problem(path) == reason
 
 
-@pytest.mark.parametrize("source", [
-    '"""Один абзац.\n\nLayer: none."""\n',
-    '"""Doc with CRLF."""\r\n',
-    '"""Emoji ✓ and Hebrew שלום."""\n',
-])
+@pytest.mark.parametrize(
+    "source",
+    [
+        '"""Один абзац.\n\nLayer: none."""\n',
+        '"""Doc with CRLF."""\r\n',
+        '"""Emoji ✓ and Hebrew שלום."""\n',
+    ],
+)
 def test_package_problem_accepts_docstring_only(tmp_path, source):
     path = tmp_path / "__init__.py"
     path.write_bytes(source.encode("utf-8"))
@@ -302,13 +335,16 @@ def test_no_folder_imports_transport_layer():
     assert bad == []
 
 
-@pytest.mark.parametrize("graph,expected", [
-    ({"a": {"b"}, "b": {"c"}, "c": {"a"}}, ["a", "b", "c", "a"]),
-    ({"a": {"a"}}, ["a", "a"]),
-    ({"a": {"b"}, "b": set()}, None),
-    ({}, None),
-    ({"a": {"b", "c"}, "b": {"c"}, "c": set()}, None),
-])
+@pytest.mark.parametrize(
+    "graph,expected",
+    [
+        ({"a": {"b"}, "b": {"c"}, "c": {"a"}}, ["a", "b", "c", "a"]),
+        ({"a": {"a"}}, ["a", "a"]),
+        ({"a": {"b"}, "b": set()}, None),
+        ({}, None),
+        ({"a": {"b", "c"}, "b": {"c"}, "c": set()}, None),
+    ],
+)
 def test_find_cycle_on_synthetic_graphs(graph, expected):
     assert find_cycle(graph) == expected
 
@@ -319,8 +355,7 @@ def test_app_import_refs_resolves_relative_and_bare_app_imports(tmp_path):
     (pkg / "sources").mkdir()
     (pkg / "jobs" / "__init__.py").write_text('"""Doc."""\n', encoding="utf-8")
     (pkg / "sources" / "__init__.py").write_text('"""Doc."""\n', encoding="utf-8")
-    (pkg / "jobs" / "a.py").write_text("from ..sources import download\nfrom app import sources\n",
-                                       encoding="utf-8")
+    (pkg / "jobs" / "a.py").write_text("from ..sources import download\nfrom app import sources\n", encoding="utf-8")
     (pkg / "sources" / "b.py").write_text("import app.jobs.store\n", encoding="utf-8")
     graph = folder_graph(pkg)
     assert graph == {"jobs": {"sources"}, "sources": {"jobs"}}
@@ -328,6 +363,7 @@ def test_app_import_refs_resolves_relative_and_bare_app_imports(tmp_path):
 
 
 # ---------------------------------------------------------------- pure modules import no I/O
+
 
 def test_names_module_imports_only_pathlib_and_no_io():
     text = (APP / "names" / "safe_names.py").read_text(encoding="utf-8")
@@ -354,6 +390,7 @@ def test_files_folder_does_not_import_sources_or_jobs():
 
 # ---------------------------------------------------------------- jobs modules import direction
 
+
 def test_runners_does_not_import_url_job_or_retries():
     mods, _ = _imports(JOBS_DIR / "runners.py")
     assert "app.jobs.url_job" not in mods
@@ -367,6 +404,7 @@ def test_retries_imports_nothing_from_app_jobs():
 
 # ---------------------------------------------------------------- sources import direction
 
+
 def test_link_items_has_no_io_or_adapter_imports():
     mods, _ = _imports(SOURCES / "link_items.py")
     bad = sorted(m for m in mods if m.split(".")[0] in FORBIDDEN_IN_SERVICE)
@@ -375,8 +413,11 @@ def test_link_items_has_no_io_or_adapter_imports():
 
 def test_link_items_does_not_import_jobs_or_sources_adapters():
     mods, _ = _imports(SOURCES / "link_items.py")
-    bad = sorted(m for m in mods if m.startswith(("app.jobs", "app.sources.download", "app.sources.cloud",
-                                                  "app.sources.youtube")))
+    bad = sorted(
+        m
+        for m in mods
+        if m.startswith(("app.jobs", "app.sources.download", "app.sources.cloud", "app.sources.youtube"))
+    )
     assert bad == []
 
 
@@ -388,11 +429,14 @@ def test_download_does_not_import_cloud_or_youtube_no_cycle():
 
 # ---------------------------------------------------------------- store imports no service
 
+
 def test_store_violations_flags_service_import_forms():
-    for src in ("from app.summary.summarize import write_summary\n",
-                "from app import errors\n",
-                "from app.results import render\n",
-                "import app.summary.summarize\n"):
+    for src in (
+        "from app.summary.summarize import write_summary\n",
+        "from app import errors\n",
+        "from app.results import render\n",
+        "import app.summary.summarize\n",
+    ):
         assert store_violations(parse_text(src)), src
 
 

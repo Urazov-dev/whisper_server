@@ -1,4 +1,5 @@
 """app/startup/cuda_dlls.py: NVIDIA bin folders are added to the DLL search path."""
+
 import os
 from pathlib import Path
 
@@ -11,6 +12,7 @@ from helpers import clean_env, entry
 @pytest.mark.skipif(os.name != "nt", reason="CUDA DLL folders are Windows only")
 def test_add_nvidia_dll_dirs_registers_bin_folders(entry, tmp_path, monkeypatch, clean_env):
     import site
+
     sp = tmp_path / "site"
     (sp / "nvidia" / "cublas" / "bin").mkdir(parents=True)
     (sp / "nvidia" / "cudnn" / "bin").mkdir(parents=True)

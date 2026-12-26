@@ -4,6 +4,7 @@ suffix, write_zip entry names and extra entries, prune_empty_dirs boundaries (st
 outside the storage, nested empty folders, folder with a file, traversal), wiring checks (the job modules do
 no file I/O themselves; AST). Offline: only tmp_path is used; no thread or
 network is touched. Application bugs are marked xfail(strict=True) with the BUG prefix."""
+
 import ast
 import os
 import re
@@ -14,7 +15,6 @@ from pathlib import Path
 import pytest
 
 from app.results import result_files
-
 
 REPO = Path(__file__).resolve().parent.parent
 
@@ -54,8 +54,18 @@ CALLERS = [
 
 
 # Path / file methods that must go through app.results.result_files (exists / is_file / is_dir are allowed)
-FORBIDDEN_ATTRS = {"write_text", "read_text", "read_bytes", "write_bytes", "unlink", "mkdir", "stat",
-                   "lstat", "rmdir", "touch"}
+FORBIDDEN_ATTRS = {
+    "write_text",
+    "read_text",
+    "read_bytes",
+    "write_bytes",
+    "unlink",
+    "mkdir",
+    "stat",
+    "lstat",
+    "rmdir",
+    "touch",
+}
 
 
 def _io_problems(tree):
@@ -64,7 +74,9 @@ def _io_problems(tree):
     for node in ast.walk(tree):
         if isinstance(node, ast.Call):
             f = node.func
-            via_adapter = isinstance(f, ast.Attribute) and isinstance(f.value, ast.Name) and f.value.id == "result_files"
+            via_adapter = (
+                isinstance(f, ast.Attribute) and isinstance(f.value, ast.Name) and f.value.id == "result_files"
+            )
             if isinstance(f, ast.Attribute) and f.attr in FORBIDDEN_ATTRS and not via_adapter:
                 found.append(f".{f.attr}() at line {node.lineno}")
             if isinstance(f, ast.Name) and f.id == "open":

@@ -6,6 +6,7 @@ Depends on: app.config (API_KEY is read on every call — test patches apply).
 Used by: app.api and the feature routers (*_route.py); a separate module so routers do not import app.api
 (import cycle: app.api includes the routers).
 """
+
 from fastapi import HTTPException
 
 from app import config

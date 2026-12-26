@@ -30,7 +30,7 @@ Rebuild the index after edits: `python "<scripts>/update_manual_index.py" MANUAL
 | 590–621 | 17. Hints: prompt, hotwords, glossaries | How to tell Whisper about terms and names: parameters, glossary files in folders, limits. |
 | 622–692 | 18. Mode C — transcription by link | YouTube and other sites, playlists, Google Drive and Yandex Disk (files and folders with subfolders); video is not saved; a zip with the folder structure. |
 | 693–763 | 19. Summaries and page language | The "Summary" button: transcribe and write a bullet summary with the local model (llama-server, qwen-text); the EN/RU switch. |
-| 764–772 | 20. Developer tools | Index rebuild, stale doc references, review quote checks, tests. |
+| 764–773 | 20. Developer tools | Index rebuild, stale doc references, review quote checks, tests. |
 <!-- INDEX:END -->
 
 ## 1. Overview and files
@@ -770,3 +770,4 @@ The doc scripts come from the `dev-workflow` plugin (https://github.com/Urazov-d
 - `python "<scripts>/check_doc_refs.py" --root .` — finds names in backticks in `MANUAL.md` / `README.md` (and `PROJECT_CONTEXT.md` if present) that look like code (files, `snake_case`, `UPPER_CASE`, `CamelCase`, `name()`) but no longer exist in the repo. JSON output, exit code 1 if something is missing. History can be excluded with `<!-- docrefs:off -->` … `<!-- docrefs:on -->`; external names go into `.docrefs-ignore`.
 - `python "<scripts>/verify_quotes.py" REVIEW.md --root .` — checks that every review finding carries `Quote: <path> | <verbatim code line>` and that the line really is in the file. JSON output with a hint (closest line) on a miss.
 - Tests (offline, no GPU or network): `$env:PYTHONIOENCODING='utf-8'; python -m pytest -q tests`.
+- Lint and format: `python -m ruff check .` and `python -m ruff format --check .` (settings in `pyproject.toml`); `pip install -r requirements-test.txt` installs what tests and lint need. CI (`.github/workflows/ci.yml`) runs all three on pull requests and on `main`.

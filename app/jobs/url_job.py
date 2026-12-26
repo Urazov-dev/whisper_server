@@ -7,25 +7,26 @@ app.results.*, app.clock.timestamps, app.config, app.errors.job_errors.
 Easy to break: tests patch item_audio, list_url_items, render, _UrlRun, run_url_job HERE and enter_summary_phase /
 outputs_exist in runners; the order of steps and save_resume after each file define resuming.
 """
+
 import logging
 from datetime import datetime
 from pathlib import Path
 
 from app import config
-from app.results import result_files
-from app.transcription import transcribe as transcribe_mod
+from app.clock.timestamps import now_iso
 from app.errors.job_errors import JobStopped, YtBlocked, err_text
-from app.results.formats import OUTPUT_FORMATS
 from app.jobs import runners, store, summary_step
 from app.jobs.retries import with_retries
 from app.jobs.store import JOBS_LOCK, stop_check
-from app.clock.timestamps import now_iso
+from app.names.safe_names import name_part
+from app.results import result_files
+from app.results.formats import OUTPUT_FORMATS
 from app.results.render import language_shares, main_language, render
 from app.sources import download as src_download
 from app.sources.cloud import gdrive_audio, list_url_items, yadisk_audio
-from app.names.safe_names import name_part
 from app.sources.link_items import split_rel
 from app.sources.youtube import decode_ytdlp
+from app.transcription import transcribe as transcribe_mod
 
 log = logging.getLogger("whisper")
 
@@ -53,8 +54,12 @@ class _UrlRun:
         self.files_map, self.stems_map = dict(st.get("files", {})), dict(st.get("stems", {}))
         self.done_keys = set(st.get("done", []))
         self._drop_lost()
-        job.update(title=title or items[0].get("title") or items[0]["rel"], items_total=self.n,
-                   items_done=sum(_item_key(it) in self.done_keys for it in items), errors=[])
+        job.update(
+            title=title or items[0].get("title") or items[0]["rel"],
+            items_total=self.n,
+            items_done=sum(_item_key(it) in self.done_keys for it in items),
+            errors=[],
+        )
         self.root = self._open_root()
         self._load_written()
         self.total_dur, self.shares_acc = float(st.get("dur", 0.0)), dict(st.get("shares", {}))
@@ -88,26 +93,38 @@ class _UrlRun:
             root = result_files.unique_path(day_dir / name_part(job["title"])) if self.multi else day_dir
         result_files.ensure_dir(root)
         job["output_dir"] = str(root)
-        log.info("URL job %s: %d item(s) from %s%s", job["id"], self.n, job["path"],
-                 f", {job['items_done']} already done" if job["items_done"] else "")
+        log.info(
+            "URL job %s: %d item(s) from %s%s",
+            job["id"],
+            self.n,
+            job["path"],
+            f", {job['items_done']} already done" if job["items_done"] else "",
+        )
         return root
 
     def _load_written(self):
         st = self.st
         if self.files_map:
             self.written = [Path(x) for k in sorted(self.done_keys) for x in self.files_map.get(k, [])]
-            self.used = {(self.stems_map[k][0], self.stems_map[k][1].lower())
-                         for k in self.done_keys if k in self.stems_map}
+            self.used = {
+                (self.stems_map[k][0], self.stems_map[k][1].lower()) for k in self.done_keys if k in self.stems_map
+            }
         else:  # state without a per-item breakdown
             self.written = [Path(x) for x in st.get("written", []) if result_files.is_file(x)]
             self.used = {(u[0], u[1].lower()) for u in st.get("used", [])}
 
     def save_resume(self):
         # a whole new object (not an in-place edit) — save_jobs serialises it without races
-        self.job["resume"] = {"done": sorted(self.done_keys), "written": [str(x) for x in self.written],
-                              "used": [list(u) for u in self.used], "files": dict(self.files_map),
-                              "stems": dict(self.stems_map), "dur": self.total_dur,
-                              "shares": dict(self.shares_acc), "sum_todo": list(self.todo)}
+        self.job["resume"] = {
+            "done": sorted(self.done_keys),
+            "written": [str(x) for x in self.written],
+            "used": [list(u) for u in self.used],
+            "files": dict(self.files_map),
+            "stems": dict(self.stems_map),
+            "dur": self.total_dur,
+            "shares": dict(self.shares_acc),
+            "sum_todo": list(self.todo),
+        }
         store.save_jobs()
 
     def summarize_item(self, key, md_text, out_dir, stem, rel, i=0, detected=None):
@@ -141,16 +158,30 @@ class _UrlRun:
             if self.should_stop():
                 raise JobStopped()
             i, it = where.get(key, (None, None))
-            md = next((x for x in self.files_map.get(key, []) if x.endswith(".md")
-                       and not Path(x).name.startswith("summary_")), None)
-            if it is None or not md:  # the file is no longer in the list or .md was not requested (the summary was done at once)
+            md = next(
+                (
+                    x
+                    for x in self.files_map.get(key, [])
+                    if x.endswith(".md") and not Path(x).name.startswith("summary_")
+                ),
+                None,
+            )
+            if (
+                it is None or not md
+            ):  # the file is no longer in the list or .md was not requested (the summary was done at once)
                 self.todo.remove(key)
                 self.save_resume()
                 continue
             self.job["stage"] = f"делаю саммари: {it['rel']}"
-            self.summarize_item(key, result_files.read_text(md), Path(md).parent,
-                                self.stems_map.get(key, ["", Path(md).stem])[1], it["rel"], i,
-                                detected=self.langs.get(key))
+            self.summarize_item(
+                key,
+                result_files.read_text(md),
+                Path(md).parent,
+                self.stems_map.get(key, ["", Path(md).stem])[1],
+                it["rel"],
+                i,
+                detected=self.langs.get(key),
+            )
 
     def download(self, it, dl_stage):
         job = self.job
@@ -166,12 +197,23 @@ class _UrlRun:
         audio = with_retries(lambda: self.download(it, dl_stage), job, where)
         job["stage"] = f"распознаю: {where}"
         return transcribe_mod.transcribe_audio(
-            audio, job["model"], job["language"], job["task"], job["prompt"], job["vad_filter"],
+            audio,
+            job["model"],
+            job["language"],
+            job["task"],
+            job["prompt"],
+            job["vad_filter"],
             progress=lambda p, i=i: job.__setitem__(
-                "progress", int((i * 100 + p) / n / 2) if self.two_phase
-                else int((i * 100 + (p / 2 if job.get("summary") else p)) / n)),
-            label=f"job {job['id']} {where}", hotwords=job["hotwords"],
-            batched=job.get("batched", False), should_stop=self.should_stop)
+                "progress",
+                int((i * 100 + p) / n / 2)
+                if self.two_phase
+                else int((i * 100 + (p / 2 if job.get("summary") else p)) / n),
+            ),
+            label=f"job {job['id']} {where}",
+            hotwords=job["hotwords"],
+            batched=job.get("batched", False),
+            should_stop=self.should_stop,
+        )
 
     def _pick_stem(self, out_dir, rel_dir, stem):
         base_stem, k = stem, 2
@@ -189,10 +231,16 @@ class _UrlRun:
         out_dir = self.root / rel_dir if rel_dir else self.root
         result_files.ensure_dir(out_dir)
         stem = self._pick_stem(out_dir, rel_dir, stem)
-        meta = {"model": job["model"], "task": job["task"], "source": it["rel"],
-                "source_url": it.get("url"), "title": it.get("title"),
-                "language_mode": "multi" if job["language"] == "multi" else None,
-                "prompt_source": job["prompt_source"], "hotwords_source": job["hotwords_source"]}
+        meta = {
+            "model": job["model"],
+            "task": job["task"],
+            "source": it["rel"],
+            "source_url": it.get("url"),
+            "title": it.get("title"),
+            "language_mode": "multi" if job["language"] == "multi" else None,
+            "prompt_source": job["prompt_source"],
+            "hotwords_source": job["hotwords_source"],
+        }
         item_files = []
         for f in job["formats"]:
             p = out_dir / f"{stem}{OUTPUT_FORMATS[f]}"
@@ -214,8 +262,9 @@ class _UrlRun:
             self.langs[key] = main_language(segs, info)
         self.save_resume()
         if job.get("summary") and not self.two_phase:  # one file or no .md — summary at once, as before
-            self.summarize_item(key, render("md", segs, info, meta), out_dir, stem, it["rel"], i,
-                                detected=self.langs[key])
+            self.summarize_item(
+                key, render("md", segs, info, meta), out_dir, stem, it["rel"], i, detected=self.langs[key]
+            )
 
     def process_item(self, i, it):
         job, n = self.job, self.n
@@ -258,9 +307,16 @@ class _UrlRun:
             job["written_files"] = [str(p) for p in written]  # files in the folder — for ✕ "with files" and ↻
         tot = sum(self.shares_acc.values()) or 1
         shares = dict(sorted(((l, v / tot) for l, v in self.shares_acc.items()), key=lambda x: -x[1]))
-        job.update(status="done", progress=100, outputs=outputs, stage="", errors=self.errors,
-                   language=next(iter(shares), None), languages={l: round(v, 3) for l, v in shares.items()},
-                   duration=round(self.total_dur, 1))
+        job.update(
+            status="done",
+            progress=100,
+            outputs=outputs,
+            stage="",
+            errors=self.errors,
+            language=next(iter(shares), None),
+            languages={l: round(v, 3) for l, v in shares.items()},
+            duration=round(self.total_dur, 1),
+        )
 
 
 def run_url_job(job):

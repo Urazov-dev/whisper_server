@@ -1,4 +1,5 @@
 """app/transcription/models.py: ModelManager unload and the batched pipeline cache."""
+
 import threading
 
 from app.transcription import models as models_mod, transcribe as transcribe_mod
@@ -6,8 +7,7 @@ from helpers import AUDIO, _ws_module, tx
 
 
 def _slot(model=None, batched=None, active=0):
-    return {"model": model, "batched": batched, "active": active, "last_used": 0.0,
-            "load_lock": threading.Lock()}
+    return {"model": model, "batched": batched, "active": active, "last_used": 0.0, "load_lock": threading.Lock()}
 
 
 def test_unload_clears_model_and_batched_pipeline(_ws_module):

@@ -1,4 +1,5 @@
 """app/jobs/summary_step.py: job_summary (language, progress, errors, stop) and summary_lang_for."""
+
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -6,7 +7,7 @@ import pytest
 
 from app.errors.job_errors import JobStopped
 from app.jobs import runners, summary_step
-from helpers import DE_SEGS, META, Rec, UK_SEGS, _segs, fine_progress, llm_srv, make_job_summary
+from helpers import DE_SEGS, META, UK_SEGS, Rec, _segs, fine_progress, llm_srv, make_job_summary
 
 
 def plain_job(**kw):
@@ -18,6 +19,7 @@ def plain_job(**kw):
 
 def stub_model(monkeypatch, answer="Тезисы", error=None, record=None):
     """summarize_md stub: records (lang, job-progress at entry), reports progress 0.5, returns answer or raises."""
+
     def fake(md_text, lang, should_stop=None, progress=None, **kw):
         if record is not None:
             record.append({"lang": lang, "should_stop": should_stop, "progress": progress})
@@ -26,16 +28,20 @@ def stub_model(monkeypatch, answer="Тезисы", error=None, record=None):
         if error is not None:
             raise error
         return answer
+
     monkeypatch.setattr(summary_step, "summarize_md", fake)
 
 
 # ---------------------------------------------------------------- summaries through the text model
 
+
 def test_job_summary_start_failure_message_reaches_job(ws, llm_srv, tmp_path):
     llm_srv.models = None
     llm_srv.start_code = 5
     job = make_job_summary(ws, tmp_path)
-    summary_step.job_summary(job, runners.render("md", _segs(), SimpleNamespace(duration=4.0, language="ru"), META), tmp_path, "lec", "x")
+    summary_step.job_summary(
+        job, runners.render("md", _segs(), SimpleNamespace(duration=4.0, language="ru"), META), tmp_path, "lec", "x"
+    )
     assert "код 5" in job["summary_error"]
 
 
@@ -43,11 +49,14 @@ def test_job_summary_stop_in_stream_propagates(ws, llm_srv, tmp_path):
     job = make_job_summary(ws, tmp_path)
     llm_srv.before_stream = lambda: job.__setitem__("stop_requested", True)
     with pytest.raises(ws.JobStopped):
-        summary_step.job_summary(job, runners.render("md", _segs(), SimpleNamespace(duration=4.0, language="ru"), META), tmp_path, "lec", "x")
+        summary_step.job_summary(
+            job, runners.render("md", _segs(), SimpleNamespace(duration=4.0, language="ru"), META), tmp_path, "lec", "x"
+        )
     assert "summary_error" not in job
 
 
 # ---------------------------------------------------------------- summary progress, summary language, rerun of finished jobs
+
 
 @pytest.mark.usefixtures("llm_srv")
 @pytest.mark.parametrize("i, n", [(0, 1), (0, 2), (1, 2), (2, 3), (3, 4), (9, 10)])
@@ -122,24 +131,28 @@ def test_frontmatter_language_is_the_real_language_not_script_bucket(ws):
 
 # ---------------------------------------------------------------- summary step
 
-@pytest.mark.parametrize("detected, job_lang, expected", [
-    ("ru", "de", "ru"),              # the detected language wins over the job's
-    ("  RU ", None, "ru"),           # trimmed and lower-cased
-    ("auto", "de", "de"),            # "auto" is not a language: the job's one
-    ("multi", "fr", "fr"),           # "multi" likewise
-    ("AUTO", None, "en"),            # case-insensitive, and nothing else known: en
-    ("zh-hant", None, "zh-hant"),    # a region subtag is kept
-    ("pt-BR", None, "pt-br"),        # ... lower-cased
-    ("haw", None, "haw"),            # a 3-letter code
-    ("russian", "fr", "fr"),         # a word is not a code: falls back to the job's language
-    ("r", None, "en"),               # too short
-    ("e1", None, "en"),              # a digit is not allowed
-    ("ru-", None, "en"),             # a dangling subtag separator
-    ("ß", None, "en"),               # not ASCII letters
-    ("", "", "en"),                  # empty on both sides
-    (None, None, "en"),              # nothing known at all
-    ("ru\n", None, "ru"),            # a trailing newline is stripped
-])
+
+@pytest.mark.parametrize(
+    "detected, job_lang, expected",
+    [
+        ("ru", "de", "ru"),  # the detected language wins over the job's
+        ("  RU ", None, "ru"),  # trimmed and lower-cased
+        ("auto", "de", "de"),  # "auto" is not a language: the job's one
+        ("multi", "fr", "fr"),  # "multi" likewise
+        ("AUTO", None, "en"),  # case-insensitive, and nothing else known: en
+        ("zh-hant", None, "zh-hant"),  # a region subtag is kept
+        ("pt-BR", None, "pt-br"),  # ... lower-cased
+        ("haw", None, "haw"),  # a 3-letter code
+        ("russian", "fr", "fr"),  # a word is not a code: falls back to the job's language
+        ("r", None, "en"),  # too short
+        ("e1", None, "en"),  # a digit is not allowed
+        ("ru-", None, "en"),  # a dangling subtag separator
+        ("ß", None, "en"),  # not ASCII letters
+        ("", "", "en"),  # empty on both sides
+        (None, None, "en"),  # nothing known at all
+        ("ru\n", None, "ru"),  # a trailing newline is stripped
+    ],
+)
 def test_summary_lang_for_rules(detected, job_lang, expected):
     job = plain_job(language=job_lang) if job_lang is not None else plain_job()
     assert summary_step.summary_lang_for(job, detected) == expected
@@ -150,13 +163,16 @@ def test_summary_lang_for_job_without_language_key():
     assert summary_step.summary_lang_for({}, "uk") == "uk"
 
 
-@pytest.mark.parametrize("target, detected, job_lang, expected", [
-    ("ru", "de", "fr", "ru"),      # the asked language wins over the detected one and the job's
-    ("en", "ru", None, "en"),
-    ("auto", "de", None, "de"),    # "auto" keeps the old rule
-    ("junk", "ru", None, "ru"),    # anything not ru / en is "auto"
-    (None, "de", "fr", "de"),      # no field at all (job saved before the change): the old rule
-])
+@pytest.mark.parametrize(
+    "target, detected, job_lang, expected",
+    [
+        ("ru", "de", "fr", "ru"),  # the asked language wins over the detected one and the job's
+        ("en", "ru", None, "en"),
+        ("auto", "de", None, "de"),  # "auto" keeps the old rule
+        ("junk", "ru", None, "ru"),  # anything not ru / en is "auto"
+        (None, "de", "fr", "de"),  # no field at all (job saved before the change): the old rule
+    ],
+)
 def test_summary_lang_for_asked_target(target, detected, job_lang, expected):
     job = plain_job(language=job_lang)
     if target is not None:
@@ -185,7 +201,7 @@ def test_job_summary_detected_none_takes_language_from_md_header(tmp_path, monke
     job = plain_job()
     summary_step.job_summary(job, "---\nlanguage: de\n---\ntext", tmp_path, "a", "a.md")
     assert record[0]["lang"] == "de"
-    assert job["summary_lang"] == "de"                      # visible in GET /v1/jobs
+    assert job["summary_lang"] == "de"  # visible in GET /v1/jobs
 
 
 def test_job_summary_detected_beats_md_header(tmp_path, monkeypatch):
@@ -203,6 +219,7 @@ def test_job_summary_progress_maps_into_base_and_span(tmp_path, monkeypatch):
         seen_at_entry.append(job["progress"])
         progress(0.5)
         return "ok"
+
     monkeypatch.setattr(summary_step, "summarize_md", fake)
     job = plain_job()
     summary_step.job_summary(job, "t", tmp_path, "a", "a.mp3", base=50, span=50)
@@ -230,7 +247,7 @@ def test_job_summary_model_error_keeps_text_as_summary_error(tmp_path, monkeypat
     job = plain_job()
     assert summary_step.job_summary(job, "t", tmp_path, "a", "a.mp3") == []
     assert job["summary_error"] == "llama-server 503"
-    assert job.get("status") == "running"                    # the job itself is not failed here
+    assert job.get("status") == "running"  # the job itself is not failed here
 
 
 def test_job_summary_jobstopped_from_model_is_reraised(tmp_path, monkeypatch):

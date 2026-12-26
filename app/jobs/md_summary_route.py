@@ -8,12 +8,13 @@ by this request are deleted, no jobs are queued).
 Depends on: app.auth, app.files.uploads, app.jobs.md_summary, app.jobs.store. Included in app.api.
 Lives next to its feature (app.jobs.md_summary): the only transport module in app/jobs.
 """
+
 from typing import List
 
 from fastapi import APIRouter, File, Form, Header, HTTPException, UploadFile
 
-from app.files import uploads
 from app.auth import check_auth
+from app.files import uploads
 from app.jobs import md_summary, store
 
 router = APIRouter()
@@ -38,7 +39,7 @@ def summarize_md_files(
     except Exception as e:  # keep nothing from this request: neither on a bad file nor on a disk error
         uploads.discard(saved)
         if isinstance(e, (uploads.UploadTooLarge, md_summary.MdError)):
-            raise HTTPException(400, str(e))
+            raise HTTPException(400, str(e)) from e
         raise
     batch = len(saved) > 1
     jobs = [md_summary.enqueue_md_summary(p, folder, summary_lang, deferred=batch)[0] for p in saved]

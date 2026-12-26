@@ -1,4 +1,5 @@
 """app/jobs/store.py: job state on disk — save, restore after restart, public views, result file deletion."""
+
 import ast
 import json
 import logging
@@ -15,11 +16,47 @@ from app import config
 from app.errors.job_errors import YtBlocked
 from app.jobs import md_summary, state_file, store, url_job
 from helpers import (
-    FlakyRead, _block_run, _idle_worker, _isolate, _real_runners, _ws_module, asgi_call, deferred_job, drain,
-    enqueue, enqueue_local, fake_time, gate, http_delete, inbox, job_dict, job_dict_stop_rerun, llm_srv, local_env,
-    locked_error, make_done_summary_job, make_job, md_file, parked, permission_error, put_job,
-    put_job_youtube_block, read_state, real_runners, rerun, run_worker, saved_text, state, state_stop_rerun, stop,
-    url_job_dict, url_job_dict as url_job_dict_stop_rerun, wait_status, write_state, youtube_job)
+    FlakyRead,
+    _block_run,
+    _idle_worker,
+    _isolate,
+    _real_runners,
+    _ws_module,
+    asgi_call,
+    deferred_job,
+    drain,
+    enqueue,
+    enqueue_local,
+    fake_time,
+    gate,
+    http_delete,
+    inbox,
+    job_dict,
+    job_dict_stop_rerun,
+    llm_srv,
+    local_env,
+    locked_error,
+    make_done_summary_job,
+    make_job,
+    md_file,
+    parked,
+    permission_error,
+    put_job,
+    put_job_youtube_block,
+    read_state,
+    real_runners,
+    rerun,
+    run_worker,
+    saved_text,
+    state,
+    state_stop_rerun,
+    stop,
+    url_job_dict,
+    url_job_dict as url_job_dict_stop_rerun,
+    wait_status,
+    write_state,
+    youtube_job,
+)
 
 
 def _flaky_replace(real, failures, exc_factory):
@@ -31,6 +68,7 @@ def _flaky_replace(real, failures, exc_factory):
         if calls["n"] <= failures:
             raise exc_factory()
         return real(src, dst)
+
     return replace, calls
 
 
@@ -43,8 +81,8 @@ def use_real_queue(monkeypatch):
 
 def _write_state(jobs):
     Path(config.STATE_FILE).write_text(
-        json.dumps({"version": 1, "saved": "2026-12-09T10:00:00", "jobs": jobs}, ensure_ascii=False),
-        encoding="utf-8")
+        json.dumps({"version": 1, "saved": "2026-12-09T10:00:00", "jobs": jobs}, ensure_ascii=False), encoding="utf-8"
+    )
 
 
 def _md_job(env, name, deferred=False, **changes):
@@ -82,8 +120,14 @@ def restore_env(monkeypatch, tmp_path):
 
 
 def job(jid="j1", status="queued", **kw):
-    base = {"id": jid, "status": status, "path": f"C:\\media\\{jid}.mp3", "created": "2026-12-01T10:00:00",
-            "kind": "local", "formats": ["md"]}
+    base = {
+        "id": jid,
+        "status": status,
+        "path": f"C:\\media\\{jid}.mp3",
+        "created": "2026-12-01T10:00:00",
+        "kind": "local",
+        "formats": ["md"],
+    }
     base.update(kw)
     return base
 
@@ -122,14 +166,23 @@ def _write_state_youtube_block(path, jobs):
 
 # ---------------------------------------------------------------- batch summaries (variant A)
 
+
 def test_restart_orders_deferred_summary_after_plain_jobs(ws, monkeypatch, tmp_path):
     """After a restart a deferred summary is queued AFTER all other jobs, even if it was created earlier."""
     monkeypatch.setattr(config, "STATE_FILE", str(tmp_path / "state.json"))
     q = queue.Queue()
     monkeypatch.setattr(store, "JOB_QUEUE", q)  # the real worker waits on its own queue — it does not interfere
     _idle_worker(ws)
-    put_job(ws, id="deferred1", status="queued", summary=True, summary_deferred=True, started="2026-12-01T10:05:00",
-            created="2026-12-01T10:00:00", transcript_done={"outputs": [], "stem": "x", "info": {}})
+    put_job(
+        ws,
+        id="deferred1",
+        status="queued",
+        summary=True,
+        summary_deferred=True,
+        started="2026-12-01T10:05:00",
+        created="2026-12-01T10:00:00",
+        transcript_done={"outputs": [], "stem": "x", "info": {}},
+    )
     put_job(ws, id="plain1", status="queued", summary=False, created="2026-12-02T10:00:00")
     put_job(ws, id="summ1", status="queued", summary=True, created="2026-12-03T10:00:00")
     store.save_jobs()
@@ -153,18 +206,25 @@ def test_restart_deferred_job_does_summary_only_no_retranscription(ws, local_env
     restored = ws.JOBS["rst1"]
     wait_for(lambda: restored["status"] in ("done", "error"), msg="восстановленная задача")
     assert restored["status"] == "done", restored.get("error")
-    assert len(local_env.calls) == calls                       # no second transcription
+    assert len(local_env.calls) == calls  # no second transcription
     assert any(Path(x).name.startswith("summary_") for x in restored["outputs"])
     assert "summary_deferred" not in restored
-    assert local_env.mgr.unloads >= 1                          # Whisper unloaded before the summary
+    assert local_env.mgr.unloads >= 1  # Whisper unloaded before the summary
     assert local_env.llm.start_args == [llm_mod.LLM_BATCH_ARGS]
 
 
 def test_youtube_retry_summary_job_does_not_defer_others(ws, local_env, monkeypatch):
     """A job with a summary waiting for a YouTube block to lift (retry_at) does not count as "summary in the queue"."""
     _idle_worker(ws)
-    put_job(ws, id="ytwait", status="queued", kind="url", summary=True, retry_at=time.time() + 3600,
-            path="https://example.com/v/1")
+    put_job(
+        ws,
+        id="ytwait",
+        status="queued",
+        kind="url",
+        summary=True,
+        retry_at=time.time() + 3600,
+        path="https://example.com/v/1",
+    )
     assert store.summary_jobs_queued() is False
     job, ev = enqueue_local(ws, local_env, "lec.mp3")
     assert ev.wait(10) and job["status"] == "done", job.get("error")
@@ -172,8 +232,9 @@ def test_youtube_retry_summary_job_does_not_defer_others(ws, local_env, monkeypa
     assert any(Path(x).name.startswith("summary_") for x in job["outputs"])
 
 
-@pytest.mark.parametrize("status, expected", [("queued", True), ("running", False), ("done", False),
-                                              ("stopped", False), ("error", False)])
+@pytest.mark.parametrize(
+    "status, expected", [("queued", True), ("running", False), ("done", False), ("stopped", False), ("error", False)]
+)
 def test_summary_jobs_queued_counts_only_queued_summary_jobs(ws, status, expected):
     put_job(ws, id="sq1", status=status, summary=True)
     assert store.summary_jobs_queued() is expected
@@ -188,10 +249,10 @@ def test_summary_jobs_queued_excludes_self_and_plain_jobs(ws):
 
 # ---------------------------------------------------------------- batched mode and resume after a restart
 
+
 def test_save_writes_only_persisted_statuses(state, _ws_module):
     ws = _ws_module
-    for jid, st in [("q1", "queued"), ("r1", "running"), ("d1", "done"), ("e1", "error"),
-                    ("x1", "removed")]:
+    for jid, st in [("q1", "queued"), ("r1", "running"), ("d1", "done"), ("e1", "error"), ("x1", "removed")]:
         ws.JOBS[jid] = job_dict(jid, status=st)
     store.save_jobs()
     saved = read_state(state.path)
@@ -201,10 +262,20 @@ def test_save_writes_only_persisted_statuses(state, _ws_module):
 
 def test_save_keeps_resume_state_and_unicode_paths(state, _ws_module):
     ws = _ws_module
-    resume = {"done": ["a|x"], "written": [str(state.tmp / "Лекция.md")], "used": [["", "лекция"]],
-              "dur": 12.5, "shares": {"ru": 0.9}}
-    ws.JOBS["u1"] = url_job_dict("u1", status="running", resume=resume, resumed=1,
-                                 path="https://disk.yandex.ru/d/%D0%97%D0%B0%D0%BF%D0%B8%D1%81%D1%8C")
+    resume = {
+        "done": ["a|x"],
+        "written": [str(state.tmp / "Лекция.md")],
+        "used": [["", "лекция"]],
+        "dur": 12.5,
+        "shares": {"ru": 0.9},
+    }
+    ws.JOBS["u1"] = url_job_dict(
+        "u1",
+        status="running",
+        resume=resume,
+        resumed=1,
+        path="https://disk.yandex.ru/d/%D0%97%D0%B0%D0%BF%D0%B8%D1%81%D1%8C",
+    )
     store.save_jobs()
     j = read_state(state.path)["jobs"][0]
     assert j["resume"] == resume
@@ -326,11 +397,11 @@ def test_restore_skips_duplicate_and_malformed_entries(state, _ws_module):
     ws = _ws_module
     entries = [
         job_dict("dup", status="queued"),
-        job_dict("dup", status="queued"),          # the same id a second time
+        job_dict("dup", status="queued"),  # the same id a second time
         "не словарь",
-        {"status": "queued"},                       # no id
-        {"id": 42, "status": "queued"},             # id is not a string
-        job_dict("rm", status="removed"),           # not a persistent status
+        {"status": "queued"},  # no id
+        {"id": 42, "status": "queued"},  # id is not a string
+        job_dict("rm", status="removed"),  # not a persistent status
         job_dict("weird", status="paused"),
     ]
     write_state(state.path, entries)
@@ -358,12 +429,15 @@ def test_restore_twice_does_not_double_enqueue(state, _ws_module):
 
 def test_restore_order_running_first_then_by_creation(state, _ws_module):
     ws = _ws_module
-    write_state(state.path, [
-        job_dict("q_late", status="queued", created="2026-11-30T10:05:00"),
-        job_dict("r_second", status="running", started="2026-11-30T10:02:00", created="2026-11-30T10:02:00"),
-        job_dict("q_early", status="queued", created="2026-11-30T10:01:00"),
-        job_dict("r_first", status="running", started="2026-11-30T10:00:00", created="2026-11-30T10:00:00"),
-    ])
+    write_state(
+        state.path,
+        [
+            job_dict("q_late", status="queued", created="2026-11-30T10:05:00"),
+            job_dict("r_second", status="running", started="2026-11-30T10:02:00", created="2026-11-30T10:02:00"),
+            job_dict("q_early", status="queued", created="2026-11-30T10:01:00"),
+            job_dict("r_first", status="running", started="2026-11-30T10:00:00", created="2026-11-30T10:00:00"),
+        ],
+    )
     ws.restore_jobs()
     assert drain(state.queue) == ["r_first", "r_second", "q_early", "q_late"]
 
@@ -371,8 +445,9 @@ def test_restore_order_running_first_then_by_creation(state, _ws_module):
 def test_restore_keeps_batched_flag_and_resume_state(state, _ws_module):
     ws = _ws_module
     resume = {"done": ["1|u"], "written": [], "used": [], "dur": 3.0, "shares": {}}
-    write_state(state.path, [url_job_dict("u7", status="running", batched=True, resume=resume,
-                                          started="2026-11-30T10:00:00")])
+    write_state(
+        state.path, [url_job_dict("u7", status="running", batched=True, resume=resume, started="2026-11-30T10:00:00")]
+    )
     ws.restore_jobs()
     j = ws.JOBS["u7"]
     assert j["batched"] is True and j["resume"] == resume and j["resumed"] == 1
@@ -445,12 +520,19 @@ def test_public_copies_job_before_filtering(_ws_module):
 
 # ---------------------------------------------------------------- delete with result files
 
+
 def test_result_paths_collects_every_kind_of_result(ws, inbox):
-    job = {"id": "j", "kind": "local", "path": str(inbox / "src.mp3"),
-           "outputs": ["o1.md"], "summary_outputs": ["s1.md"], "planned_outputs": ["p1.md"],
-           "transcript_done": {"outputs": ["t1.md"]},
-           "resume": {"written": ["w1.md"], "files": {"k1": ["f1.md", "f2.srt"], "k2": None}},
-           "replaces": {"files": ["r1.md"], "dir": None}}
+    job = {
+        "id": "j",
+        "kind": "local",
+        "path": str(inbox / "src.mp3"),
+        "outputs": ["o1.md"],
+        "summary_outputs": ["s1.md"],
+        "planned_outputs": ["p1.md"],
+        "transcript_done": {"outputs": ["t1.md"]},
+        "resume": {"written": ["w1.md"], "files": {"k1": ["f1.md", "f2.srt"], "k2": None}},
+        "replaces": {"files": ["r1.md"], "dir": None},
+    }
     files, dirs = ws._job_result_paths(job)
     assert files == {"o1.md", "s1.md", "p1.md", "t1.md", "w1.md", "f1.md", "f2.srt", "r1.md"}
     assert dirs == set()
@@ -458,8 +540,9 @@ def test_result_paths_collects_every_kind_of_result(ws, inbox):
 
 def test_result_paths_of_empty_job_is_empty(ws, inbox):
     assert ws._job_result_paths({"id": "e"}) == (set(), set())
-    assert ws._job_result_paths({"id": "e", "path": None, "outputs": None, "resume": None,
-                                 "replaces": None, "transcript_done": None}) == (set(), set())
+    assert ws._job_result_paths(
+        {"id": "e", "path": None, "outputs": None, "resume": None, "replaces": None, "transcript_done": None}
+    ) == (set(), set())
 
 
 def test_result_paths_never_contain_local_source_even_if_listed(ws, inbox):
@@ -479,8 +562,7 @@ def test_result_source_match_is_case_insensitive_on_windows_names(ws, inbox):
 
 def test_result_url_job_has_no_source_exclusion(ws, inbox):
     """For a link job["path"] is a URL, there is no source on disk: nothing is excluded."""
-    job = {"id": "u", "kind": "url", "path": "https://example.com/watch?v=1",
-           "outputs": [str(inbox / "a.md")]}
+    job = {"id": "u", "kind": "url", "path": "https://example.com/watch?v=1", "outputs": [str(inbox / "a.md")]}
     files, _ = ws._job_result_paths(job)
     assert files == {str(inbox / "a.md")}
 
@@ -503,8 +585,14 @@ def test_result_single_url_output_dir_is_not_a_folder_to_remove(ws, inbox):
 
 def test_result_dirs_outside_inbox_and_inbox_root_are_ignored(ws, inbox, tmp_path):
     outside = tmp_path / "elsewhere"
-    job = {"id": "u", "kind": "url", "path": "https://x/pl", "items_total": 2, "output_dir": str(outside),
-           "replaces": {"dir": str(inbox)}}
+    job = {
+        "id": "u",
+        "kind": "url",
+        "path": "https://x/pl",
+        "items_total": 2,
+        "output_dir": str(outside),
+        "replaces": {"dir": str(inbox)},
+    }
     assert ws._job_result_paths(job)[1] == set()
 
 
@@ -524,8 +612,14 @@ def test_result_dirs_dotdot_escape_is_resolved(ws, inbox):
 
 def test_result_replaces_dir_inside_inbox_is_collected(ws, inbox):
     old = inbox / "old-run"
-    job = {"id": "r", "kind": "url", "path": "https://x/pl", "items_total": 2,
-           "output_dir": str(inbox / "new-run"), "replaces": {"files": [], "dir": str(old)}}
+    job = {
+        "id": "r",
+        "kind": "url",
+        "path": "https://x/pl",
+        "items_total": 2,
+        "output_dir": str(inbox / "new-run"),
+        "replaces": {"files": [], "dir": str(old)},
+    }
     assert ws._job_result_paths(job)[1] == {str(old), str(inbox / "new-run")}
 
 
@@ -582,8 +676,13 @@ def test_delete_files_upload_job_source_inside_inbox_is_kept(ws, inbox):
     src.write_bytes(b"audio")
     out = day / "запись.md"
     out.write_text("текст", encoding="utf-8")
-    job = {"id": "up", "kind": "local", "path": str(src), "outputs": [str(out), str(src)],
-           "planned_outputs": [str(src)]}
+    job = {
+        "id": "up",
+        "kind": "local",
+        "path": str(src),
+        "outputs": [str(out), str(src)],
+        "planned_outputs": [str(src)],
+    }
     assert ws.delete_job_files(job) == 1
     assert src.exists() and not out.exists()
 
@@ -606,8 +705,15 @@ def test_delete_files_multi_url_removes_folder_and_zip(ws, inbox):
         p.write_text("x", encoding="utf-8")
     zipped = inbox / "2026-12-06" / "Плейлист.zip"
     zipped.write_bytes(b"PK")
-    job = {"id": "pl", "kind": "url", "path": "https://x/pl", "items_total": 3, "output_dir": str(folder),
-           "outputs": [str(zipped)], "written_files": [str(p) for p in items]}
+    job = {
+        "id": "pl",
+        "kind": "url",
+        "path": "https://x/pl",
+        "items_total": 3,
+        "output_dir": str(folder),
+        "outputs": [str(zipped)],
+        "written_files": [str(p) for p in items],
+    }
     ws.delete_job_files(job)
     assert not folder.exists()
     assert not zipped.exists()
@@ -621,10 +727,16 @@ def test_delete_files_stopped_url_job_with_resume_files(ws, inbox):
     done_md.write_text("1", encoding="utf-8")
     half_srt = folder / "2.srt"
     half_srt.write_text("2", encoding="utf-8")
-    job = {"id": "st", "kind": "url", "path": "https://x/pl", "status": "stopped", "items_total": 3,
-           "output_dir": str(folder), "outputs": [],
-           "resume": {"done": ["k1"], "written": [str(done_md)], "files": {"k1": [str(done_md)],
-                                                                          "k2": [str(half_srt)]}}}
+    job = {
+        "id": "st",
+        "kind": "url",
+        "path": "https://x/pl",
+        "status": "stopped",
+        "items_total": 3,
+        "output_dir": str(folder),
+        "outputs": [],
+        "resume": {"done": ["k1"], "written": [str(done_md)], "files": {"k1": [str(done_md)], "k2": [str(half_srt)]}},
+    }
     ws.delete_job_files(job)
     assert not done_md.exists() and not half_srt.exists() and not folder.exists()
 
@@ -637,8 +749,15 @@ def test_delete_files_replaced_previous_run_is_removed(ws, inbox):
     new_dir.mkdir(parents=True)
     new_md = new_dir / "a.md"
     new_md.write_text("new", encoding="utf-8")
-    job = {"id": "rr", "kind": "url", "path": "https://x/pl", "items_total": 2, "output_dir": str(new_dir),
-           "outputs": [str(new_md)], "replaces": {"files": [str(old_dir / "a.md")], "dir": str(old_dir)}}
+    job = {
+        "id": "rr",
+        "kind": "url",
+        "path": "https://x/pl",
+        "items_total": 2,
+        "output_dir": str(new_dir),
+        "outputs": [str(new_md)],
+        "replaces": {"files": [str(old_dir / "a.md")], "dir": str(old_dir)},
+    }
     ws.delete_job_files(job)
     assert not old_dir.exists() and not new_dir.exists()
 
@@ -661,13 +780,20 @@ def test_delete_files_multi_url_keeps_foreign_files_and_day_folder(ws, inbox):
     mine.write_text("x", encoding="utf-8")
     other = day / "upload.mp4"
     other.write_bytes(b"v")
-    job = {"id": "pl2", "kind": "url", "path": "https://x/pl", "items_total": 2, "output_dir": str(day),
-           "written_files": [str(mine)]}
+    job = {
+        "id": "pl2",
+        "kind": "url",
+        "path": "https://x/pl",
+        "items_total": 2,
+        "output_dir": str(day),
+        "written_files": [str(mine)],
+    }
     ws.delete_job_files(job)
     assert not mine.exists() and other.exists() and day.is_dir()
 
 
 # ---------------------------------------------------------------- summary from a ready .md
+
 
 def test_restart_queued_md_summarized_without_whisper(ws, local_env, parked, monkeypatch, wait_for):
     _idle_worker(ws)
@@ -679,7 +805,7 @@ def test_restart_queued_md_summarized_without_whisper(ws, local_env, parked, mon
     wait_for(lambda: restored["status"] in ("done", "error"), timeout=10, msg="restored finished")
     assert restored["status"] == "done", restored.get("error")
     assert (local_env.tmp / "summary_restart.md").is_file()
-    assert local_env.calls == [] and local_env.mgr.unloads == 0   # Whisper was not called
+    assert local_env.calls == [] and local_env.mgr.unloads == 0  # Whisper was not called
 
 
 def test_restart_running_md_resumes_and_counts(ws, local_env, parked, monkeypatch, wait_for):
@@ -697,11 +823,11 @@ def test_restart_running_md_resumes_and_counts(ws, local_env, parked, monkeypatc
 def test_restart_running_md_with_stop_requested_is_stopped(ws, local_env, parked, monkeypatch):
     _idle_worker(ws)
     job = _md_job(local_env, "stopped_restart.md", status="running", stop_requested=True)
-    parked.queue.clear()                                    # queueing the job in the test is not what we check
+    parked.queue.clear()  # queueing the job in the test is not what we check
     _reset_with_state(ws, [job])
     assert store.restore_jobs() == 0
     assert ws.JOBS[job["id"]]["status"] == "stopped"
-    assert parked.empty()                                   # restore does not queue a stopped job
+    assert parked.empty()  # restore does not queue a stopped job
 
 
 def test_restart_md_over_max_resumes_is_error(ws, local_env, parked, monkeypatch):
@@ -729,10 +855,11 @@ def test_restart_done_md_summary_still_downloadable(ws, local_env, parked, monke
     _idle_worker(ws)
     summary = local_env.tmp / "summary_kept.md"
     summary.write_text("# саммари\n", encoding="utf-8")
-    job = _md_job(local_env, "kept.md", status="done", progress=100, outputs=[str(summary)],
-                  summary_outputs=[str(summary)])
+    job = _md_job(
+        local_env, "kept.md", status="done", progress=100, outputs=[str(summary)], summary_outputs=[str(summary)]
+    )
     _reset_with_state(ws, [job])
-    assert store.restore_jobs() == 0                        # a finished one is not queued
+    assert store.restore_jobs() == 0  # a finished one is not queued
     r = asgi_call(ws, "GET", f"/v1/jobs/{job['id']}/result?summary=1&fmt=md")
     assert r["status"] == 200 and r["body"] == summary.read_bytes()
 
@@ -740,9 +867,20 @@ def test_restart_done_md_summary_still_downloadable(ws, local_env, parked, monke
 def test_restart_orders_audio_and_plain_md_before_deferred_batch(ws, local_env, parked, monkeypatch):
     """Restore: a deferred batch summary goes after all transcriptions and plain jobs."""
     _idle_worker(ws)
-    audio = {"id": "aud00001", "kind": None, "path": str(local_env.tmp / "x.mp3"), "status": "queued",
-             "created": "2026-12-09T09:00:00", "started": None, "summary": True, "formats": ["md"],
-             "output_dir": str(local_env.tmp), "summary_lang": "en", "summary_outputs": [], "outputs": []}
+    audio = {
+        "id": "aud00001",
+        "kind": None,
+        "path": str(local_env.tmp / "x.mp3"),
+        "status": "queued",
+        "created": "2026-12-09T09:00:00",
+        "started": None,
+        "summary": True,
+        "formats": ["md"],
+        "output_dir": str(local_env.tmp),
+        "summary_lang": "en",
+        "summary_outputs": [],
+        "outputs": [],
+    }
     batch = _md_job(local_env, "batch_a.md", deferred=True, status="queued", created="2026-12-09T08:00:00")
     plain_md = _md_job(local_env, "plain.md", status="queued", created="2026-12-09T10:00:00")
     _reset_with_state(ws, [batch, plain_md, audio])
@@ -757,6 +895,7 @@ def test_restart_orders_audio_and_plain_md_before_deferred_batch(ws, local_env, 
 
 # ---------------------------------------------------------------- renamed helpers on plain data
 
+
 def test_remove_job_marks_removed_and_is_safe_to_repeat():
     job_id = "public-names-test-job"
     job = {"status": "queued"}
@@ -770,6 +909,7 @@ def test_remove_job_marks_removed_and_is_safe_to_repeat():
 
 
 # ---------------------------------------------------------------- restore of each saved job
+
 
 @pytest.mark.parametrize("entry", [None, "j1", 7, [], ["j1"], True])
 def test_non_dict_entry_is_skipped(entry):
@@ -888,9 +1028,10 @@ def test_interrupts_none_counts_as_zero():
     assert j["interrupts"] == 1 and j["resumed"] == 1
 
 
-@pytest.mark.parametrize("resumed, expected_kind, expected_status",
-                         [(0, "resume", "queued"), (2, "resume", "queued"),
-                          (3, "keep", "error"), (4, "keep", "error")])
+@pytest.mark.parametrize(
+    "resumed, expected_kind, expected_status",
+    [(0, "resume", "queued"), (2, "resume", "queued"), (3, "keep", "error"), (4, "keep", "error")],
+)
 def test_max_resumes_boundary_for_running_job(monkeypatch, resumed, expected_kind, expected_status):
     # MAX_RESUMES=3: the 3rd interruption in a row is still resumed (interrupts 3 is not > 3);
     # the 4th one is an error, which restore lists ("keep") without queueing it
@@ -942,17 +1083,20 @@ def test_retry_at_zero_is_treated_as_no_wait():
 
 def test_restore_mixed_list_counts_and_order(restore_env):
     path, purged = restore_env
-    write_saved(path, [
-        job("a_queued", status="queued", created="2026-12-01T09:00:00"),
-        job("b_running", status="running", started="2026-12-01T09:30:00", created="2026-12-01T09:10:00"),
-        job("c_deferred", status="queued", summary_deferred=True, created="2026-12-01T08:00:00"),
-        job("d_done", status="done"),
-        job("e_bad_status", status="weird"),
-        "not a dict",
-        job("f_stop", status="running", stop_requested=True),
-        job("g_over", status="running", resumed=config.MAX_RESUMES),
-        job("p_purge", status="error", pending_delete=PENDING_FILES),
-    ])
+    write_saved(
+        path,
+        [
+            job("a_queued", status="queued", created="2026-12-01T09:00:00"),
+            job("b_running", status="running", started="2026-12-01T09:30:00", created="2026-12-01T09:10:00"),
+            job("c_deferred", status="queued", summary_deferred=True, created="2026-12-01T08:00:00"),
+            job("d_done", status="done"),
+            job("e_bad_status", status="weird"),
+            "not a dict",
+            job("f_stop", status="running", stop_requested=True),
+            job("g_over", status="running", resumed=config.MAX_RESUMES),
+            job("p_purge", status="error", pending_delete=PENDING_FILES),
+        ],
+    )
     assert store.restore_jobs() == 3  # a_queued, b_running, c_deferred (f_stop and g_over are not resumed)
     queued = [store.JOB_QUEUE.get_nowait() for _ in range(store.JOB_QUEUE.qsize())]
     # running first, then by queueing time; the deferred batch summary goes last
@@ -972,6 +1116,7 @@ def test_restore_saves_back_the_normalised_state(restore_env):
 
 
 # ---------------------------------------------------------------- state file adapter
+
 
 def test_store_has_no_file_writing_code_left():
     # the retry helper and the json import moved to state_file; store must not keep its own copies
@@ -1031,11 +1176,14 @@ def test_restore_empty_jobs_list_returns_zero_and_keeps_file(store_state):
     assert not Path(str(store_state) + ".bad").exists()
 
 
-@pytest.mark.parametrize("content", [
-    "{broken json",
-    '{"version": 1, "jobs": "not a list"}',
-    "[1, 2]",
-])
+@pytest.mark.parametrize(
+    "content",
+    [
+        "{broken json",
+        '{"version": 1, "jobs": "not a list"}',
+        "[1, 2]",
+    ],
+)
 def test_restore_broken_file_is_quarantined(store_state, caplog, content):
     store_state.write_text(content, encoding="utf-8")
     with caplog.at_level(logging.ERROR, logger="whisper"):
@@ -1063,8 +1211,9 @@ def test_restore_keeps_file_on_persistent_permission_error(monkeypatch, fake_tim
 
 
 def test_restore_transient_lock_then_success_resumes_jobs(monkeypatch, fake_time, store_state):
-    store_state.write_text(saved_text(make_job("w1", status="queued"), make_job("w2", status="running")),
-                           encoding="utf-8")
+    store_state.write_text(
+        saved_text(make_job("w1", status="queued"), make_job("w2", status="running")), encoding="utf-8"
+    )
     real = state_file._read_text  # real read after the faked lock is released
     calls = {"n": 0}
 
@@ -1166,6 +1315,7 @@ def test_still_locked_state_is_logged_once(monkeypatch, fake_time, store_state, 
 
 # ---------------------------------------------------------------- stop and run again
 
+
 @pytest.mark.usefixtures("_real_runners")
 def test_public_hides_stop_requested_flag(state_stop_rerun, _ws_module):
     ws = _ws_module
@@ -1191,8 +1341,10 @@ def test_stop_flag_helper_reads_live_value(_ws_module):
 def test_restore_stopped_job_stays_stopped_and_not_queued(state_stop_rerun, _ws_module):
     ws = _ws_module
     resume = {"done": ["a|1"], "files": {}, "stems": {}, "written": [], "used": [], "dur": 0.0, "shares": {}}
-    write_state(state_stop_rerun.path, [url_job_dict_stop_rerun("rs1", status="stopped", resume=resume, items_done=1,
-                                          finished="2026-12-01T11:00:00")])
+    write_state(
+        state_stop_rerun.path,
+        [url_job_dict_stop_rerun("rs1", status="stopped", resume=resume, items_done=1, finished="2026-12-01T11:00:00")],
+    )
     assert ws.restore_jobs() == 0
     assert state_stop_rerun.queue.empty()
     job = ws.JOBS["rs1"]
@@ -1202,8 +1354,19 @@ def test_restore_stopped_job_stays_stopped_and_not_queued(state_stop_rerun, _ws_
 @pytest.mark.usefixtures("_real_runners")
 def test_restore_running_with_stop_requested_becomes_stopped(state_stop_rerun, _ws_module):
     ws = _ws_module
-    write_state(state_stop_rerun.path, [job_dict_stop_rerun("rr1", status="running", stop_requested=True, resumed=0,
-                                      planned_outputs=["C:\\x\\a.md"], stage="останавливаю…")])
+    write_state(
+        state_stop_rerun.path,
+        [
+            job_dict_stop_rerun(
+                "rr1",
+                status="running",
+                stop_requested=True,
+                resumed=0,
+                planned_outputs=["C:\\x\\a.md"],
+                stage="останавливаю…",
+            )
+        ],
+    )
     assert ws.restore_jobs() == 0  # not resumed
     job = ws.JOBS["rr1"]
     assert job["status"] == "stopped" and job["stage"] == ""
@@ -1235,6 +1398,7 @@ def test_restore_then_rerun_stopped_job_queues_it(state_stop_rerun, _ws_module):
 
 # ---------------------------------------------------------------- summaries through the text model
 
+
 def test_summary_fields_survive_restart(ws, tmp_path, monkeypatch):
     monkeypatch.setattr(config, "STATE_FILE", str(tmp_path / "state.json"))
     job = make_done_summary_job(ws, tmp_path)
@@ -1244,19 +1408,21 @@ def test_summary_fields_survive_restart(ws, tmp_path, monkeypatch):
     assert rec["summary"] is True and rec["summary_lang"] == "ru" and rec["summary_outputs"] == job["summary_outputs"]
     with ws.JOBS_LOCK:
         ws.JOBS.clear()
-    assert ws.restore_jobs() == 0                # a finished job is not queued
+    assert ws.restore_jobs() == 0  # a finished job is not queued
     r = asgi_call(ws, "GET", f"/v1/jobs/{job['id']}/result?summary=1&fmt=md")
     assert r["status"] == 200 and r["body"].decode("utf-8") == "САММАРИ"
 
 
 # ---------------------------------------------------------------- YouTube block, cookies and the waiting queue
 
+
 @pytest.mark.usefixtures("_isolate")
 def test_restart_keeps_waiting_job_retry_time_and_stage(ws, tmp_path):
     at = time.time() + 1200
     stage = "YouTube блокирует запросы, cookies не подключены — повтор в 12:00"
-    _write_state_youtube_block(Path(config.STATE_FILE), [youtube_job("rs1", retry_at=at, block_retries=1,
-                                                   need_cookies=True, stage=stage)])
+    _write_state_youtube_block(
+        Path(config.STATE_FILE), [youtube_job("rs1", retry_at=at, block_retries=1, need_cookies=True, stage=stage)]
+    )
     assert ws.restore_jobs() == 1
     j = ws.JOBS["rs1"]
     assert j["status"] == "queued" and j["retry_at"] == at
@@ -1269,7 +1435,9 @@ def test_restart_keeps_waiting_job_retry_time_and_stage(ws, tmp_path):
 def test_restart_worker_does_not_run_waiting_job_before_due(ws, monkeypatch):
     calls = []
     monkeypatch.setattr(url_job, "run_url_job", lambda job: calls.append(job["id"]))
-    _write_state_youtube_block(Path(config.STATE_FILE), [youtube_job("rs2", retry_at=time.time() + 1200, block_retries=1)])
+    _write_state_youtube_block(
+        Path(config.STATE_FILE), [youtube_job("rs2", retry_at=time.time() + 1200, block_retries=1)]
+    )
     ws.restore_jobs()
     run_worker(ws, "rs2")
     assert calls == [] and ws.JOBS["rs2"]["status"] == "queued"
@@ -1277,7 +1445,9 @@ def test_restart_worker_does_not_run_waiting_job_before_due(ws, monkeypatch):
 
 @pytest.mark.usefixtures("_isolate")
 def test_restart_interrupted_running_job_is_not_counted_as_block(ws):
-    _write_state_youtube_block(Path(config.STATE_FILE), [youtube_job("rs3", status="running", block_retries=1, started="x")])
+    _write_state_youtube_block(
+        Path(config.STATE_FILE), [youtube_job("rs3", status="running", block_retries=1, started="x")]
+    )
     ws.restore_jobs()
     j = ws.JOBS["rs3"]
     assert j["status"] == "queued" and j["block_retries"] == 1 and j["resumed"] == 1

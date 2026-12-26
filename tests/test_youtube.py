@@ -1,4 +1,5 @@
 """test_youtube.py"""
+
 import base64
 import hashlib
 import io
@@ -8,12 +9,12 @@ import subprocess
 import sys
 import tempfile
 import time
-import yt_dlp
 from pathlib import Path
 from types import SimpleNamespace
 
 import numpy as np
 import pytest
+import yt_dlp
 
 from app import config
 from app.errors.job_errors import JobStopped, YtBlocked
@@ -21,9 +22,24 @@ from app.jobs import url_job
 from app.sources import download, download as src_download, youtube, youtube as src_youtube
 from app.transcription import transcribe as transcribe_mod
 from helpers import (
-    AUDIO, ITEM, WS, _isolate, _ws_module, dl_ctx, fake_transcribe, ff_sleep, isolated, make_url_job, scripts,
-    set_ff, spawn_sleep, stop_later, wait_status_stop_download, wait_until, worker_stop_download)
-
+    AUDIO,
+    ITEM,
+    WS,
+    _isolate,
+    _ws_module,
+    dl_ctx,
+    fake_transcribe,
+    ff_sleep,
+    isolated,
+    make_url_job,
+    scripts,
+    set_ff,
+    spawn_sleep,
+    stop_later,
+    wait_status_stop_download,
+    wait_until,
+    worker_stop_download,
+)
 
 PASS_THROUGH = "import sys; sys.stdout.buffer.write(sys.stdin.buffer.read())"
 
@@ -130,8 +146,7 @@ def _fake_ydl(monkeypatch, handler):
 
 def _pipe(ws, monkeypatch, ydl_rc=0, ydl_err=b"", ff_rc=0, ff_err=b"", out=PCM):
     calls = []
-    procs = [FakeProc(stdout=b"", stderr=ydl_err, rc=ydl_rc),
-             FakeProc(stdout=out, stderr=ff_err, rc=ff_rc)]
+    procs = [FakeProc(stdout=b"", stderr=ydl_err, rc=ydl_rc), FakeProc(stdout=out, stderr=ff_err, rc=ff_rc)]
 
     def fake_popen(argv, **kw):
         calls.append(argv)
@@ -142,6 +157,7 @@ def _pipe(ws, monkeypatch, ydl_rc=0, ydl_err=b"", ff_rc=0, ff_err=b"", out=PCM):
 
 
 # ---------------------------------------------------------------- download adapter calls
+
 
 def test_youtube_direct_fallback_calls_patched_download_decode_url(monkeypatch):
     seen = {}
@@ -158,9 +174,13 @@ def test_youtube_direct_fallback_calls_patched_download_decode_url(monkeypatch):
 
         def extract_info(self, url, download=False):
             # only the audio format has a URL, the video one has acodec none
-            return {"requested_formats": [
-                {"acodec": "none", "url": "https://video.invalid/v"},
-                {"acodec": "opus", "url": "https://audio.invalid/a", "http_headers": {"X": "1"}}]}
+            return {
+                "requested_formats": [
+                    {"acodec": "none", "url": "https://video.invalid/v"},
+                    {"acodec": "opus", "url": "https://audio.invalid/a", "http_headers": {"X": "1"}},
+                ]
+            }
+
     monkeypatch.setattr(yt_dlp, "YoutubeDL", FakeYDL)
     calls = []
     monkeypatch.setattr(download, "decode_url", lambda url, headers=None: calls.append((url, headers)) or "PCM")
@@ -182,6 +202,7 @@ def test_youtube_direct_without_url_raises_before_download(monkeypatch):
 
         def extract_info(self, url, download=False):
             return {"url": None}
+
     monkeypatch.setattr(yt_dlp, "YoutubeDL", FakeYDL)
     monkeypatch.setattr(download, "decode_url", lambda *a, **k: pytest.fail("must not decode"))
     with pytest.raises(RuntimeError, match="не вернул URL"):
@@ -189,6 +210,7 @@ def test_youtube_direct_without_url_raises_before_download(monkeypatch):
 
 
 # ---------------------------------------------------------------- stop while a link downloads
+
 
 @pytest.mark.usefixtures("isolated")
 def test_pipe_stop_kills_yt_dlp_and_ffmpeg_and_removes_temp_dir(monkeypatch, scripts, proc_tools):
@@ -254,6 +276,7 @@ def test_pipe_JobStopped_skips_direct_fallback(monkeypatch):
 
     def pipe(url, fmt, cookies=None):
         raise JobStopped()
+
     monkeypatch.setattr(src_youtube, "decode_ytdlp_pipe", pipe)
     monkeypatch.setattr(src_youtube, "decode_ytdlp_direct", lambda *a, **k: calls.append(a) or AUDIO)
     with pytest.raises(JobStopped):
@@ -270,6 +293,7 @@ def test_direct_JobStopped_is_not_wrapped_in_runtime_error(monkeypatch):
 
     def direct(url, fmt, cookies=None):
         raise JobStopped()
+
     monkeypatch.setattr(src_youtube, "decode_ytdlp_pipe", pipe)
     monkeypatch.setattr(src_youtube, "decode_ytdlp_direct", direct)
     with pytest.raises(JobStopped):
@@ -282,6 +306,7 @@ def test_plain_pipe_error_still_falls_back_to_direct(monkeypatch):
 
     def pipe(url, fmt, cookies=None):
         raise RuntimeError("pipe broke")
+
     monkeypatch.setattr(src_youtube, "decode_ytdlp_pipe", pipe)
     monkeypatch.setattr(src_youtube, "decode_ytdlp_direct", lambda *a, **k: AUDIO)
     assert src_youtube._decode_ytdlp("https://example.com/v1", "bestaudio", None) is AUDIO
@@ -307,6 +332,7 @@ def test_cookie_copy_removed_after_stop(yt_cookies, tmp_path):
         p = spawn_sleep(60)
         with src_download.killable(p):
             p.wait()
+
     t0 = time.monotonic()
     with pytest.raises(JobStopped):
         WS.yt_call("https://www.youtube.com/watch?v=abc", fn2)
@@ -325,6 +351,7 @@ def test_cookie_copy_removed_after_error(yt_cookies, tmp_path):
     def fn(cookies):
         seen["cookie"] = cookies
         raise RuntimeError("сбой")
+
     with pytest.raises(RuntimeError, match="сбой"):
         WS.yt_call("https://www.youtube.com/watch?v=abc", fn)
     assert not Path(seen["cookie"]).exists()
@@ -341,14 +368,17 @@ def test_real_chain_stop_marks_job_stopped_fast(worker_stop_download, monkeypatc
     job = make_url_job("real1", status="queued")
     WS.JOBS["real1"] = job
     worker_stop_download.put("real1")
-    wait_until(lambda: WS.JOBS["real1"]["status"] == "running" and "скачиваю" in WS.JOBS["real1"]["stage"],
-               msg="download started")
+    wait_until(
+        lambda: WS.JOBS["real1"]["status"] == "running" and "скачиваю" in WS.JOBS["real1"]["stage"],
+        msg="download started",
+    )
     t0 = time.monotonic()
     r = WS.stop_job("real1")
     assert r["was"] == "running"
     assert wait_status_stop_download("real1", ("stopped",)) == "stopped"
     assert time.monotonic() - t0 < 8
     assert WS.JOBS["real1"]["stage"] == ""
+
     # the "stopped" status is set before the last save: wait until the worker writes the file
     def saved_job():
         try:
@@ -356,6 +386,7 @@ def test_real_chain_stop_marks_job_stopped_fast(worker_stop_download, monkeypatc
         except (OSError, ValueError):
             return None
         return next((j for j in state["jobs"] if j["id"] == "real1"), None)
+
     wait_until(lambda: (saved_job() or {}).get("status") == "stopped", msg="stopped saved")
     saved = saved_job()
     assert "stop_requested" not in saved and "pending_delete" not in saved
@@ -363,7 +394,12 @@ def test_real_chain_stop_marks_job_stopped_fast(worker_stop_download, monkeypatc
 
 @pytest.mark.usefixtures("isolated")
 def test_ytdlp_list_single_video_keeps_live_status(monkeypatch):
-    info = {"id": "v1", "title": "Стрим", "live_status": "post_live", "webpage_url": "https://www.youtube.com/watch?v=v1"}
+    info = {
+        "id": "v1",
+        "title": "Стрим",
+        "live_status": "post_live",
+        "webpage_url": "https://www.youtube.com/watch?v=v1",
+    }
 
     class FakeYDL:
         def __init__(self, opts):
@@ -377,6 +413,7 @@ def test_ytdlp_list_single_video_keeps_live_status(monkeypatch):
 
         def extract_info(self, url, download=False):
             return info
+
     monkeypatch.setattr(yt_dlp, "YoutubeDL", FakeYDL)
     _title, items = src_youtube._ytdlp_list("https://www.youtube.com/watch?v=v1", None)
     assert items[0]["live_status"] == "post_live"
@@ -387,9 +424,20 @@ def test_ytdlp_list_single_video_keeps_live_status(monkeypatch):
 def test_ytdlp_list_playlist_entries_keep_live_status(monkeypatch):
     """Regression: whisper_server.py:2042 (walk) — playlist items lose live_status, so
     post_live videos in a playlist do not get the "(slow)" label."""
-    info = {"_type": "playlist", "title": "Канал", "id": "pl",
-            "entries": [{"id": "a", "title": "Live A", "url": "https://www.youtube.com/watch?v=a",
-                         "ie_key": "Youtube", "live_status": "post_live"}]}
+    info = {
+        "_type": "playlist",
+        "title": "Канал",
+        "id": "pl",
+        "entries": [
+            {
+                "id": "a",
+                "title": "Live A",
+                "url": "https://www.youtube.com/watch?v=a",
+                "ie_key": "Youtube",
+                "live_status": "post_live",
+            }
+        ],
+    }
 
     class FakeYDL:
         def __init__(self, opts):
@@ -403,12 +451,14 @@ def test_ytdlp_list_playlist_entries_keep_live_status(monkeypatch):
 
         def extract_info(self, url, download=False):
             return info
+
     monkeypatch.setattr(yt_dlp, "YoutubeDL", FakeYDL)
     _title, items = src_youtube._ytdlp_list("https://www.youtube.com/playlist?list=pl", None)
     assert items[0].get("live_status") == "post_live"
 
 
 # ---------------------------------------------------------------- YouTube block, cookies and the waiting queue
+
 
 @pytest.mark.usefixtures("_isolate")
 def test_yt_blocked_messages_depend_on_cookies(ws):
@@ -421,24 +471,30 @@ def test_yt_blocked_messages_depend_on_cookies(ws):
 
 
 @pytest.mark.usefixtures("_isolate")
-@pytest.mark.parametrize("msg", [
-    BOT_MSG,
-    "Sign in to confirm you\u2019re not a bot",          # typographic apostrophe
-    "SIGN IN TO CONFIRM YOU'RE NOT A BOT",               # case
-    "confirm you\nre not a bot",                         # a line break inside the phrase
-])
+@pytest.mark.parametrize(
+    "msg",
+    [
+        BOT_MSG,
+        "Sign in to confirm you\u2019re not a bot",  # typographic apostrophe
+        "SIGN IN TO CONFIRM YOU'RE NOT A BOT",  # case
+        "confirm you\nre not a bot",  # a line break inside the phrase
+    ],
+)
 def test_is_bot_check_recognises_variants(ws, msg):
     assert ws.is_bot_check(RuntimeError(msg)) is True
 
 
 @pytest.mark.usefixtures("_isolate")
-@pytest.mark.parametrize("msg", [
-    "Sign in to confirm your age",
-    "Video unavailable",
-    "not a bot",
-    "confirm you're not a robot",
-    "",
-])
+@pytest.mark.parametrize(
+    "msg",
+    [
+        "Sign in to confirm your age",
+        "Video unavailable",
+        "not a bot",
+        "confirm you're not a robot",
+        "",
+    ],
+)
 def test_is_bot_check_rejects_other_errors(ws, msg):
     assert ws.is_bot_check(RuntimeError(msg)) is False
 
@@ -451,8 +507,7 @@ def test_is_bot_check_sees_through_ansi_codes(ws):
 
 @pytest.mark.usefixtures("_isolate")
 def test_pipe_bot_check_with_ansi_inside_phrase_is_block(ws, monkeypatch):
-    _pipe(ws, monkeypatch, ydl_rc=1,
-          ydl_err="ERROR: Sign in to confirm you[1;31m're not a bot".encode("utf-8"))
+    _pipe(ws, monkeypatch, ydl_rc=1, ydl_err="ERROR: Sign in to confirm you[1;31m're not a bot".encode("utf-8"))
     with pytest.raises(RuntimeError) as ei:
         src_youtube.decode_ytdlp_pipe("https://www.youtube.com/watch?v=abc", "bestaudio")
     assert ws.is_bot_check(ei.value)
@@ -460,33 +515,39 @@ def test_pipe_bot_check_with_ansi_inside_phrase_is_block(ws, monkeypatch):
 
 
 @pytest.mark.usefixtures("_isolate")
-@pytest.mark.parametrize("url", [
-    "https://www.youtube.com/watch?v=abc",
-    "https://youtube.com/watch?v=abc&t=10",
-    "http://m.youtube.com/playlist?list=PL1",
-    "https://youtu.be/abc123?si=x",
-    "https://www.youtube-nocookie.com/embed/abc",
-    "HTTPS://WWW.YOUTUBE.COM/watch?v=ABC",
-    "https://www.youtube.com:443/watch?v=abc",
-    "https://www.youtube.com/watch?v=%D0%BB%D0%B5%D0%BA%D1%86%D0%B8%D1%8F",
-    "https://www.youtube.com/results?search_query=лекция",
-])
+@pytest.mark.parametrize(
+    "url",
+    [
+        "https://www.youtube.com/watch?v=abc",
+        "https://youtube.com/watch?v=abc&t=10",
+        "http://m.youtube.com/playlist?list=PL1",
+        "https://youtu.be/abc123?si=x",
+        "https://www.youtube-nocookie.com/embed/abc",
+        "HTTPS://WWW.YOUTUBE.COM/watch?v=ABC",
+        "https://www.youtube.com:443/watch?v=abc",
+        "https://www.youtube.com/watch?v=%D0%BB%D0%B5%D0%BA%D1%86%D0%B8%D1%8F",
+        "https://www.youtube.com/results?search_query=лекция",
+    ],
+)
 def test_youtube_re_matches_youtube_urls(ws, url):
     assert src_youtube.YOUTUBE_RE.match(url)
 
 
 @pytest.mark.usefixtures("_isolate")
-@pytest.mark.parametrize("url", [
-    "https://notyoutube.com/watch",
-    "https://youtube.com.evil.com/watch",
-    "https://evil.com/?u=https://youtube.com/",
-    "https://youtube.com@evil.com/x",
-    "https://evil.com/youtube.com",
-    "ftp://youtube.com/x",
-    "https://vk.com/video1",
-    "https://example.com/course",
-    " https://www.youtube.com/watch?v=abc",  # a space before the address: not YouTube (the line is not trimmed)
-])
+@pytest.mark.parametrize(
+    "url",
+    [
+        "https://notyoutube.com/watch",
+        "https://youtube.com.evil.com/watch",
+        "https://evil.com/?u=https://youtube.com/",
+        "https://youtube.com@evil.com/x",
+        "https://evil.com/youtube.com",
+        "ftp://youtube.com/x",
+        "https://vk.com/video1",
+        "https://example.com/course",
+        " https://www.youtube.com/watch?v=abc",  # a space before the address: not YouTube (the line is not trimmed)
+    ],
+)
 def test_youtube_re_rejects_other_hosts(ws, url):
     assert not src_youtube.YOUTUBE_RE.match(url)
 
@@ -850,9 +911,18 @@ def test_ytdlp_list_nested_bot_check_inside_playlist_walk(ws, monkeypatch):
 
     def handler(url, opts):
         if url == "https://www.youtube.com/playlist?list=PL1":
-            return {"_type": "playlist", "title": "Курс", "entries": [
-                {"_type": "url", "ie_key": "YoutubeTab", "url": "https://www.youtube.com/@x/videos",
-                 "title": "Раздел"}]}
+            return {
+                "_type": "playlist",
+                "title": "Курс",
+                "entries": [
+                    {
+                        "_type": "url",
+                        "ie_key": "YoutubeTab",
+                        "url": "https://www.youtube.com/@x/videos",
+                        "title": "Раздел",
+                    }
+                ],
+            }
         raise yt_dlp.utils.DownloadError(BOT_MSG)
 
     _fake_ydl(monkeypatch, handler)

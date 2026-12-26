@@ -1,7 +1,7 @@
 """whisper_service.ps1: PowerShell 5.1 pitfalls that broke "status" once."""
+
 import re
 from pathlib import Path
-
 
 SCRIPT = Path(__file__).resolve().parent.parent / "whisper_service.ps1"
 

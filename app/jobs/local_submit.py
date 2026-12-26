@@ -7,6 +7,7 @@ Depends on: app.files.local_files, app.jobs.worker (enqueue_job), app.jobs.runne
 Easy to break: check_allowed_path stays in the transport and runs before this; the skip default differs for a
 file (False) and a folder (True).
 """
+
 import logging
 from pathlib import Path
 
@@ -21,6 +22,8 @@ class NoAudioFiles(LookupError):
     pass
 
 
+# Kept compact: formatted, the function would pass the 60-line limit.
+# fmt: off
 def submit_local(src, *, output_dir, recursive, skip_existing, overwrite, formats, model, language, task,
                  prompt, hotwords, vad_filter, batched, summary, summary_lang):
     src = Path(src)
@@ -56,3 +59,4 @@ def submit_local(src, *, output_dir, recursive, skip_existing, overwrite, format
     if skipped:
         log.info("Skipped %d file(s) with existing results", len(skipped))
     return jobs, events, skipped
+# fmt: on
