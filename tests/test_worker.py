@@ -15,7 +15,7 @@ import pytest
 
 from app import config
 from app.errors.job_errors import JobStopped, YtBlocked
-from app.jobs import md_summary, runners, store, url_job, worker, worker as worker_mod
+from app.jobs import md_summary, runners, store, transitions, url_job, worker, worker as worker_mod
 from app.jobs.store import JOB_EVENTS, JOBS, JOBS_LOCK
 from app.transcription import audio as audio_mod, models as models_mod, transcribe as transcribe_mod
 from helpers import (
@@ -2115,27 +2115,27 @@ def test_rerun_done_multi_url_stopped_midway_keeps_old_folder_until_success(ws, 
 
 
 def test_take_job_missing_id_returns_none():
-    assert worker._take_job("nope") is None
+    assert transitions.take("nope") is None
 
 
 @pytest.mark.parametrize("status", ["running", "done", "error", "stopped", "removed"])
 def test_take_job_only_takes_queued_jobs(env, status):
     put_live(job("t1", status=status))
-    assert worker._take_job("t1") is None
+    assert transitions.take("t1") is None
     assert JOBS["t1"]["status"] == status
 
 
 def test_take_job_future_retry_at_is_left_queued(env):
     j = job("t2", status="queued", retry_at=time.time() + 600)
     put_live(j)
-    assert worker._take_job("t2") is None
+    assert transitions.take("t2") is None
     assert j["status"] == "queued" and j["retry_at"] > time.time()
 
 
 def test_take_job_past_retry_at_is_taken_and_retry_at_removed(env):
     j = job("t3", status="queued", retry_at=time.time() - 1, stop_requested=True)
     put_live(j)
-    taken = worker._take_job("t3")
+    taken = transitions.take("t3")
     assert taken is j
     assert j["status"] == "running"
     assert "retry_at" not in j and "stop_requested" not in j
@@ -2144,7 +2144,7 @@ def test_take_job_past_retry_at_is_taken_and_retry_at_removed(env):
 def test_take_job_retry_at_zero_is_taken(env):
     j = job("t4", status="queued", retry_at=0)
     put_live(j)
-    assert worker._take_job("t4") is j
+    assert transitions.take("t4") is j
 
 
 @pytest.mark.parametrize(
@@ -2244,7 +2244,7 @@ def test_yt_block_with_retries_left_requeues_with_delay(monkeypatch, env):
     monkeypatch.setattr(config, "YT_BLOCK_DELAYS", [30.0, 60.0])
     j = job("y1", block_retries=1)
     before = time.time()
-    assert worker._on_yt_block("y1", j, YtBlocked(need_cookies=True)) is False
+    assert transitions.block(j, YtBlocked(need_cookies=True)) is False
     assert j["status"] == "queued" and j["block_retries"] == 2
     assert before + 60 - 1 <= j["retry_at"] <= time.time() + 60 + 1
     assert j["need_cookies"] is True
@@ -2254,7 +2254,7 @@ def test_yt_block_with_retries_left_requeues_with_delay(monkeypatch, env):
 def test_yt_block_missing_counter_uses_first_delay(monkeypatch, env):
     monkeypatch.setattr(config, "YT_BLOCK_DELAYS", [30.0])
     j = job("y2")
-    worker._on_yt_block("y2", j, YtBlocked(need_cookies=False))
+    transitions.block(j, YtBlocked(need_cookies=False))
     assert j["block_retries"] == 1
     assert j["retry_at"] <= time.time() + 30 + 1
 
@@ -2262,7 +2262,7 @@ def test_yt_block_missing_counter_uses_first_delay(monkeypatch, env):
 def test_yt_block_after_last_delay_is_error_with_text(monkeypatch, env):
     monkeypatch.setattr(config, "YT_BLOCK_DELAYS", [30.0, 60.0])
     j = job("y3", block_retries=2, stage="старое")
-    assert worker._on_yt_block("y3", j, YtBlocked(need_cookies=False)) is False
+    assert transitions.block(j, YtBlocked(need_cookies=False)) is False
     assert j["status"] == "error" and j["stage"] == ""
     assert j["error"].startswith("YouTube блокирует")
     assert "retry_at" not in j
@@ -2271,18 +2271,18 @@ def test_yt_block_after_last_delay_is_error_with_text(monkeypatch, env):
 def test_yt_block_with_no_delays_configured_fails_at_once(monkeypatch, env):
     monkeypatch.setattr(config, "YT_BLOCK_DELAYS", [])
     j = job("y4")
-    worker._on_yt_block("y4", j, YtBlocked(need_cookies=True))
+    transitions.block(j, YtBlocked(need_cookies=True))
     assert j["status"] == "error"
 
 
 def test_yt_block_when_user_stopped_meanwhile_is_stopped_and_reported(monkeypatch, env):
     monkeypatch.setattr(config, "YT_BLOCK_DELAYS", [30.0])
     j = job("y5", stop_requested=True)
-    assert worker._on_yt_block("y5", j, YtBlocked(need_cookies=True)) is True
+    assert transitions.block(j, YtBlocked(need_cookies=True)) is True
     assert j["status"] == "stopped" and "retry_at" not in j
 
 
-def test_run_job_yt_block_returns_stopped_flag_from_on_yt_block(monkeypatch, env):
+def test_run_job_yt_block_returns_stopped_flag(monkeypatch, env):
     monkeypatch.setattr(config, "YT_BLOCK_DELAYS", [30.0])
     recorder(monkeypatch, raise_exc=YtBlocked(need_cookies=False))
     j = job("y6", stop_requested=True)

@@ -12,7 +12,7 @@ JOBSTOPPED_HOLDERS = (
     "app.transcription.transcribe",
     "app.jobs.worker",
     "app.jobs.url_job",
-    "app.jobs.runners",
+    "app.jobs.transitions",
     "app.jobs.retries",
     "app.jobs.summary_step",
     "app.sources.download",

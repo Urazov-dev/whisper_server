@@ -1,7 +1,7 @@
 """Job storage: JOBS, locks, the queue, saving to STATE_FILE and restoring after a restart.
 Layer: shared state (owns JOBS, the queue, the locks); the state file through app.jobs.state_file.
 Main: JOBS/JOB_EVENTS/JOB_QUEUE/JOBS_LOCK/STATE_LOCK, save_jobs (an unread state file is first set aside as
-.locked-<time>), add_job, summary_jobs_queued, work_left, restore_jobs, prune_jobs, public, delete_job_files.
+.locked-<time>), add_job, get_job, jobs_snapshot, summary_jobs_queued, work_left, restore_jobs, prune_jobs, public, delete_job_files.
 Depends on: app.config, app.clock.timestamps, app.jobs.state_file, app.results.result_files; no other app.jobs
 module and no service (the summary step is app.jobs.summary_step).
 Easy to break: JOBS/JOBS_LOCK/JOB_EVENTS — one object per process (never recreate); tests patch JOB_QUEUE, so read
@@ -180,6 +180,18 @@ def _requeue_unfinished(j):
         j["stage"] = "ждёт продолжения после перезапуска" if j.get("resumed") else ""
     j["status"] = "queued"
     return True
+
+
+def get_job(job_id):
+    """The job itself, or None. Its fields change through app.jobs.transitions and in the run of the job."""
+    with JOBS_LOCK:
+        return JOBS.get(job_id)
+
+
+def jobs_snapshot():
+    """The jobs that are listed now."""
+    with JOBS_LOCK:
+        return list(JOBS.values())
 
 
 def add_job(job):

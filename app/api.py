@@ -24,7 +24,6 @@ from app import config
 from app.auth import check_auth
 from app.files import local_files, uploads, web_page as web_page_mod
 from app.jobs import local_submit, md_summary_route, store, worker
-from app.jobs.store import JOBS
 from app.results import result_files
 from app.results.formats import OUTPUT_FORMATS
 from app.results.render import render
@@ -122,7 +121,7 @@ def local_transcribe(req: LocalRequest, authorization: str = Header(None)):
 @app.get("/v1/jobs/{job_id}")
 def get_job(job_id: str, authorization: str = Header(None)):
     check_auth(authorization)
-    job = JOBS.get(job_id)
+    job = store.get_job(job_id)
     if not job:
         raise HTTPException(404, "Job not found")
     return store.public(job)
@@ -178,7 +177,7 @@ def rerun_job(job_id: str, authorization: str = Header(None)):
 @app.get("/v1/jobs")
 def list_jobs(authorization: str = Header(None)):
     check_auth(authorization)
-    return [store.public(j) for j in sorted(list(JOBS.values()), key=lambda j: j["created"], reverse=True)]
+    return [store.public(j) for j in sorted(store.jobs_snapshot(), key=lambda j: j["created"], reverse=True)]
 
 
 @app.post("/v1/upload")
@@ -228,7 +227,7 @@ def job_result(job_id: str, fmt: str = "md", authorization: str = Header(None), 
     """Download a job result. key= — for browser links when API_KEY is set.
     summary=1 — the summary (summary_<name>.<fmt>)."""
     check_auth(authorization or (f"Bearer {key}" if key else None))
-    job = JOBS.get(job_id)
+    job = store.get_job(job_id)
     if not job or job["status"] != "done":
         raise HTTPException(404, "Result not ready")
     ext = ".zip" if fmt == "zip" else OUTPUT_FORMATS.get(fmt)
@@ -405,7 +404,7 @@ def health():
         "decoder": config.FFMPEG or "PyAV",
         "models": models.manager.status(),
         "youtube_cookies": has_cookies(),
-        "jobs_queued": sum(j["status"] == "queued" for j in list(JOBS.values())),
+        "jobs_queued": sum(j["status"] == "queued" for j in store.jobs_snapshot()),
         "storage": config.INBOX_DIR,
     }
 

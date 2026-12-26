@@ -14,9 +14,8 @@ from pathlib import Path
 
 import app.summary.llm as llm_mod
 from app.clock.timestamps import now_iso
-from app.errors.job_errors import JobStopped
-from app.jobs import store, summary_step
-from app.jobs.store import JOBS_LOCK, stop_check
+from app.jobs import store, summary_step, transitions
+from app.jobs.store import stop_check
 from app.results import result_files
 from app.results.formats import OUTPUT_FORMATS
 from app.results.render import language_shares, main_language, render
@@ -200,18 +199,6 @@ def _defer_summary(job, run):
         return False
     # batch: the summary comes after the other files are transcribed, when Whisper can be unloaded
     # (from the written .md; without .md there is nothing to defer — summary at once, as before)
-    with JOBS_LOCK:
-        stop = bool(job.get("stop_requested"))
-        if not stop:
-            job.update(
-                status="queued",
-                summary_deferred=True,
-                progress=50,
-                outputs=list(run["outputs"]),
-                stage="расшифровка готова, саммари — после остальных файлов",
-                **run["res"],
-            )
-    if stop:
-        raise JobStopped()
+    transitions.defer_summary(job, {"outputs": list(run["outputs"]), **run["res"]})
     store.save_jobs()
     return True
