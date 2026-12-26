@@ -5,7 +5,8 @@ YtBlocked, errors), retry_loop + release_blocked, enqueue_job/enqueue_url_job, s
 Depends on: app.jobs.{store,transitions,runners,url_job,md_summary}, app.transcription.models,
 app.summary.{llm,summarize}, app.results.result_files, app.clock.timestamps, app.config, app.errors.job_errors.
 Easy to break: threads start ONCE; run_*_job and store.JOB_QUEUE are patched by tests (call them through modules);
-unload_llm_async and time — in this module; a job's state changes only through app.jobs.transitions.
+unload_llm_async and time — in this module; a job is taken, stopped,
+requeued and removed only through app.jobs.transitions.
 """
 
 import logging
@@ -58,9 +59,12 @@ def drop_replaced(job):
 
 
 def job_worker(q=None):
-    """q — own queue (tests); by default the shared store.JOB_QUEUE."""
+    """q — own queue (tests); by default the shared store.JOB_QUEUE, read once: a test that replaces it for a while
+    must not leave the shared worker waiting on the replacement."""
+    if q is None:
+        q = store.JOB_QUEUE
     while True:
-        job_id = (q if q is not None else store.JOB_QUEUE).get()
+        job_id = q.get()
         job = transitions.take(job_id)
         if job is None:
             continue

@@ -1,4 +1,5 @@
-"""Every change of a job's state, each one under JOBS_LOCK: take, stop, fail, defer, finish, rerun, delete.
+"""Changes of a job's state that race with a user's request, each under JOBS_LOCK: take, stop, fail, defer, finish,
+rerun, delete. Not here: "done" and the progress fields, written by the run of the job (runners, url_job, md_summary).
 Layer: shared state (with app.jobs.store the only module that touches JOBS and JOB_EVENTS).
 Main: take, mark_stopped, mark_failed, block, finish, release_blocked, request_delete, request_stop,
 request_stop_all, requeue, defer_summary, enter_stage, wake_waiter.

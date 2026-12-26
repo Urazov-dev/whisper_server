@@ -183,7 +183,7 @@ def _requeue_unfinished(j):
 
 
 def get_job(job_id):
-    """The job itself, or None. Its fields change only through app.jobs.transitions and the run of the job."""
+    """The job itself, or None. Its fields change through app.jobs.transitions and in the run of the job."""
     with JOBS_LOCK:
         return JOBS.get(job_id)
 

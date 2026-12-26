@@ -470,7 +470,7 @@ def test_no_other_jobs_module_calls_the_model_functions():
 # ---------------------------------------------------------------- the job list has two owners
 
 
-JOB_LIST_OWNERS = ("store.py", "transitions.py")
+JOB_LIST_OWNERS = (JOBS_DIR / "store.py", JOBS_DIR / "transitions.py")
 
 
 def raw_job_list_uses(tree):
@@ -486,5 +486,5 @@ def test_only_the_owners_touch_the_job_list():
     # Risk: a check of the status and its change in two steps outside the lock: a job is stopped and runs on.
     assert raw_job_list_uses(parse_text("from app.jobs.store import JOBS\n")) == [1]
     assert raw_job_list_uses(parse_text("from app.jobs import store\nstore.JOB_EVENTS.pop(1)\n")) == [2]
-    offenders = {p.name: raw_job_list_uses(parse_file(p)) for p in APP.rglob("*.py") if p.name not in JOB_LIST_OWNERS}
+    offenders = {str(p): raw_job_list_uses(parse_file(p)) for p in APP.rglob("*.py") if p not in JOB_LIST_OWNERS}
     assert {name: lines for name, lines in offenders.items() if lines} == {}
