@@ -1,8 +1,8 @@
 /*
-  Components of the neutral style as plain CSS classes, only those this page uses. Layer: components.
-  Main classes: btn, field, input, badge, card, table, alert, dialog, empty, main, topbar, toolbar.
-  Depends on: tokens.css, loaded first. Breaks easily: only logical properties (inline-start, not left); no colour
-  literals here, only tokens.
+  Components of the neutral style as plain CSS classes, for any framework or none. Layer: components.
+  Main classes: btn, input, field, segmented, badge, card, stats, table, month, alert, dialog, empty, skeleton, app, topbar.
+  Depends on: tokens.css, loaded first. Breaks easily: only logical properties (inline-start, not left), or the
+  right-to-left layout breaks; no colour literals here, only tokens.
 */
 *,
 *::before,
@@ -17,6 +17,7 @@ body {
 }
 h1,
 h2,
+h3,
 p {
   margin: 0;
 }
@@ -25,6 +26,9 @@ h1 {
 }
 h2 {
   font: var(--text-h2);
+}
+h3 {
+  font: var(--text-h3);
 }
 a {
   color: var(--color-accent);
@@ -105,6 +109,16 @@ a {
 .field > label {
   font: var(--text-label);
 }
+.field > .hint {
+  font: var(--text-label);
+  font-weight: 400;
+  color: var(--color-text-muted);
+}
+.field > .error {
+  font: var(--text-label);
+  font-weight: 400;
+  color: var(--color-danger);
+}
 .input {
   width: 100%;
   min-height: var(--control-height);
@@ -123,6 +137,46 @@ a {
   border-color: var(--color-accent);
   outline-offset: 0;
 }
+.input[aria-invalid="true"] {
+  border-color: var(--color-danger);
+}
+.input:disabled {
+  border-color: var(--color-line);
+  background: var(--color-surface-muted);
+  color: var(--color-text-muted);
+  cursor: not-allowed;
+}
+
+/* A choice between two to four views. */
+.segmented {
+  display: inline-flex;
+  padding: 2px;
+  border-radius: var(--radius-md);
+  background: var(--color-surface-muted);
+}
+.segmented > button {
+  min-height: var(--control-height-sm);
+  padding: 0 var(--space-3);
+  border: 1px solid transparent;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--color-text-muted);
+  font: var(--text-label);
+  cursor: pointer;
+}
+.segmented > button:hover {
+  color: var(--color-text);
+}
+.segmented > button:disabled {
+  color: var(--color-text-muted);
+  cursor: not-allowed;
+}
+.segmented > button[aria-pressed="true"] {
+  border-color: var(--color-line-control);
+  background: var(--color-surface);
+  color: var(--color-text);
+}
+
 .badge {
   display: inline-block;
   padding: 2px var(--space-2);
@@ -157,6 +211,32 @@ a {
   background: var(--color-surface-raised);
 }
 
+/* A row of figures in one frame, not a row of cards. */
+.stats {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 1px;
+  overflow: hidden;
+  margin: 0;
+  border: 1px solid var(--color-line);
+  border-radius: var(--radius-lg);
+  background: var(--color-line);
+}
+.stats > div {
+  flex: 1 1 150px;
+  padding: var(--space-4);
+  background: var(--color-surface);
+}
+.stats dt {
+  font: var(--text-label);
+  font-weight: 400;
+  color: var(--color-text-muted);
+}
+.stats dd {
+  margin: 2px 0 0;
+  font: var(--text-figure);
+}
+
 .table-wrap {
   overflow-x: auto;
   border: 1px solid var(--color-line);
@@ -166,11 +246,84 @@ a {
   width: 100%;
   border-collapse: collapse;
 }
+.table th {
+  height: var(--control-height);
+  padding: 0 var(--space-4);
+  background: var(--color-surface-muted);
+  color: var(--color-text-muted);
+  font: var(--text-label);
+  text-align: start;
+  white-space: nowrap;
+}
 .table td {
   height: var(--row-height);
   padding: var(--space-2) var(--space-4);
   border-top: 1px solid var(--color-line);
 }
+.table tr[aria-selected="true"] td {
+  background: var(--color-accent-soft);
+}
+.table .end {
+  text-align: end;
+}
+.table .name {
+  font-weight: 500;
+}
+
+/* A month or some weeks of it, for a wide screen: an element `month` with 7 heads and then the days. */
+.month {
+  display: grid;
+  grid-template-columns: repeat(7, minmax(0, 1fr));
+  gap: 1px;
+  overflow: hidden;
+  border: 1px solid var(--color-line);
+  border-radius: var(--radius-lg);
+  background: var(--color-line);
+}
+.month-head {
+  padding: var(--space-2);
+  background: var(--color-surface-muted);
+  color: var(--color-text-muted);
+  font: var(--text-label);
+}
+.month-day {
+  display: grid;
+  align-content: start;
+  gap: var(--space-1);
+  min-height: 104px;
+  padding: var(--space-2);
+  background: var(--color-surface);
+}
+.month-day > time {
+  font: var(--text-label);
+}
+.month-day.past > time {
+  color: var(--color-text-muted);
+}
+.month-day[aria-current="date"] > time {
+  color: var(--color-accent);
+  font-weight: 600;
+}
+.month-event {
+  overflow: hidden;
+  padding: 2px var(--space-2);
+  border-radius: var(--radius-sm);
+  background: var(--color-accent-soft);
+  color: var(--color-accent);
+  font: var(--text-label);
+  text-decoration: none;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.month-event.closed {
+  background: var(--color-surface-muted);
+  color: var(--color-text-muted);
+}
+.month-more {
+  color: var(--color-text-muted);
+  font: var(--text-label);
+}
+
 .alert {
   padding: var(--space-3) var(--space-4);
   border-radius: var(--radius-md);
@@ -179,6 +332,10 @@ a {
 .alert-danger {
   background: var(--color-danger-soft);
 }
+.alert-warning {
+  background: var(--color-warning-soft);
+}
+
 .dialog {
   width: min(480px, calc(100vw - 32px));
   padding: var(--space-5);
@@ -197,6 +354,48 @@ a {
   text-align: center;
   color: var(--color-text-soft);
 }
+.empty > .btn {
+  margin-top: var(--space-4);
+}
+.skeleton {
+  height: 14px;
+  border-radius: var(--radius-sm);
+  background: var(--color-line);
+}
+
+/* Layout: a side menu on a wide screen, a row of links above the content on a narrow one. */
+.app {
+  display: grid;
+  grid-template-columns: var(--side-width) minmax(0, 1fr);
+  min-height: 100vh;
+}
+.side {
+  padding: var(--space-5) var(--space-3);
+  border-inline-end: 1px solid var(--color-line);
+  background: var(--color-surface-muted);
+}
+.side strong {
+  display: block;
+  padding: 0 var(--space-3) var(--space-4);
+  font: var(--text-h3);
+}
+.side a {
+  display: flex;
+  align-items: center;
+  min-height: var(--control-height);
+  padding: 0 var(--space-3);
+  border-radius: var(--radius-sm);
+  color: var(--color-text-soft);
+  text-decoration: none;
+}
+.side a:hover {
+  color: var(--color-text);
+}
+.side a[aria-current="page"] {
+  background: var(--color-accent-soft);
+  color: var(--color-accent);
+  font-weight: 500;
+}
 .main {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
@@ -214,16 +413,50 @@ a {
   align-items: center;
   gap: var(--space-2);
 }
-.topbar > :first-child {
+.topbar > :first-child,
+.toolbar > .grow {
   margin-inline-end: auto;
 }
+.only-narrow {
+  display: none;
+}
 @media (width < 760px) {
+  .app {
+    display: block;
+  }
+  .side {
+    padding: var(--space-3) var(--space-4);
+    border-inline-end: 0;
+    border-block-end: 1px solid var(--color-line);
+  }
+  .side strong {
+    padding: 0 0 var(--space-2);
+  }
+  .side nav {
+    display: flex;
+    gap: var(--space-1);
+    overflow-x: auto;
+  }
+  .side a {
+    white-space: nowrap;
+  }
   .main {
     padding: var(--space-4);
     gap: var(--space-4);
   }
+  .only-wide {
+    display: none;
+  }
+  .only-narrow {
+    display: grid;
+    gap: var(--space-3);
+  }
 }
 
+/* Directional icons (arrows, "next") turn over in a right-to-left page; others do not. */
+[dir="rtl"] .icon-directional {
+  transform: scaleX(-1);
+}
 @media (prefers-reduced-motion: reduce) {
   *,
   *::before,

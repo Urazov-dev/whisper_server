@@ -1,0 +1,17 @@
+{
+  "version": "1.0.0",
+  "files": {
+    "DESIGN.md": {
+      "path": "DESIGN.md",
+      "sha256": "8cf30cbc98203327914152426e6fd1821f0b12c7316cff3f9572b86dcbd0fe09"
+    },
+    "components.css": {
+      "path": "web/components.css",
+      "sha256": "05efeb46a183163b43f9e7059b69ff03e21ce64c8757cf3109539825a5769642"
+    },
+    "tokens.css": {
+      "path": "web/tokens.css",
+      "sha256": "2de825e3c0b5b6de8a36f904d8ff23e0818ae1e6155a1f1ab2565412d9a01123"
+    }
+  }
+}
