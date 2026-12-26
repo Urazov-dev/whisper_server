@@ -646,7 +646,7 @@ def test_js_tags_absent_for_plain_jobs(_ws_module):
 
 def test_dialog_markup_before_script_with_three_actions(ws):
     page = ws.WEB_PAGE
-    dlg = page.index("<dialog id=deldlg>")
+    dlg = page.index("<dialog id=deldlg ")
     assert dlg < page.index("<script>"), "диалог должен быть в разметке до скрипта"
     assert page.index("</dialog>") < page.index("<script>")
     assert 'onclick="delDo(true)" data-i18n=delFiles' in page
@@ -969,14 +969,14 @@ def test_number_of_pages(ws, n, buttons):
     assert pages.count("<button") == buttons
     if n:
         assert names == expect(0, min(n, 20))
-        assert pages.count("class=cur") == (1 if buttons else 0)
+        assert pages.count("aria-current=page") == (1 if buttons else 0)
 
 
 @needs_node
 def test_go_to_page(ws):
     names, pages = show(ws, jobs(47), "goPage(3)")
     assert names == expect(40, 47)
-    assert "class=cur onclick='goPage(3)'" in pages
+    assert "aria-current=page onclick='goPage(3)'" in pages
 
 
 @needs_node

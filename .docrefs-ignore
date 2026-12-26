@@ -15,3 +15,5 @@ ytdl-server-context.md # old ytdl-server context file, replaced by its PROJECT_C
 update_manual_index.py
 check_doc_refs.py
 verify_quotes.py
+.\jobs_state.json
+.\cookies.txt

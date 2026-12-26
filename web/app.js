@@ -195,7 +195,7 @@ function pageJobs(all){  // идущие, ожидающие (в порядке 
  const by=s=>all.filter(j=>j.status==s), act=by("running").concat(by("queued").sort((a,b)=>a.created<b.created?-1:a.created>b.created?1:0));
  const list=act.concat(all.filter(j=>j.status!="running"&&j.status!="queued")).slice(0,Math.max(PER_PAGE*MAX_PAGES,act.length));
  const n=Math.max(1,Math.ceil(list.length/PER_PAGE)); PAGE=Math.min(Math.max(1,PAGE),n);
- let h=""; for(let i=1;n>1&&i<=n;i++)h+="<button type=button"+(i==PAGE?" class=cur":"")+" onclick='goPage("+i+")'>"+i+"</button>";
+ let h=""; for(let i=1;n>1&&i<=n;i++)h+="<button type=button class='btn btn-sm'"+(i==PAGE?" aria-current=page":"")+" onclick='goPage("+i+")'>"+i+"</button>";
  $("pages").innerHTML=h;
  return list.slice((PAGE-1)*PER_PAGE,PAGE*PER_PAGE)}
 async function poll(){
@@ -207,7 +207,7 @@ async function poll(){
  if(r.ok){try{all=await r.json()}catch(e){if(seq==pollSeq)liveOff(t("badResp"),t("badRespTip"));return}}
  if(seq!=pollSeq)return;  // пришёл ответ на устаревший запрос — свежий уже отрисован или в пути
  try{
-  if(!r.ok){$("pages").innerHTML="";liveOff(r.status==401?t("noAccess"):t("errLow")+" "+r.status,t("srvReplied")+" "+r.status+(r.status==401?t("needKey"):""));$("jobs").innerHTML="<tr><td class=err>"+r.status+t("needKeyQ")+"</td></tr>";return}
+  if(!r.ok){$("pages").innerHTML="";liveOff(r.status==401?t("noAccess"):t("errLow")+" "+r.status,t("srvReplied")+" "+r.status+(r.status==401?t("needKey"):""));$("jobs").innerHTML="<tr><td class='alert alert-danger'>"+r.status+t("needKeyQ")+"</td></tr>";return}
   live(all); const js=pageJobs(all); const k=$("key").value.trim(); const q=k?"&key="+encodeURIComponent(k):"";
   $("jobs").innerHTML=js.map(j=>{
    const name=j.kind=="url"?(j.title?esc(j.title)+(j.items_total>1?" <span class=muted>("+j.items_total+" "+t("files_n")+")</span>":""):"")+"<br><span class=muted>"+esc(dec(j.path))+"</span>"
@@ -215,19 +215,23 @@ async function poll(){
    const errs=(j.errors||[]).length?" <span class=err title='"+esc(j.errors.join("\n"))+"'>"+t("errsN")+j.errors.length+t("errsZip")+"</span>":"";
    const part=j.items_total>1?t("doneFiles")+(j.items_done||0)+t("of")+j.items_total:"";
    const serr=j.summary_error?"<br><span class=err>"+t("sumErr")+esc(j.summary_error)+"</span>":"";
-   let st=j.status=="done"?"<span class=ok>"+t("done")+"</span>"+errs+serr:j.status=="error"?"<span class=err>"+t("error")+": "+esc(tStage(j.error))+"</span>":
-     j.status=="stopped"?"<span class=muted>"+t("stoppedAt")+(j.progress||0)+"%"+part+"</span>":
-     (j.status=="running"?t("running")+j.progress+"%"+(j.stage?"<br><span class=muted>"+esc(tStage(j.stage))+"</span>":""):t("queued")+((j.retry_at||j.summary_deferred)&&j.stage?"<br><span class=muted>"+esc(tStage(j.stage))+"</span>":""))+"<div class=bar><i style='width:"+j.progress+"%'></i></div>";
+   const badge=(kind,text)=>"<span class='badge badge-"+kind+"'>"+esc(text)+"</span>";
+   const stage=j.stage?"<br><span class=muted>"+esc(tStage(j.stage))+"</span>":"", bar="<div class=bar aria-hidden=true><i style='width:"+j.progress+"%'></i></div>";
+   const st=j.status=="done"?badge("success",t("done"))+errs+serr:
+     j.status=="error"?badge("danger",t("error"))+"<br><span class=err>"+esc(tStage(j.error))+"</span>":
+     j.status=="stopped"?"<span class=badge>"+t("stoppedAt")+(j.progress||0)+"%</span><span class=muted>"+part+"</span>":
+     j.status=="running"?badge("info",t("running")+j.progress+"%")+stage+bar:
+     badge("warning",t("queued"))+(j.retry_at||j.summary_deferred?stage:"")+bar;
    const sm=j.summary_outputs||[], ext=o=>o.split(".").pop();
    const links=j.status=="done"?j.outputs.filter(o=>!sm.includes(o)).map(o=>"<a href='/v1/jobs/"+j.id+"/result?fmt="+ext(o)+q+"'>"+ext(o)+"</a>").join("")
      +sm.map(o=>"<a href='/v1/jobs/"+j.id+"/result?summary=1&fmt="+ext(o)+q+"'>"+t("summaryLink")+"."+ext(o)+"</a>").join(""):"";
    const info=j.status=="done"&&j.kind!="md"?" <span class=muted>"+esc(j.language||"")+", "+Math.round((j.duration||0)/60)+" "+t("min")+"</span>":"";
    const tags=(j.batched?t("batched"):"")+(j.summary?t("withSum"):"")+(j.resumed?t("resumed"):"")+(j.reruns?t("rerun"):"");
-   const id=esc(j.id), btn=(tip,ic,on)=>"<button class=x title='"+tip+"' onclick=\""+on+"\">"+ic+"</button>";
+   const id=esc(j.id), btn=(tip,ic,on)=>"<button type=button class='btn btn-sm x' title='"+tip+"' onclick=\""+on+"\">"+ic+"</button>";
    const stop=(j.status=="running"||j.status=="queued")?btn(j.status=="running"?t("stopTip"):t("stopQTip"),"■","jobAct('"+id+"','stop')"):"";
    const again=j.status=="done"?btn(t("againDone"),"↻","jobAct('"+id+"','rerun')"):(j.status=="stopped"||j.status=="error"||(j.status=="queued"&&j.retry_at))?btn(j.kind=="url"&&j.items_total>1?t("againFolder"):t("again"),"▶","jobAct('"+id+"','rerun')"):"";
    const x=stop+again+btn(j.status=="queued"?t("unqueue"):t("remove"),"✕","delJob('"+id+"',"+(j.status=="running")+")");
-   return "<tr><td>"+name+info+(tags?" <span class=muted>"+tags+"</span>":"")+"<br>"+links+"</td><td class=st>"+st+"</td><td class=x>"+x+"</td></tr>"}).join("")||"<tr><td class=muted>"+t("empty")+"</td></tr>";
+   return "<tr><td>"+name+info+(tags?" <span class=muted>"+tags+"</span>":"")+"<br>"+links+"</td><td class=st>"+st+"</td><td class=x>"+x+"</td></tr>"}).join("")||"<tr><td class=empty>"+t("empty")+"</td></tr>";
  }catch(e){console.error(e)}  // ошибка отрисовки — не «нет связи»
 }
 if($("uilang")){$("uilang").value=LANG;$("uilang").onchange=()=>setLang($("uilang").value)}

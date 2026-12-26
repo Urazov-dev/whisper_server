@@ -2,35 +2,42 @@
 <html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Whisper</title>
 <style>{{INLINE_STYLE_CSS}}</style></head><body>
-<h1><span data-i18n="h1">Whisper — распознавание речи</span> <select id=uilang title="Language / Язык"><option value=en>EN</option><option value=ru>RU</option></select> <span id=live class=live title="Очередь пуста"><i class=dot></i><span id=livetxt></span></span></h1>
-<div class="card">
- <label data-i18n="files">Файлы (аудио или видео, можно несколько; готовый .md — только для «Саммари»)</label><input id="files" type="file" multiple accept="audio/*,video/*,.md,text/markdown">
- <label data-i18n="links">…или ссылки, по одной в строке: YouTube и другие видеосайты, плейлист, Google Диск, Яндекс Диск (файл или папка)</label>
- <textarea id="urls" rows="3" style="width:100%;box-sizing:border-box;padding:8px;border:1px solid #ccc;border-radius:6px" placeholder="https://disk.yandex.ru/d/...&#10;https://drive.google.com/drive/folders/...&#10;https://www.youtube.com/watch?v=..."></textarea>
- <div class="muted" data-i18n="linksNote">Видео по ссылке не сохраняется на сервере — звук идёт потоком прямо в распознавание. Папка или плейлист → один zip, внутри та же структура папок.</div>
+<main class="main">
+<header class="topbar"><h1><span data-i18n="h1">Whisper — распознавание речи</span> <span id=live class=live title="Очередь пуста"><i class=dot></i><span id=livetxt></span></span></h1>
+<select id=uilang class="input uilang" title="Language / Язык"><option value=en>EN</option><option value=ru>RU</option></select></header>
+<section class="card">
+ <div class="field"><label for="files" data-i18n="files">Файлы (аудио или видео, можно несколько; готовый .md — только для «Саммари»)</label><input id="files" class="input" type="file" multiple accept="audio/*,video/*,.md,text/markdown"></div>
+ <div class="field"><label for="urls" data-i18n="links">…или ссылки, по одной в строке: YouTube и другие видеосайты, плейлист, Google Диск, Яндекс Диск (файл или папка)</label>
+  <textarea id="urls" class="input" rows="3" placeholder="https://disk.yandex.ru/d/...&#10;https://drive.google.com/drive/folders/...&#10;https://www.youtube.com/watch?v=..."></textarea></div>
+ <p class="muted" data-i18n="linksNote">Видео по ссылке не сохраняется на сервере — звук идёт потоком прямо в распознавание. Папка или плейлист → один zip, внутри та же структура папок.</p>
  <div class="row">
-  <div><label data-i18n="lang">Язык</label><select id="lang"><option value="" data-i18n="langAuto">авто (ru/en/he)</option><option value="multi" data-i18n="langMulti">смешанные языки</option>
+  <div class="field"><label for="lang" data-i18n="lang">Язык</label><select id="lang" class="input"><option value="" data-i18n="langAuto">авто (ru/en/he)</option><option value="multi" data-i18n="langMulti">смешанные языки</option>
    <option value="ru" data-i18n="langRu">русский</option><option value="en" data-i18n="langEn">английский</option><option value="he" data-i18n="langHe">иврит</option></select></div>
-  <div><label data-i18n="formats">Форматы</label><select id="fmt"><option value="md,srt">md + srt</option><option value="md">md</option>
+  <div class="field"><label for="fmt" data-i18n="formats">Форматы</label><select id="fmt" class="input"><option value="md,srt">md + srt</option><option value="md">md</option>
    <option value="txt">txt</option><option value="srt">srt</option><option value="md,txt">md + txt</option>
    <option value="md,srt,txt,json" data-i18n="fmtAll">все</option></select></div>
-  <div><label data-i18n="mode">Режим</label><select id="mode" data-i18n-title="modeTip" title="Пофайлово: каждый кусок распознаётся с учётом предыдущего текста — ровнее пунктуация и термины. Пакетно: видеокарта считает много кусков разом — в 3–4 раза быстрее, куски независимы.">
+  <div class="field"><label for="mode" data-i18n="mode">Режим</label><select id="mode" class="input" data-i18n-title="modeTip" title="Пофайлово: каждый кусок распознаётся с учётом предыдущего текста — ровнее пунктуация и термины. Пакетно: видеокарта считает много кусков разом — в 3–4 раза быстрее, куски независимы.">
    <option value="" data-i18n="modeSeq">пофайлово — точнее</option><option value="batch" data-i18n="modeBatch">пакетно — в 3–4 раза быстрее</option></select></div>
  </div>
- <label data-i18n="hot">Термины (hotwords), через запятую — необязательно</label><input id="hot" type="text" placeholder="Claude, RAG, MCP">
+ <div class="field"><label for="hot" data-i18n="hot">Термины (hotwords), через запятую — необязательно</label><input id="hot" class="input" type="text" placeholder="Claude, RAG, MCP"></div>
  <details><summary class="muted" data-i18n="more">Ещё</summary>
-  <label data-i18n="prompt">Подсказка-контекст (prompt)</label><input id="prompt" type="text" data-i18n-ph="promptPh" placeholder="Доклад про ИИ-агентов.">
-  <label data-i18n="key">API-ключ (если задан на сервере; запоминается в этом браузере)</label><input id="key" type="text">
+  <div class="field"><label for="prompt" data-i18n="prompt">Подсказка-контекст (prompt)</label><input id="prompt" class="input" type="text" data-i18n-ph="promptPh" placeholder="Доклад про ИИ-агентов."></div>
+  <div class="field"><label for="key" data-i18n="key">API-ключ (если задан на сервере; запоминается в этом браузере)</label><input id="key" class="input" type="text"></div>
  </details>
- <button id="go" data-i18n="go">Распознать</button>
- <button id="sum" class="sum" data-i18n="sum" data-i18n-title="sumTip" title="Распознать и сделать тезисное саммари локальной моделью (на языке, выбранном рядом); выбранный .md — сразу саммари">Саммари</button><select id="sumlang" data-i18n-title="sumLangTip" title="Язык саммари: как в записи, русский или английский — независимо от языка расшифровки"><option value="auto" data-i18n="sumAuto">как в записи</option><option value="ru">RU</option><option value="en">EN</option></select>
- <button id="stopall" class="stopall" disabled data-i18n="stopAll" data-i18n-title="stopAllTip" title="Остановить идущую задачу и все задачи в очереди, выгрузить модель из видеопамяти. Каждую потом можно запустить снова (▶)">■ Остановить все</button>
- <div id="up" class="muted"></div><div id="um" class="muted"></div><div id="ul" class="muted"></div>
-</div>
-<div class="card"><b data-i18n="jobs">Задачи</b> <span class="muted" data-i18n="jobsNote">(обновляется сама; можно закрыть страницу и вернуться)</span>
- <table id="jobs"></table><div id="pages"></div></div>
-<dialog id=deldlg><p id=delq></p>
-<button onclick="delDo(true)" data-i18n=delFiles class=danger></button>
-<button onclick="delDo(false)" data-i18n=delList></button>
-<button onclick="delDo(null)" data-i18n=delCancel class=muted></button></dialog>
+ <div class="toolbar">
+  <button id="go" class="btn btn-primary" data-i18n="go">Распознать</button>
+  <button id="sum" class="btn" data-i18n="sum" data-i18n-title="sumTip" title="Распознать и сделать тезисное саммари локальной моделью (на языке, выбранном рядом); выбранный .md — сразу саммари">Саммари</button>
+  <select id="sumlang" class="input sumlang" data-i18n-title="sumLangTip" title="Язык саммари: как в записи, русский или английский — независимо от языка расшифровки"><option value="auto" data-i18n="sumAuto">как в записи</option><option value="ru">RU</option><option value="en">EN</option></select>
+  <button id="stopall" class="btn btn-danger" disabled data-i18n="stopAll" data-i18n-title="stopAllTip" title="Остановить идущую задачу и все задачи в очереди, выгрузить модель из видеопамяти. Каждую потом можно запустить снова (▶)">■ Остановить все</button>
+ </div>
+ <div role="status"><div id="up" class="muted"></div><div id="um" class="muted"></div><div id="ul" class="muted"></div></div>
+</section>
+<section class="card"><div><h2 data-i18n="jobs">Задачи</h2> <p class="muted" data-i18n="jobsNote">(обновляется сама; можно закрыть страницу и вернуться)</p></div>
+ <div class="table-wrap"><table id="jobs" class="table jobs num"></table></div><div id="pages" class="pager"></div></section>
+</main>
+<dialog id=deldlg class=dialog aria-labelledby=delq><p id=delq></p>
+<div class=toolbar>
+<button onclick="delDo(true)" data-i18n=delFiles class="btn btn-danger"></button>
+<button onclick="delDo(false)" data-i18n=delList class=btn></button>
+<button onclick="delDo(null)" data-i18n=delCancel class="btn btn-text"></button></div></dialog>
 <script>{{INLINE_APP_JS}}</script></body></html>

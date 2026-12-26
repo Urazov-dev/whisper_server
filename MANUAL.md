@@ -13,24 +13,24 @@ Rebuild the index after edits: `python "<scripts>/update_manual_index.py" MANUAL
 |---|---|---|
 | 36–71 | 1. Overview and files | What it is, the three modes (disk, HTTP, link), storage, the files in C:\Projects\whisper-server. |
 | 72–94 | 2. Installation | Python packages, CUDA libraries for NVIDIA, checking the GPU is visible. |
-| 95–133 | 3. Settings | The whisper.env file: model, port, timeout, languages, key, allowed folders, log. |
-| 134–189 | 4. Start and autostart | The server as a Task Scheduler task: install, start/stop/status/log, manual start for debugging, PC sleep. |
-| 190–253 | 5. Network access and remote work | Firewall, server address, working from a laptop or phone, the /docs page, access from outside home via Tailscale. |
-| 254–307 | 6. Mode A — a file or folder on disk, result next to it | transcribe.bat (drag-and-drop), transcribe.ps1: file, folder, subfolders, formats, naming and skipping finished files. |
-| 308–329 | 7. Mode B — HTTP upload | curl examples, saving the response to a file, use as an OpenAI API. |
-| 330–403 | 8. API | All endpoints and their parameters. |
-| 404–436 | 9. Models and languages | Which model to choose for ru/en/he, language auto-detection, hints. |
-| 437–447 | 10. Memory and model unloading | How lazy loading works, the idle timeout, manual unload, saving VRAM. |
-| 448–484 | 11. Long recordings | Advice for recordings of several hours: mode A, processing time, progress. |
-| 485–505 | 12. Troubleshooting | Typical errors and what to do. |
-| 506–514 | 13. Security | What is open on the network and how to restrict it. |
-| 515–551 | 14. The .md format for analysis | Structure of a markdown transcript: frontmatter, block index by lines, paragraphs with timecodes. |
-| 552–567 | 15. Alternatives: whisper.cpp | A lighter server than the Python one, and what it would lack. |
-| 568–586 | 16. Burn-in — first start step by step | A checklist to verify the server from scratch: dependencies, GPU, a short file, a folder, a long recording, network, autostart. |
-| 587–618 | 17. Hints: prompt, hotwords, glossaries | How to tell Whisper about terms and names: parameters, glossary files in folders, limits. |
-| 619–689 | 18. Mode C — transcription by link | YouTube and other sites, playlists, Google Drive and Yandex Disk (files and folders with subfolders); video is not saved; a zip with the folder structure. |
-| 690–757 | 19. Summaries and page language | The "Summary" button: transcribe and write a bullet summary with the local model (llama-server, qwen-text); the EN/RU switch. |
-| 758–766 | 20. Developer tools | Index rebuild, stale doc references, review quote checks, tests. |
+| 95–134 | 3. Settings | The whisper.env file: model, port, timeout, languages, key, allowed folders, log. |
+| 135–190 | 4. Start and autostart | The server as a Task Scheduler task: install, start/stop/status/log, manual start for debugging, PC sleep. |
+| 191–254 | 5. Network access and remote work | Firewall, server address, working from a laptop or phone, the /docs page, access from outside home via Tailscale. |
+| 255–308 | 6. Mode A — a file or folder on disk, result next to it | transcribe.bat (drag-and-drop), transcribe.ps1: file, folder, subfolders, formats, naming and skipping finished files. |
+| 309–330 | 7. Mode B — HTTP upload | curl examples, saving the response to a file, use as an OpenAI API. |
+| 331–404 | 8. API | All endpoints and their parameters. |
+| 405–437 | 9. Models and languages | Which model to choose for ru/en/he, language auto-detection, hints. |
+| 438–450 | 10. Memory and model unloading | How lazy loading works, the idle timeout, manual unload, saving VRAM. |
+| 451–487 | 11. Long recordings | Advice for recordings of several hours: mode A, processing time, progress. |
+| 488–508 | 12. Troubleshooting | Typical errors and what to do. |
+| 509–517 | 13. Security | What is open on the network and how to restrict it. |
+| 518–554 | 14. The .md format for analysis | Structure of a markdown transcript: frontmatter, block index by lines, paragraphs with timecodes. |
+| 555–570 | 15. Alternatives: whisper.cpp | A lighter server than the Python one, and what it would lack. |
+| 571–589 | 16. Burn-in — first start step by step | A checklist to verify the server from scratch: dependencies, GPU, a short file, a folder, a long recording, network, autostart. |
+| 590–621 | 17. Hints: prompt, hotwords, glossaries | How to tell Whisper about terms and names: parameters, glossary files in folders, limits. |
+| 622–692 | 18. Mode C — transcription by link | YouTube and other sites, playlists, Google Drive and Yandex Disk (files and folders with subfolders); video is not saved; a zip with the folder structure. |
+| 693–763 | 19. Summaries and page language | The "Summary" button: transcribe and write a bullet summary with the local model (llama-server, qwen-text); the EN/RU switch. |
+| 764–772 | 20. Developer tools | Index rebuild, stale doc references, review quote checks, tests. |
 <!-- INDEX:END -->
 
 ## 1. Overview and files
@@ -59,7 +59,7 @@ Files in `C:\Projects\whisper-server\`:
 |---|---|
 | `whisper_server.py` | server entry point (reads `whisper.env`, starts the queue and the web server) |
 | `app\` | server code: `api.py` endpoints, `auth.py` API key, `config.py` settings; feature folders: `jobs\` queue, execution and saving of jobs (`md_summary.py` — the summary-only job, `md_summary_route.py` — its endpoint); `sources\` YouTube, Google Drive, Yandex Disk; `transcription\` Whisper and ffmpeg; `results\` formats and result files; `summary\` summaries; `files\` local files, uploads, the web page; `names\` safe file names; `errors\` shared exceptions; `clock\` time stamps; `startup\` start-up helpers. Start it with `whisper_server.py` as before |
-| `web\` | the web page (`index.html`, `app.js`, `style.css`) |
+| `web\` | the web page (`index.html`, `app.js`, `tokens.css`, `components.css`, `style.css`; the look is described in `DESIGN.md`) |
 | `whisper.env` | server settings (`KEY=value`) |
 | `whisper_service.ps1` | manages the server as a Task Scheduler task: install / start / stop / restart / status / log / firewall |
 | `start_whisper.bat` | manual start in a console window (for debugging) |
@@ -215,10 +215,10 @@ The web page `/`:
 - the upload shows a percentage; after it the files are transcribed in the background — the page can be closed and opened later;
 - the job list: 20 per page, up to 10 pages, running and waiting jobs first; older finished jobs leave the list
   (`MAX_JOBS_KEPT`), the files on disk stay. The list (including jobs started through `transcribe.ps1`) refreshes every 4 s; finished jobs have file links;
-- next to the title — an indicator: a pulsing green dot while the server works; for a folder or playlist link —
+- next to the title — an indicator: a green dot while the server works; for a folder or playlist link —
   the file number `2/76`, for a single file — a percentage; `+3 queued` if other jobs wait. The tooltip shows
-  what exactly is being transcribed. The counter is also visible in the tab title. A grey dot — the queue is empty (or the page has not
-  received the first answer yet). A yellow dot — the server has not answered for 8 s ("no connection"), refused (`no access` — an API key is needed,
+  what exactly is being transcribed. The counter is also visible in the tab title. A hollow grey dot — the queue is empty (or the page has not
+  received the first answer yet). A yellow square — the server has not answered for 8 s ("no connection"), refused (`no access` — an API key is needed,
   `error 500`) or answered with something other than JSON ("bad response"); the check repeats every 4 s;
 - ■ stops a job, ▶ / ↻ runs it again, ✕ removes it from the list — with or without its result files (a running job is stopped first); the source file is never deleted;
 - if `API_KEY` is set, enter it under "More → API key" (remembered in the browser);
