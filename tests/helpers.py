@@ -1017,6 +1017,8 @@ class FakeLLM:
         self.busy = False
         self.busy_seq = []  # /slots answers in turn, then self.busy
         self.slots_code = 200
+        self.props = None  # the /props answer; None: 404
+        self.gets = []  # paths of every GET
         self.reply = ["Тезисы", " готовы"]
         self.chat_code = 200
         self.before_stream = None  # called in the server thread before the answer
@@ -1054,6 +1056,7 @@ class _Handler(BaseHTTPRequestHandler):
 
     def do_GET(self):
         st = self.server.fake
+        st.gets.append(self.path)
         if self.path == "/v1/models":
             if st.models is None:
                 return self._json(503, {"error": "unavailable"})
@@ -1062,6 +1065,8 @@ class _Handler(BaseHTTPRequestHandler):
                 one = {"id": st.models[0], "aliases": st.models, "meta": meta}
                 return self._json(200, {"data": [one]})
             return self._json(200, {"data": [{"id": m, "meta": meta} for m in st.models]})
+        if self.path == "/props" and st.props is not None:
+            return self._json(200, st.props)
         if self.path == "/slots":
             if st.slots_code != 200:
                 return self._json(st.slots_code, {"error": "no slots"})
