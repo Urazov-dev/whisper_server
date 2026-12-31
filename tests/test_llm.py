@@ -609,7 +609,7 @@ def test_chat_checks_finish_reason(ws, monkeypatch, finish):
     assert llm_mod.llm.active == 0
 
 
-def test_shared_server_is_used_but_never_stopped_or_restarted(llm_srv):
+def test_shared_server_of_unknown_sleep_state_is_used_and_not_stopped(llm_srv):
     # Risk: a summary stops the model that other projects are using, or refuses to work with it.
     llm_srv.models, llm_srv.shared, llm_srv.n_ctx = ["qwen-coder", "qwen-text", "qwen-vision"], True, 65536
     llm_mod.llm.ensure()
@@ -620,3 +620,32 @@ def test_shared_server_is_used_but_never_stopped_or_restarted(llm_srv):
     llm_mod.llm.free_vram_for_whisper()
     assert llm_srv.scripts == [] and not llm_mod.llm.full_gpu
     assert llm_mod.llm.n_ctx() == 65536
+
+
+@pytest.mark.parametrize(
+    ("props", "busy", "stopped"),
+    [
+        ({"is_sleeping": False}, False, True),
+        ({"is_sleeping": False}, True, False),
+        ({"is_sleeping": True}, False, False),
+        ({}, False, False),
+        (None, False, False),
+    ],
+    ids=["loaded-idle", "loaded-busy", "sleeping", "no-sleep-field", "no-props"],
+)
+def test_shared_server_is_stopped_before_whisper_only_when_loaded_and_idle(llm_srv, props, busy, stopped):
+    # Risk: Whisper has no VRAM next to the loaded model, or another project's request is cut.
+    llm_srv.models, llm_srv.shared = ["qwen-coder", "qwen-text", "qwen-vision"], True
+    llm_srv.props, llm_srv.busy = props, busy
+    llm_mod.llm.free_vram_for_whisper()
+    assert llm_srv.scripts == ([llm_mod.LLM_STOP_SCRIPT] if stopped else [])
+    if props != {"is_sleeping": False}:
+        assert "/slots" not in llm_srv.gets  # a slot query may wake a sleeping server
+
+
+def test_shared_server_with_our_own_request_is_not_stopped(llm_srv):
+    llm_srv.models, llm_srv.shared = ["qwen-coder", "qwen-text"], True
+    llm_srv.props = {"is_sleeping": False}
+    with llm_mod.llm.using():
+        llm_mod.llm.free_vram_for_whisper()
+    assert llm_srv.scripts == []

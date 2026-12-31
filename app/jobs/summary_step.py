@@ -5,7 +5,7 @@ Main: job_summary(job, md_text, out_dir, stem, where, base, span, detected) — 
 job["summary_error"] when the model fails (the transcript stays); summary_lang_for(job, detected) — the
 language asked in job["summary_target"] (ru / en) wins, "auto" follows the recording.
 Used by: runners, url_job, md_summary as summary_step.job_summary (tests patch it, summarize_md, write_summary here).
-Depends on: app.jobs.store (stop_check), app.summary.summarize, app.errors.job_errors.
+Depends on: app.transcription.models (Whisper is unloaded before a summary), app.jobs.store (stop_check), app.summary.summarize, app.errors.job_errors.
 Easy to break: a stop (JobStopped, or any error after "Stop") is re-raised, never stored as summary_error.
 """
 
@@ -15,6 +15,7 @@ import re
 from app.errors.job_errors import JobStopped
 from app.jobs import store
 from app.summary.summarize import md_language, summarize_md, summary_target, write_summary
+from app.transcription import models
 
 log = logging.getLogger("whisper")
 
@@ -41,6 +42,8 @@ def job_summary(job, md_text, out_dir, stem, where, base=50, span=50, detected=N
     job["stage"] = f"делаю саммари: {where}"
     # job progress: transcription is the first half, the summary the second (base..base+span)
     job["progress"] = int(base)
+    if any(slot.get("loaded") for slot in models.manager.status().values()):
+        models.manager.unload()  # the text model and Whisper take turns on the GPU; a slot in use stays
     try:
         text = summarize_md(
             md_text,

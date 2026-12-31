@@ -38,7 +38,9 @@ Rebuild the index after edits: `python "<scripts>/update_manual_index.py" MANUAL
 
 A local speech-to-text server built on faster-whisper (Whisper accelerated with CTranslate2) and FastAPI.
 Main languages: Russian, English, Hebrew. The model is loaded into VRAM on the first request
-and unloaded after 30 minutes idle.
+and unloaded after 30 minutes idle. Whisper and the text model take turns on the
+GPU: Whisper is unloaded before a summary, and a shared llama-server whose model is loaded and idle is stopped before
+a transcription (its next caller starts it again).
 
 Modes:
 - **Mode A — a file or folder on the server disk.** You pass the path to an audio file or a folder; the result

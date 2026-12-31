@@ -5,8 +5,8 @@ LLM_* settings are read from the environment at import: the app package must be 
 whisper.env is loaded in whisper_server.py, otherwise settings from whisper.env silently do not apply.
 Main: TextLLM (ensure / chat / using / unload_if_idle / free_vram_for_whisper), LLMTruncated, the single instance llm.
 Depends on: app.errors.job_errors (JobStopped), the "whisper" logger (same handlers and log file).
-Easy to break: a server with several names (the shared profile) is used but never stopped; access LLM_* and llm
-only through the module (llm_mod.LLM_URL), otherwise patches in tests do not apply; answer progress depends on SUMMARY_EXPECTED_TOKENS.
+Easy to break: a shared server (several names) is stopped only before a transcription, loaded and idle; read LLM_* and llm
+only through the module (llm_mod.LLM_URL), or test patches do not apply; answer progress uses SUMMARY_EXPECTED_TOKENS.
 """
 
 import contextlib
@@ -242,10 +242,32 @@ class TextLLM:
                 self.full_gpu = False
             return code == 0
 
+    def _release_shared(self):
+        """Stop the shared server if its model sits in VRAM and nobody uses it. A sleeping one holds no VRAM;
+        a server that does not say whether it sleeps is left alone. /slots is asked only when it is awake."""
+        if self.active:
+            return
+        try:
+            sleeping = self._get("/props").get("is_sleeping")
+        except Exception:
+            return
+        if sleeping is not False:
+            return
+        if self.busy():
+            log.warning("LLM: the shared model is busy with another client, Whisper may run out of VRAM")
+            return
+        code, _ = self._script(LLM_STOP_SCRIPT)
+        log.info("LLM: shared model unloaded before Whisper (code %s)", code)
+
     def free_vram_for_whisper(self, should_stop=None):
         """Before loading Whisper: the model fully on the GPU (batch summary) leaves it no room —
-        unload it; if busy — wait until it is free (up to LLM_TIMEOUT). In the normal mode both
-        models fit and nothing is done here."""
+        unload it; if busy — wait until it is free (up to LLM_TIMEOUT). A shared server is stopped only
+        if it is loaded and idle. In the normal mode both models fit and nothing is done here."""
+        with self._lock:
+            if _shared(self.models()):
+                self.full_gpu = False
+                self._release_shared()
+                return
         deadline, silent_since = time.time() + LLM_TIMEOUT, None
         while True:
             with self._lock:  # ensure() holds the lock while it starts the model: the flag is already correct here

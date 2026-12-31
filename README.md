@@ -17,6 +17,7 @@ It transcribes audio and video from disk, uploaded through a browser or given by
 - **Summaries:** the "Summary" button writes a bullet summary with a clickable index using a local llama-server model, in the language you pick (as recorded, Russian or English); also from a ready `.md`.
 - **Fault tolerance:** the queue is saved to disk and continues after a restart or power loss; link downloads are retried on a lost connection.
 - **Saves VRAM:** the model loads on the first request and unloads after 30 minutes idle (`POST /unload` — at once).
+- **One model on the GPU at a time:** Whisper is unloaded before a summary, and a shared llama-server whose model is loaded and idle is stopped before a transcription (its next caller starts it again).
 - **Runs as a service:** a Windows Task Scheduler task, starts with the PC without a logon; access from the home network and via Tailscale.
 
 ## Quick start

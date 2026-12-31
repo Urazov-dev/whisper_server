@@ -296,3 +296,15 @@ def test_job_summary_cyrillic_and_spaces_in_where(tmp_path, monkeypatch):
     where = "Лекция № 3 (черновик) final.mp3"
     paths = summary_step.job_summary(job, "t", tmp_path, "Лекция 3", where)
     assert paths and job["stage"] == f"делаю саммари: {where}"
+
+
+@pytest.mark.parametrize("loaded", [True, False], ids=["whisper-loaded", "not-loaded"])
+def test_whisper_is_unloaded_before_the_summary_only_if_loaded(monkeypatch, tmp_path, loaded):
+    # Risk: the text model is loaded next to Whisper and does not fit on the GPU.
+    events = []
+    manager = SimpleNamespace(status=lambda: {"large-v3": {"loaded": loaded}}, unload=lambda: events.append("unload"))
+    monkeypatch.setattr(summary_step.models, "manager", manager)
+    monkeypatch.setattr(summary_step, "summarize_md", lambda *a, **kw: events.append("summary") or "Тезисы")
+    monkeypatch.setattr(summary_step, "write_summary", lambda *a: [])
+    summary_step.job_summary(plain_job(), "# t", tmp_path, "t", "t.mp3")
+    assert events == (["unload", "summary"] if loaded else ["summary"])
